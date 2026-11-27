@@ -45,7 +45,7 @@ def test_production_callers_use_only_the_public_conversations_boundary():
     errors = []
     legacy_modules = {"forgepilot." + name for name in LEGACY}
     owner_implementations = {
-        "forgepilot.api", "forgepilot.server", "forgepilot.task_host",
+        "forgepilot.api", "forgepilot.http_api", "forgepilot.server", "forgepilot.task_host",
         "forgepilot.sqlite_store", "forgepilot.mission_host", "forgepilot.mission_store",
         "forgepilot.orchestration", "forgepilot.agents",
     }
@@ -79,6 +79,19 @@ def test_production_callers_use_only_the_public_conversations_boundary():
     owner = ast.parse((AGENT / "forgepilot" / "sqlite_store.py").read_text(encoding="utf-8-sig"))
     assert not {node.attr for node in ast.walk(owner)
                 if isinstance(node, ast.Attribute) and node.attr in private_hooks}
+
+
+def test_conversation_and_memory_endpoints_are_registered_by_the_chat_adapter():
+    from forgepilot.api import create_app
+
+    app = create_app(None)
+    try:
+        for prefix in ("/api/v1/conversations", "/api/v1/memories"):
+            endpoints = [route.endpoint for route in app.routes if route.path.startswith(prefix)]
+            assert endpoints
+            assert {endpoint.__module__ for endpoint in endpoints} == {"forgepilot.http_api.conversations"}
+    finally:
+        app.state.task_host.store.close()
 
 
 @pytest.mark.parametrize("old,new", LEGACY.items())

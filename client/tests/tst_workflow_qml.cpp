@@ -1646,8 +1646,13 @@ print(json.dumps(result))
         };
         Ui ui(fixture); QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
         ui.conversations.selectConversation(A); QTRY_VERIFY(!ui.conversations.loading());
-        ui.conversations.setMode("task"); ui.conversations.sendMessage("旧入口的新代码任务");
+        ui.conversations.setMode("task");
+        auto *prompt = ui.find("conversationPrompt");
+        QVERIFY(prompt);
+        prompt->setProperty("text", "旧入口的新代码任务");
+        QVERIFY(ui.click("sendMessageButton"));
         QCOMPARE(fixture.creates.size(), 0);
+        QTRY_COMPARE(ui.find("missionRequestInput")->property("text").toString(), QString("旧入口的新代码任务"));
         QTRY_COMPARE(ui.find("missionRepositoryInput")->property("text").toString(), QString("D:/fixture/repository"));
         QVERIFY(!ui.find("missionCreateButton")->isEnabled());
         QVERIFY(ui.click(ui.find("missionPreviewButton"))); QTRY_VERIFY(ui.missions.creationReady());

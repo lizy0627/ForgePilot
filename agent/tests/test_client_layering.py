@@ -1,7 +1,6 @@
 """Source dependency guards complement the compiled Qt behavior tests.
 
-These checks cover the Mission presentation slice; v1 transport sharing remains
-explicit in AgentApiClient, SseClient and Protocol, outside the projection layer.
+These checks cover Mission presentation and the chat controllers' network boundary.
 """
 
 from pathlib import Path
@@ -73,6 +72,13 @@ def test_snapshot_reader_cannot_mutate_or_abort_another_consumers_requests():
 def test_controller_delegates_projection_reads_to_snapshot_loader():
     text = source((WORKBENCH / "MissionController.cpp").read_text(encoding="utf-8"))
     assert not PROJECTIONS.search(text)
+
+
+@pytest.mark.parametrize("controller", ["ConversationController", "MemoryController"])
+def test_chat_controllers_leave_http_and_event_endpoints_to_the_network_layer(controller):
+    for suffix in ("h", "cpp"):
+        text = source((ROOT / f"{controller}.{suffix}").read_text(encoding="utf-8"))
+        assert not re.search(r"\bQNetwork(?:AccessManager|Request|Reply)\b|/api/v1/(?:conversations|memories)", text)
 
 
 def test_task_center_leaves_creation_wire_fields_to_the_network_boundary():

@@ -3,7 +3,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QJsonObject>
-#include <functional>
+#include "network/ChatApi.h"
 class ConversationController;
 
 class MemoryController:public QObject {
@@ -14,9 +14,7 @@ class MemoryController:public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
-    using Callback = std::function<void(const QJsonObject &, int, const QString &)>;
-    using Request = std::function<void(const QByteArray &, const QString &, const QJsonObject &, Callback)>;
-    MemoryController(ConversationController *conversations, Request request);
+    MemoryController(ConversationController *conversations, ChatApi &api);
     QVariantList items() const { return m_items; }
     QVariantMap summary() const { return m_summary.toVariantMap(); }
     bool loading() const { return m_pending>0; }
@@ -36,9 +34,9 @@ signals:
     void scopeChanged();
 private:
     void synchronize();
-    void mutate(const QByteArray &method,const QString &path,const QJsonObject &body);
+    ChatApi::Callback beginMutation();
     ConversationController *m_conversations;
-    Request m_request;
+    ChatApi &m_api;
     QVariantList m_items;
     QJsonObject m_summary;
     QString m_id,m_project,m_base,m_error;

@@ -9,7 +9,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 from starlette.datastructures import Headers
 
-from fastapi import Body, Depends, FastAPI, Header, Request, Query
+from fastapi import Body, FastAPI, Header, Request, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException
@@ -20,14 +20,11 @@ from .api_models import (ApproveTask, CancelTask, CreateTask, PlanFeedback, Erro
 from .errors import ForgePilotError
 from .task_host import TaskHost
 from .conversations import ConversationHost
-from .api_models import CreateConversation, UpdateConversation, ConversationRequest
-from .api_models import ConversationDetail, ConversationList, ConversationRequestState, ConversationMCPTools
-from .api_models import ConversationDeleted
-from .api_models import MemoryCreate,MemoryUpdate,MemoryRecord,MemoryList,MemoryDeleted,SummaryUpdate,SummaryState
 from .mcp_api import MCPRequestGuard, register_mcp_routes
 from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes
 from .mission_host import MissionHost
 from .missions import MissionService
+from .http_api.conversations import register_conversation_routes
 from .http_api.events import MissionEventStream, task_events_response
 from .http_api.skills import register_skill_routes
 from .runtime_control import register_runtime_routes
@@ -260,6 +257,8 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
 
     errors = {code: {"model": ErrorResponse} for code in (400, 403, 404, 409, 422, 500, 503)}
     register_mcp_routes(app, host, {**errors, **{code: {"model": ErrorResponse} for code in (413, 415, 429, 499, 504)}})
+    register_conversation_routes(app, conversations, errors, heartbeat_seconds=heartbeat_seconds,
+                                 idle_seconds=conversation_stream_idle_seconds)
     register_mission_routes(app, MissionService(missions), mission_streams)
     register_skill_routes(app, skills)
     register_runtime_routes(app, host)
@@ -336,107 +335,6 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
         cursor_state = [cursor]
         return StreamingResponse(stream(), media_type="text/event-stream", headers={
             "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
-        })
-
-    @app.post('/api/v1/conversations',status_code=201,response_model=ConversationDetail,responses=errors)
-    def new_conversation(body: CreateConversation):
-        return host.store.create_conversation(body.title,body.repository_path)
-
-    @app.get('/api/v1/conversations',response_model=ConversationList,responses=errors)
-    def conversation_list(limit: int = Query(default=20,ge=1,le=100), before: str | None = Query(default=None,max_length=512)):
-        return host.store.conversation_page(limit,before)
-
-    @app.get('/api/v1/conversations/{conversation_id}',response_model=ConversationDetail,responses=errors)
-    def conversation_detail(conversation_id: str, before: int | None = Query(default=None,ge=1), limit: int = Query(default=100,ge=1,le=100)):
-        return host.store.conversation_detail(conversation_id,before,limit)
-
-    @app.patch('/api/v1/conversations/{conversation_id}',response_model=ConversationDetail,responses=errors)
-    def edit_conversation(conversation_id: str, body: UpdateConversation):
-        return host.store.update_conversation(conversation_id,body.model_dump(exclude_unset=True))
-
-    @app.delete('/api/v1/conversations/{conversation_id}',response_model=ConversationDeleted,responses=errors)
-    async def delete_conversation(conversation_id: str, stop_active: bool = False):
-        return await conversations.delete(conversation_id,stop_active)
-
-    @app.post('/api/v1/conversations/{conversation_id}/requests',status_code=202,response_model=ConversationRequestState,responses=errors)
-    async def conversation_request(conversation_id: str, body: ConversationRequest):
-        return await conversations.submit(conversation_id,body.request_id,body.mode,body.prompt,body.tool_mode,body.use_rag)
-
-    @app.get('/api/v1/memories',response_model=MemoryList,responses=errors)
-    def memory_list(repository_path: str | None = Query(default=None,max_length=4096)):
-        return host.store.memory_list(repository_path)
-
-    @app.post('/api/v1/memories',status_code=201,response_model=MemoryRecord,responses=errors)
-    async def add_memory(body:MemoryCreate):
-        return await conversations.save_memory(body.model_dump())
-
-    @app.patch('/api/v1/memories/{memory_id}',response_model=MemoryRecord,responses=errors)
-    async def edit_memory(memory_id:str,body:MemoryUpdate):
-        return await conversations.save_memory(body.model_dump(),memory_id)
-
-    @app.delete('/api/v1/memories/{memory_id}',response_model=MemoryDeleted,responses=errors)
-    def delete_memory(memory_id:str):
-        return host.store.delete_memory(memory_id)
-
-    @app.get('/api/v1/conversations/{conversation_id}/context',response_model=SummaryState,responses=errors)
-    def get_summary(conversation_id:str):
-        return host.store.summary_state(conversation_id)
-
-    @app.patch('/api/v1/conversations/{conversation_id}/context',response_model=SummaryState,responses=errors)
-    async def edit_summary(conversation_id:str,body:SummaryUpdate):
-        return await conversations.edit_summary(conversation_id,**body.model_dump())
-
-    @app.delete('/api/v1/conversations/{conversation_id}/context',response_model=SummaryState,responses=errors)
-    async def delete_summary(conversation_id:str,revision:int=Query(ge=0)):
-        return await conversations.edit_summary(conversation_id,revision,delete=True)
-
-    @app.get('/api/v1/conversations/{conversation_id}/requests/{request_id}',response_model=ConversationRequestState,responses=errors)
-    def request_detail(conversation_id: str,request_id: str):
-        return host.store.conversation_request(conversation_id,request_id)
-
-    @app.get('/api/v1/conversations/{conversation_id}/requests/{request_id}/mcp-tools',response_model=ConversationMCPTools,responses=errors)
-    def request_mcp_tools(conversation_id: str,request_id: str):
-        return host.store.conversation_mcp_tools(conversation_id,request_id)
-
-    @app.post('/api/v1/conversations/{conversation_id}/requests/{request_id}/stop',response_model=ConversationRequestState,responses=errors)
-    async def stop_answer(conversation_id: str, request_id: str):
-        return await conversations.stop(conversation_id,request_id)
-
-    async def conversation_event_batches(conversation_id: str, request_id: str, request: Request,
-                                         last_event_id: str | None = Header(default=None)):
-        accept=request.headers.get('accept','*/*')
-        if 'text/event-stream' not in accept and '*/*' not in accept:
-            raise ForgePilotError('invalid_request','此接口只提供 text/event-stream。')
-        batches = conversations.conversation_batches(conversation_id, request_id, last_event_id,
-            heartbeat_seconds=heartbeat_seconds, idle_seconds=conversation_stream_idle_seconds)
-        try:
-            yield batches
-        finally:
-            # Release the slot even if the connection closes before the first frame is sent.
-            await host.runtime.drain(batches.aclose())
-
-    @app.get('/api/v1/conversations/{conversation_id}/requests/{request_id}/events',
-        summary='Subscribe to one conversation answer stream',responses={**errors,
-        200:{"description":"Bounded, resumable conversation answer SSE stream",
-             "content":{"text/event-stream":{"schema":{"type":"string"}}}},
-        204:{"description":"Terminal stream already fully acknowledged"}})
-    async def conversation_events(batches=Depends(conversation_event_batches, scope='request')):
-        initial = await host.runtime.run_request(anext(batches, None))
-        if initial is None:
-            return Response(status_code=204)
-
-        async def stream():
-            yield 'retry: 1000\n\n'
-            batch = initial
-            while batch is not None:
-                for event in batch.events:
-                    yield event.frame()
-                batch = await host.runtime.run_request(anext(batches, None))
-                if batch is not None and not batch.events:
-                    yield ': heartbeat\n\n'
-
-        return StreamingResponse(stream(),media_type='text/event-stream',headers={
-            'Cache-Control':'no-cache','X-Accel-Buffering':'no',
         })
 
     @app.get("/api/v1/tasks/{task_id}", response_model=TaskResponse, responses=errors)

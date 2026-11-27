@@ -3,11 +3,10 @@
 #include "RecordListModel.h"
 #include "TaskController.h"
 #include "MemoryController.h"
-#include "ConversationStreamClient.h"
+#include "network/ChatApi.h"
 #include <QMap>
 #include <QTimer>
 #include <QJsonArray>
-#include <functional>
 
 // Conversation text never carries TaskController permissions or execution state.
 class ConversationController : public QObject {
@@ -83,7 +82,7 @@ public:
     MemoryController *memory() { return m_memory; }
     QVariantMap toolActivity() const;
     int uiModelUpdates() const { return m_uiModelUpdates; }
-    int streamReconnectCount() const { return m_stream.reconnectCount(); }
+    int streamReconnectCount() const { return m_api.events().reconnectCount(); }
     int requestPollInterval() const { return m_poll.interval(); }
     QVariantList mcpTools() const { return m_mcpTools; }
     bool mcpToolsLoading() const { return m_mcpToolsLoading; }
@@ -120,10 +119,7 @@ signals:
     void conversationDeleted(const QString &conversationId);
     void mcpToolsChanged();
 private:
-    using Callback=std::function<void(const QJsonObject&,int,const QString&)>;
-    void abortRequests();
     void resetSelection(const QString &id);
-    void request(const QByteArray &method,const QString &path,const QJsonObject &body,Callback callback,qint64 limit=16*1024*1024);
     void applyDetail(const QJsonObject &body,bool older=false);
     void pollActiveRequest();
     void resetRequestPolling();
@@ -138,23 +134,21 @@ private:
     bool streamOwnsPolling() const;
     void restorePollInterval();
     void recordClientStreamMetrics(const QString &errorCode);
-    void patch(const QJsonObject &body);
+    ChatApi::Callback beginEdit();
     void create(const QString &prompt={},const QString &repositoryPath={});
     void postPending();
     void forgetConversation(const QString &id);
     QString pendingKey() const { return baseUrl().toString()+'/'+m_id; }
-    QString path() const { return "/api/v1/conversations/"+m_id; }
     BackendConnection &m_connection;
+    ChatApi m_api;
     TaskController *m_tasks;
     MemoryController *m_memory;
-    QNetworkAccessManager m_network;
-    QSet<QNetworkReply*> m_replies;
+    QHash<quint64,quint64> m_requestGenerations;
     QTimer m_poll;
     QTimer m_streamFlush;
-    ConversationStreamClient m_stream;
     RecordListModel m_messages;
     QMap<qint64,QVariantMap> m_rows;
-    QHash<QString,QJsonObject> m_pending;
+    QHash<QString,ChatApi::Message> m_pending;
     QSet<QString> m_sending;
     QSet<QString> m_deleted,m_removing;
     QJsonObject m_detail;

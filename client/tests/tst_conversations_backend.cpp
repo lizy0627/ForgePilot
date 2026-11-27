@@ -148,10 +148,14 @@ private slots:
             QVERIFY(click("newTaskButton")); QTRY_VERIFY(c.conversationId()!=first); QTRY_VERIFY(!c.loading());
             const auto second=c.conversationId(); QCOMPARE(c.messages()->count(),0);
             prompt->setProperty("text","慢回答 fixture"); QVERIFY(click("sendMessageButton")); QTRY_VERIFY(c.active());
+            const QString partialAnswer="正在检查项目。";
+            QTRY_COMPARE(c.messages()->get(1).value("content").toString(),partialAnswer);
+            QVERIFY(c.messages()->get(1).value("streaming").toBool());
             c.selectConversation(first); QTRY_COMPARE(c.messages()->count(),4);
             QTest::qWait(1800); QCOMPARE(c.messages()->count(),4);
             c.selectConversation(second); QTRY_VERIFY(c.active());
             QTRY_VERIFY(!c.loading());
+            QTRY_COMPARE(c.messages()->get(1).value("content").toString(),partialAnswer);
             QSignalSpy resets(c.messages(),&QAbstractItemModel::modelReset);
             QSignalSpy updates(c.messages(),&QAbstractItemModel::dataChanged);
             for(int i=0;i<3;++i) {
@@ -161,6 +165,8 @@ private slots:
             }
             QCOMPARE(resets.count(),0); QCOMPARE(updates.count(),0); QCOMPARE(c.messages()->count(),2);
             QVERIFY(click("stopAnswerButton")); QTRY_VERIFY(!c.active()); QTRY_COMPARE(c.messages()->count(),2);
+            QTRY_VERIFY(!c.messages()->get(1).value("streaming").toBool());
+            QVERIFY(c.messages()->get(1).value("content").toString().startsWith(partialAnswer));
             QVERIFY(c.messages()->get(1).value("content").toString().contains("停止")); QVERIFY(capture("stopped"));
             prompt->setProperty("text","停止回答后继续提问"); QVERIFY(click("sendMessageButton"));
             QTRY_COMPARE_WITH_TIMEOUT(c.messages()->count(),4,10000); QTRY_VERIFY(!c.active());

@@ -1511,6 +1511,45 @@ private slots:
         running=true; holdReconnect=false; tasks.setBaseUrl(source.url()); controller.selectConversation(A);
         QTRY_VERIFY(eventGets>=2);
     }
+    void streamBeforeDetailKeepsQuestionAboveDraft() {
+        Source source;
+        Request heldDetail;
+        QJsonObject activeRequest;
+        source.handle = [&](const Request &r) {
+            if (r.method == "POST") {
+                activeRequest = {{"conversation_id", A}, {"request_id", r.body.value("request_id")},
+                                 {"mode", "chat"}, {"status", "running"}};
+                Source::json(r, activeRequest, 202);
+            } else if (r.path.endsWith("/events")) {
+                const auto id = activeRequest.value("request_id").toString();
+                Source::stream(r, conversationSse(1, "answer_started", {{"segment_id", "s1"}}, A, id)
+                    + conversationSse(2, "answer_delta", {{"segment_id", "s1"}, {"previous_revision", 1},
+                                                          {"text", "draft"}}, A, id), false);
+            } else if (r.path == "/api/v1/conversations/" + A.toUtf8()) {
+                if (activeRequest.isEmpty()) Source::json(r, {{"conversation_id", A}, {"messages", QJsonArray{}}});
+                else heldDetail = r;
+            } else Source::json(r, {{"items", QJsonArray{}}, {"total", 0}});
+        };
+        BackendConnection connection;
+        connection.setBaseUrl(source.url());
+        TaskController tasks(connection);
+        ConversationController controller(connection, &tasks);
+        controller.selectConversation(A);
+        QTRY_VERIFY(!controller.loading());
+        controller.sendMessage("question");
+        QTRY_VERIFY(heldDetail.socket);
+        auto *messages = controller.messages();
+        QTRY_COMPARE(messages->get(0).value("content").toString(), QString("draft"));
+
+        const QJsonObject question{{"message_id", 1}, {"request_id", activeRequest.value("request_id")},
+                                   {"role", "user"}, {"content", "question"}};
+        Source::json(heldDetail, {{"conversation_id", A}, {"messages", QJsonArray{question}},
+                                  {"active_request", activeRequest}});
+        QTRY_COMPARE(messages->count(), 2);
+        QCOMPARE(messages->get(0).value("content").toString(), QString("question"));
+        QCOMPARE(messages->get(1).value("content").toString(), QString("draft"));
+        QVERIFY(messages->get(1).value("streaming").toBool());
+    }
     void conversationControllerStreamsThrottleDiscardAndReplace() {
         Source source; Request stream; bool running=true;
         auto detail=[&] {

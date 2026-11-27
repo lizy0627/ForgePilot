@@ -34,6 +34,33 @@ class ConversationHost:
         self._stream_retention_seconds=stream_retention_seconds
         self._stream_max_subscribers=stream_max_subscribers
 
+    def create_conversation(self, title, repository_path):
+        return self.store.create_conversation(title, repository_path)
+
+    def list_conversations(self, limit, before):
+        return self.store.conversation_page(limit, before)
+
+    def conversation_detail(self, conversation_id, before, limit):
+        return self.store.conversation_detail(conversation_id, before, limit)
+
+    def update_conversation(self, conversation_id, changes):
+        return self.store.update_conversation(conversation_id, changes)
+
+    def request_state(self, conversation_id, request_id):
+        return self.store.conversation_request(conversation_id, request_id)
+
+    def request_mcp_tools(self, conversation_id, request_id):
+        return self.store.conversation_mcp_tools(conversation_id, request_id)
+
+    def list_memories(self, repository_path):
+        return self.store.memory_list(repository_path)
+
+    def delete_memory(self, memory_id):
+        return self.store.delete_memory(memory_id)
+
+    def summary_state(self, conversation_id):
+        return self.store.summary_state(conversation_id)
+
     async def submit(self,cid,rid,mode,prompt,tool_mode='auto',use_rag=True):
         request_started=monotonic()
         return await self.runtime.submit(self._submit(cid,rid,mode,prompt,tool_mode,use_rag,request_started))
@@ -233,6 +260,16 @@ class ConversationHost:
                 content=message['content'] if message else None,
                 message_id=message['message_id'] if message else None)
         return broker.subscribe(last_event_id)
+
+    async def event_batches(self, cid, rid, last_event_id, *, heartbeat_seconds, idle_seconds):
+        """Read and release each subscription on its owning worker loop."""
+        batches = self.conversation_batches(cid, rid, last_event_id,
+                                           heartbeat_seconds=heartbeat_seconds, idle_seconds=idle_seconds)
+        try:
+            while (batch := await self.runtime.run_request(anext(batches, None))) is not None:
+                yield batch
+        finally:
+            await self.runtime.drain(batches.aclose())
 
     async def conversation_batches(self, cid, rid, last_event_id, *, heartbeat_seconds, idle_seconds):
         """Iterate on the broker's worker loop. After the initial read, an empty batch is a heartbeat."""

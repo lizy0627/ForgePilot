@@ -23,12 +23,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent"))
 from forgepilot.api import create_app
 from forgepilot.errors import ForgePilotError
 from forgepilot.http_api.events import task_event_payload
-from forgepilot.llm import AssistantMessage, ChatReply, FunctionCall, ToolCall, OpenAICompatibleClient
+from forgepilot.llm import (AssistantMessage, ChatReply, ContentDelta, FunctionCall,
+                            OpenAICompatibleClient, StreamFinished, ToolCall, ToolCallDelta)
 from forgepilot.presets import BuildConfig
 from forgepilot.process import executable
 from forgepilot.task_service import TaskService
 from forgepilot.sqlite_store import SqliteEventStore
-from forgepilot.chat_service import ChatService, READ_TOOLS as CHAT_READ_TOOLS
+from forgepilot.conversations import ChatService, READ_TOOLS as CHAT_READ_TOOLS
 from forgepilot.policy import LEGACY_ALIASES, WRITE_TOOLS, VALIDATOR_TOOLS, FORBIDDEN_TOOLS
 from forgepilot.rag import (RagConfig, RagFileStore, RagIndexCoordinator, RagManager,
                             RagRuntimeSettings)
@@ -56,6 +57,20 @@ class FakeEmbeddingProvider:
 
 class OfflineChatModel:
     def __init__(self, cleanup_delay=0, captures=None): self.cleanup_delay,self.captures=cleanup_delay,captures
+
+    async def stream_chat(self, messages, tools=None):
+        prompt = next(m['content'] for m in reversed(messages) if m['role'] == 'user')
+        if prompt == '慢回答 fixture':
+            yield ContentDelta('正在检查项目。')
+        reply = await self.chat(messages, tools)
+        if reply.message.tool_calls:
+            for index, call in enumerate(reply.message.tool_calls):
+                yield ToolCallDelta(index, call.id, call.function.name, call.function.arguments)
+            yield StreamFinished('tool_calls', reply.usage)
+        else:
+            yield ContentDelta(reply.message.content)
+            yield StreamFinished('stop', reply.usage)
+
     async def chat(self,messages,tools=None):
         if self.captures is not None: self.captures.append(dict(messages=deepcopy(messages),tools=[t.model_dump() for t in tools] if tools else None))
         prompt=next(m['content'] for m in reversed(messages) if m['role']=='user')
