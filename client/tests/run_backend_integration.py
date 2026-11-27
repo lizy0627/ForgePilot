@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent"))
 
 from forgepilot.api import create_app
 from forgepilot.errors import ForgePilotError
+from forgepilot.http_api.events import task_event_payload
 from forgepilot.llm import AssistantMessage, ChatReply, FunctionCall, ToolCall, OpenAICompatibleClient
 from forgepilot.presets import BuildConfig
 from forgepilot.process import executable
@@ -370,7 +371,7 @@ def main():
                 records=[]
                 for task in app.state.task_host.store.list():
                     events,closed=app.state.task_host.store.read(task["task_id"],0)
-                    records.append(dict(task=task,events=[dict(id=e.id,payload=e.payload.model_dump()) for e in events],closed=closed))
+                    records.append(dict(task=task,events=[dict(id=e.event_id,payload=task_event_payload(e).model_dump()) for e in events],closed=closed))
                 (output/"manual-backend-evidence.json").write_text(json.dumps(records,ensure_ascii=False,indent=2),encoding="utf-8")
                 if args.scenario == 'joint':
                     (output/'source-after.cpp').write_bytes((repository/'main.cpp').read_bytes())
@@ -387,7 +388,7 @@ def main():
             records=[]
             for task in store.list():
                 events,closed=store.read(task["task_id"],0)
-                records.append(dict(task=task,events=[dict(id=e.id, payload=e.payload.model_dump()) for e in events],closed=closed))
+                records.append(dict(task=task,events=[dict(id=e.event_id, payload=task_event_payload(e).model_dump()) for e in events],closed=closed))
             (output/"qml-backend-evidence.json").write_text(json.dumps(records,ensure_ascii=False,indent=2),encoding="utf-8")
             if returncode: return returncode
             expected=['completed'] if args.scenario=='joint' else [] if args.deletion else ['cancelled','cancelled','completed'] if args.conversations else ["cancelled","cancelled","completed","failed","failed"]

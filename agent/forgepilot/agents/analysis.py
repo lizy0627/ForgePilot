@@ -24,6 +24,7 @@ from ..orchestration.analysis_review import AnalysisReviewStore
 from ..orchestration.models import GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus, NodeType, FailureKind, _plain_json
 from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
 from ..orchestration.runner import GraphRunner
+from ..orchestration.storage import GraphStorage
 from ..orchestration.execution import coordinator_for_storage
 from ..skill_models import SkillStage
 from ..skill_selection import skill_manifest_sha256, skill_reference_payload
@@ -112,7 +113,7 @@ class AnalysisService:
 
     def __init__(self, event_store, repository, gateway, *, retrieval=None,
                  intelligence=None, approved_mcp=(), approved_server_ids=(), policy=None,
-                 single_agent=False):
+                 single_agent=False, graph_storage: GraphStorage | None = None):
         self.events, self.repository, self.gateway = event_store, repository, gateway
         self.retrieval, self.intelligence = retrieval, intelligence
         self.approved_mcp = tuple(approved_mcp)
@@ -127,7 +128,9 @@ class AnalysisService:
         handlers = {stage: self._agent_handler for stage in STAGES}
         handlers["locked_task_spec"] = self._locked_task_spec
         handlers.update(join_evidence=self._join, execution_approval=self._gate)
-        self.runner = GraphRunner(event_store, HandlerRegistry(handlers), policy=policy,
+        self.runner = GraphRunner(event_store.graph_storage if graph_storage is None else graph_storage,
+                                  HandlerRegistry(handlers), policy=policy,
+                                  workspace_backend=event_store.workspace_backend,
                                   coordinator=coordinator_for_storage(event_store))
         self._loop = None
         self._budgets = {}

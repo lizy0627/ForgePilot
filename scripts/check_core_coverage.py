@@ -22,7 +22,8 @@ GROUPS = {
         "forgepilot/orchestration/policies.py",
         "forgepilot/orchestration/recovery.py",
         "forgepilot/orchestration/runner.py",
-        "forgepilot/orchestration/store.py",
+        "forgepilot/orchestration/storage.py",
+        "forgepilot/adapters/sqlite/graph_store.py",
         "forgepilot/orchestration/workspace.py",
     ),
     "security": (

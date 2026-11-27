@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,10 +25,10 @@ def test_task_failure_event_explains_failed_graph_with_unfinished_node():
         def event_page(self, task, after, limit):
             assert task == "fixture" and limit == 128
             if not after:
-                return {}, [{"event_type": "model.completed", "sequence": 128}], 130
+                return {}, [SimpleNamespace(event_type="model.completed", sequence=128)], 130
             assert after == 128
-            return {}, [{"event_type": "task.failed", "sequence": 129, "payload_json": '{"error_code":"graph_storage"}'},
-                        {"event_type": "diagnostics.completed", "sequence": 130}], 130
+            return {}, [SimpleNamespace(event_type="task.failed", sequence=129, payload={"error_code": "graph_storage"}),
+                        SimpleNamespace(event_type="diagnostics.completed", sequence=130)], 130
 
     event = harness.sample_terminal_failure(EventPages(), "fixture")
     assert event == {"event_type": "task.failed", "sequence": 129, "error_code": "graph_storage"}

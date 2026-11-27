@@ -13,7 +13,7 @@ from ..artifacts.canonical import content_sha256
 from ..artifacts.store import ArtifactStorageError
 from ..errors import ForgePilotError
 from .models import NodeResult, NodeStatus, idempotency_key
-from .store import GraphStore, _now
+from ..adapters.sqlite.graph_store import _now
 
 
 def _storage_boundary(method):
@@ -48,7 +48,7 @@ class AnalysisReviewStore:
 
     def __init__(self, events):
         self.events = events
-        self.graphs = GraphStore(events)
+        self.graphs = events.graphs
 
     @_storage_boundary
     def bind(self, task_id, spec, plan):
@@ -83,7 +83,7 @@ class AnalysisReviewStore:
     @_storage_boundary
     def approve(self, review, *, approved_by):
         # Identifier validation belongs to the trusted application boundary.
-        from ..mission_store import _identifier
+        from ..adapters.sqlite.mission_store import _identifier
         _identifier(approved_by, "approver")
         stamp, approval_id = _now(), str(uuid4())
         with self.events._transaction():

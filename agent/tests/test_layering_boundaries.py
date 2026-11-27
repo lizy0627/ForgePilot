@@ -28,6 +28,8 @@ RULE_IMPORTS = {
     "orchestration/graph.py": {"orchestration.models", "agents.registry"},
     "orchestration/policies.py": {"orchestration.models"},
     "orchestration/execution.py": {"errors"},
+    "orchestration/storage.py": {"artifacts.store", "orchestration.execution", "orchestration.graph",
+                                 "orchestration.models"},
     "orchestration/workspace.py": {"errors", "path_identity", "orchestration.models"},
     "conversations/events.py": set(),
     "agents/definitions.py": {"artifacts.canonical", "artifacts.models", "policy"},
@@ -48,7 +50,11 @@ APPLICATIONS = (
     "conversations/application.py", "conversations/service.py",
 )
 TRANSPORTS = {"fastapi", "starlette", "uvicorn", "httpx", "requests", "aiohttp", "sqlite3", "urllib3", "socket"}
-SQLITE_IMPLEMENTATIONS = {"forgepilot.sqlite_store", "forgepilot.artifacts.sqlite_store"}
+SQLITE_IMPLEMENTATIONS = {
+    "forgepilot.sqlite_store", "forgepilot.artifacts.sqlite_store",
+    "forgepilot.adapters.sqlite.graph_store", "forgepilot.adapters.sqlite.mission_store",
+    "forgepilot.orchestration.store", "forgepilot.mission_store",
+}
 NETWORK_IMPLEMENTATIONS = {"forgepilot.models.openai", "forgepilot.mcp", "forgepilot.mcp_http"}
 DATABASE_PRIVATE = {"_db", "_lock", "_transaction", "_graph_execution_lock", "_graph_active_tasks"}
 
@@ -92,8 +98,8 @@ PRIVATE_IMPORTS = {
     ("agents/implementation_tools.py", "integrity", "_assertions"): 1,
     ("agents/implementation_tools.py", "tools.retrieval_tools", "_structured_output"): 1,
     ("agents/registry.py", "models.profiles", "_unique_json_pairs"): 1,
-    ("orchestration/analysis_review.py", "orchestration.store", "_now"): 1,
-    ("orchestration/analysis_review.py", "mission_store", "_identifier"): 1,
+    ("orchestration/analysis_review.py", "adapters.sqlite.graph_store", "_now"): 1,
+    ("orchestration/analysis_review.py", "adapters.sqlite.mission_store", "_identifier"): 1,
     ("orchestration/checkpoint.py", "orchestration.models", "_canonical"): 1,
     ("orchestration/checkpoint.py", "orchestration.models", "_identifier"): 1,
     ("rag/integration.py", "rag.indexer", "_RepositoryIndexState"): 1,
@@ -106,9 +112,10 @@ LAZY_CYCLE_EDGES = {
     ("mcp", "mcp_config"), ("mcp_config", "mcp"), ("mcp_config", "mcp_http"), ("mcp_http", "mcp"),
     ("models.profiles", "models.routing"), ("models.routing", "models.profiles"),
     ("file_access", "repository"), ("repository", "file_access"),
-    ("mission_store", "orchestration.analysis_review"), ("mission_store", "orchestration.store"),
-    ("orchestration.analysis_review", "mission_store"), ("orchestration.analysis_review", "orchestration.store"),
-    ("orchestration.store", "orchestration.analysis_review"),
+    ("adapters.sqlite.mission_store", "orchestration.analysis_review"),
+    ("orchestration.analysis_review", "adapters.sqlite.mission_store"),
+    ("orchestration.analysis_review", "adapters.sqlite.graph_store"),
+    ("adapters.sqlite.graph_store", "orchestration.analysis_review"),
     ("agents.delivery", "agents.review"), ("agents.review", "agents.delivery"),
 }
 
@@ -275,15 +282,14 @@ def test_cross_file_private_imports_have_exact_historical_bounds():
                     assert observed[key] <= PRIVATE_IMPORTS.get(key, 0), f"{relative}:{line}: {key}"
 
 
-def test_mission_stream_does_not_borrow_outbox_writer_database_privates():
-    parsed = tree(ROOT / "mission_events.py")
-    # The three existing outbox helpers are infrastructure in this mixed legacy
-    # file. They are not authorization for stream/subscription SQL access.
+@pytest.mark.parametrize("relative", ["mission_events.py", "http_api/events.py"])
+def test_mission_stream_does_not_borrow_outbox_writer_database_privates(relative):
+    parsed = tree(ROOT / relative)
     writer_accesses = {
         ("append_mission_event", "store._db"): 1,
         ("is_v2_mission", "store._db"): 1,
         ("publish_mission_event", "store._transaction"): 1,
-    }
+    } if relative == "mission_events.py" else {}
     observed = Counter()
     for declaration in parsed.body:
         for node in ast.walk(declaration):

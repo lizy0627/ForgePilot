@@ -16,7 +16,7 @@ from forgepilot.api_v2_models import (
     SaveSkillDraft, RegenerateSkillDraft, SkillDraftPage, SkillPage,
 )
 from forgepilot.export_protocol import export, generated_protocol
-from forgepilot.mission_events import MissionEvent
+from forgepilot.http_api.events import MissionEvent
 from forgepilot.protocol_examples import examples
 from forgepilot.skill_models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
 

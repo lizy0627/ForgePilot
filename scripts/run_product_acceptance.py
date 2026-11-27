@@ -257,15 +257,15 @@ def sample_terminal_failure(missions, task_id):
     after = 0
     terminal = None
     while True:
-        _, rows, high_water = missions.event_page(task_id, after, 128)
-        for row in rows:
-            if row["event_type"] == "task.failed":
-                code = json.loads(row["payload_json"]).get("error_code")
+        _, events, high_water = missions.event_page(task_id, after, 128)
+        for event in events:
+            if event.event_type == "task.failed":
+                code = event.payload.get("error_code")
                 if code:
-                    terminal = {"event_type": row["event_type"], "sequence": row["sequence"], "error_code": code}
-        if not rows or rows[-1]["sequence"] >= high_water:
+                    terminal = {"event_type": event.event_type, "sequence": event.sequence, "error_code": code}
+        if not events or events[-1].sequence >= high_water:
             return terminal
-        after = rows[-1]["sequence"]
+        after = events[-1].sequence
 
 
 def sample_failure_reasons(result, wire_attempts=()):

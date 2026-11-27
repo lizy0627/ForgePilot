@@ -27,7 +27,7 @@ sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/tests")]
 
 from closed_loop_support import make_loop_case
 from forgepilot.orchestration import (
-    GraphDefinition, GraphRunner, NodeDefinition, NodeResult, NodeStatus, NodeType,
+    GraphDefinition, GraphRunner, NodeDefinition, NodeResult, NodeStatus, NodeType, coordinator_for_storage,
 )
 from forgepilot.orchestration.node_handlers import HandlerRegistry
 from forgepilot.process import executable
@@ -65,7 +65,7 @@ def orchestration_samples(root: Path, iterations: int) -> dict:
     store = SqliteEventStore(root / "local-orchestration.sqlite3")
     samples = []
     try:
-        runner = GraphRunner(store, registry)
+        runner = GraphRunner(store.graph_storage, registry, coordinator=coordinator_for_storage(store))
         for index in range(iterations):
             started = perf_counter()
             snapshot = runner.run(f"profile-local-{index}", graph)

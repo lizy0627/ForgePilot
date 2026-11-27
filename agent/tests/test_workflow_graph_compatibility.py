@@ -1,4 +1,5 @@
 """Frozen workflow definitions captured from bdbcd08 before graph composition changed."""
+from contextlib import ExitStack
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -27,11 +28,13 @@ DELIVERY_ANALYSIS_V2 = "5d2c814436dd98764ffc093e97ed8be5d8779d6377b906e0a67a69ee
 
 @pytest.fixture
 def graph_workflow_factory(tmp_path):
-    events = SqliteEventStore(artifact_root=tmp_path / "artifacts")
-    manager = WorkspaceManager(tmp_path / "workspace")
-    gateway = ModelGateway(configuration(), secret_resolver=lambda _: "offline")
+    sessions = ExitStack()
 
     def make(workflow_type, *, single_agent=False, frozen_selection=None):
+        events = SqliteEventStore(tmp_path / "frozen.sqlite3", artifact_root=tmp_path / "artifacts")
+        sessions.callback(events.close)
+        manager = WorkspaceManager(tmp_path / "workspace")
+        gateway = ModelGateway(configuration(), secret_resolver=lambda _: "offline")
         kwargs = {"validator": SimpleNamespace(workspace=manager)} if workflow_type is DeliveryWorkflow else {}
         service = workflow_type(events, manager, gateway, single_agent=single_agent, **kwargs)
         if frozen_selection is not None:
@@ -40,10 +43,8 @@ def graph_workflow_factory(tmp_path):
         service._analysis_services["frozen"] = AnalysisService(events, None, gateway, single_agent=single_agent)
         return service
 
-    try:
+    with sessions:
         yield make
-    finally:
-        events.close()
 
 
 @pytest.mark.parametrize("paused,action", [
@@ -138,18 +139,28 @@ def test_paused_single_agent_projects_actions_from_frozen_roles(graph_workflow_f
 def test_workflow_rebuilds_frozen_graph(
         graph_workflow_factory, version, single_agent, mode, frozen_hash, json_sha256):
     workflow_type = ImplementationService if version == 1 else DeliveryWorkflow
-    service = graph_workflow_factory(workflow_type, single_agent=single_agent,
-        frozen_selection={"servers": []} if version >= 4 else None)
-    if version >= 3:
-        service.mission_source_baseline = {"commit": "a" * 40}
-        service.mission_build_selection = {"configuration": "Release"}
+
+    def open_workflow():
+        service = graph_workflow_factory(workflow_type, single_agent=single_agent,
+            frozen_selection={"servers": []} if version >= 4 else None)
+        if version >= 3:
+            service.mission_source_baseline = {"commit": "a" * 40}
+            service.mission_build_selection = {"configuration": "Release"}
+        return service
+
+    service = open_workflow()
     if mode == "plain":
         graph = service.graph()
     else:
         locked = spec_data() if mode == "locked" else None
         graph = service.build_analysis_graph("frozen", request(), locked_task_spec=locked)
     service.runner.store.create_run("frozen", validate_graph(graph))
-    for definition in (graph, service.load_frozen_graph("frozen")):
+    service.events.close()
+    reopened = open_workflow()
+    restored = reopened.load_frozen_graph("frozen")
+    recovery = reopened.runner.prepare_recovery("frozen", restored)
+    assert recovery.token and recovery.blocked_reason is None
+    for definition in (graph, restored):
         assert definition.definition_hash == frozen_hash
         assert content_sha256(definition.to_dict()) == json_sha256
 

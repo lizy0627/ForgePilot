@@ -6,6 +6,7 @@ import pytest
 
 from forgepilot.agents.analysis import AnalysisService
 from forgepilot.agents.analysis_tools import build_analysis_registry
+from forgepilot.orchestration import GraphRunner
 from mission_tools_support import MissionToolsCase
 from test_api_network import serving_app
 from test_mission_tools import settled
@@ -38,6 +39,13 @@ async def test_first_graph_and_cold_resume_use_the_same_task_tools(tmp_path, git
         root = Path(workflow.workspace.record(task_id)["worktree_path"])
         initial, names = first_graph[root]
         analysis = workflow._analysis_for(task_id)
+        legacy = GraphRunner(case.store, workflow.runner.handlers)
+        storage = case.store.graph_storage
+        for runner in (workflow.runner, analysis.runner):
+            assert runner.store is runner.recovery.store is storage.graphs
+            assert runner.checkpoints is runner.recovery.checkpoints is storage.checkpoints
+            assert runner.artifacts is runner.recovery.artifacts is storage.artifacts
+            assert runner.coordinator is runner.recovery.coordinator is legacy.coordinator
         assert analysis is initial
         assert workflow._analysis_for(task_id) is analysis
         assert analysis.repository.root == analysis.intelligence.repository.root == root

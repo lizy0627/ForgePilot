@@ -726,8 +726,8 @@ async def test_host_replanning_cancel_and_shutdown_join_resources(cpp_repo, rg_e
         else:
             assert closed.is_set()
         events, terminal = host.store.read(task_id, 0)
-        assert terminal and events[-1].payload.data["state"] == "cancelled"
-        assert not any(event.payload.event == "task_failed" for event in events)
+        assert terminal and events[-1].payload["state"] == "cancelled"
+        assert not any(event.event_type == "task_failed" for event in events)
 
 
 @pytest.mark.asyncio
@@ -749,7 +749,7 @@ async def test_host_feedback_new_review_published_only_after_cleanup(cpp_repo, r
                     await host._feedback(task_id, version, "Another opinion")
             assert len(llm.requests) == 4
             events, _ = host.store.read(task_id, 0)
-            assert not any(event.payload.event == "approval_required" and event.payload.data["plan_version"] == 2 for event in events)
+            assert not any(event.event_type == "approval_required" and event.payload["plan_version"] == 2 for event in events)
         finally:
             release.set()
         await entry.running

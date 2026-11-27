@@ -13,14 +13,14 @@ from ..artifacts.store import ArtifactNotFoundError
 from ..artifacts.store import ArtifactStorageError
 from ..errors import ForgePilotError
 from .graph import ValidatedGraph, validate_graph
-from .execution import ExecutionCoordinator, coordinator_for_storage
+from .execution import ExecutionCoordinator
 from .models import (
-    FailureKind, GraphDefinition, GraphEvent, GraphSnapshot, NodeMetrics, NodeResult,
+    FailureKind, GraphDefinition, GraphEvent, GraphSnapshot, NodeResult,
     NodeState, NodeStatus, NodeType, PolicyAction, idempotency_key,
 )
 from .node_handlers import HandlerRegistry, NodeContext, NodeExecutionError
 from .policies import DefaultFailurePolicy, FailurePolicy
-from .store import GraphStore
+from .storage import GraphStorage, GraphStorageOwner, resolve_graph_storage
 from .recovery import RecoveryManager, node_retry_action, recovery_role
 from .workspace import WorkspaceSnapshot
 
@@ -36,17 +36,17 @@ class GraphRunner:
     Use coordinator_for_storage(event_store) when mixing with legacy callers.
     """
 
-    def __init__(self, event_store, handlers: HandlerRegistry, *,
+    def __init__(self, event_store: GraphStorage | GraphStorageOwner, handlers: HandlerRegistry, *,
                  artifact_store=None, policy: FailurePolicy | None = None,
                  workspace_backend=None, coordinator: ExecutionCoordinator | None = None,
                  resolve_approved_inputs: Callable[[str, tuple[str, ...]], tuple[str, ...]] | None = None) -> None:
-        self.store = GraphStore(event_store)
-        self.coordinator = coordinator if coordinator is not None else coordinator_for_storage(event_store)
+        storage, self.coordinator = resolve_graph_storage(event_store, coordinator)
+        self.store = storage.graphs
         self.handlers = handlers
         self.resolve_approved_inputs = resolve_approved_inputs
-        self.artifacts = artifact_store or event_store.artifacts
+        self.artifacts = storage.artifacts if artifact_store is None else artifact_store
         self.policy = policy or DefaultFailurePolicy()
-        self.recovery = RecoveryManager(event_store, artifacts=self.artifacts,
+        self.recovery = RecoveryManager(storage, artifacts=self.artifacts,
                                         workspace_backend=workspace_backend or getattr(event_store, "workspace_backend", None),
                                         policy_hash=self.policy.definition_hash, coordinator=self.coordinator)
         self.checkpoints = self.recovery.checkpoints

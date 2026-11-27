@@ -31,6 +31,7 @@ from ..orchestration.graph import validate_graph
 from ..orchestration.models import GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus, NodeType, FailureKind
 from ..orchestration.node_handlers import HandlerRegistry
 from ..orchestration.runner import GraphRunner
+from ..orchestration.storage import GraphStorage
 from ..orchestration.execution import coordinator_for_storage
 from ..orchestration.scope_expansion import ScopeExpansionFile, ScopeExpansionStore
 from ..orchestration.workspace import WorkspaceSnapshot
@@ -76,7 +77,7 @@ class ImplementationService:
 
     def __init__(self, events, workspace_manager, gateway, *, limits=None,
                  rg_executable="rg", retrieval_factory=None, analysis_kwargs=None, delivery_records=None,
-                 single_agent=False):
+                 single_agent=False, graph_storage: GraphStorage | None = None):
         if not isinstance(workspace_manager, WorkspaceManager):
             raise ForgePilotError("workspace_unavailable", "Implementation requires WorkspaceManager")
         self.events, self.workspace, self.gateway = events, workspace_manager, gateway
@@ -93,7 +94,8 @@ class ImplementationService:
         self.analysis_kwargs = MappingProxyType(dict(analysis_kwargs or {}))
         self.reviews = AnalysisReviewStore(events)
         self.scope_expansions = ScopeExpansionStore(events)
-        self.runner = GraphRunner(events, HandlerRegistry({
+        self.graph_storage = events.graph_storage if graph_storage is None else graph_storage
+        self.runner = GraphRunner(self.graph_storage, HandlerRegistry({
             "execution_approval": self._gate, "implementer.v1": self._handler,
         }), workspace_backend=workspace_manager, coordinator=coordinator_for_storage(events),
             resolve_approved_inputs=self._approved_inputs)
@@ -149,7 +151,8 @@ class ImplementationService:
                     repository = tools.repository
                     kwargs = {**kwargs, "intelligence": tools.intelligence, "retrieval": tools.retrieval}
                 self._analysis_services[task_id] = AnalysisService(
-                    self.events, repository, self.gateway, single_agent=self.single_agent, **kwargs)
+                    self.events, repository, self.gateway, single_agent=self.single_agent,
+                    graph_storage=self.graph_storage, **kwargs)
             analysis = self._analysis_services[task_id]
         analysis._loop = self._loop
         return analysis

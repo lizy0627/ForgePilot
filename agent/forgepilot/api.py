@@ -28,7 +28,7 @@ from .mcp_api import MCPRequestGuard, register_mcp_routes
 from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes, register_skill_routes
 from .mission_host import MissionHost
 from .missions import MissionService
-from .mission_events import MissionEventStream
+from .http_api.events import MissionEventStream, task_events_response
 from .runtime_control import register_runtime_routes
 from .skill_draft_jobs import SkillDraftJobs
 from .skill_models import MISSION_SKILL_SELECTION_LIMIT
@@ -162,7 +162,7 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
     missions = MissionHost(workflow_factory=mission_factory, runtime=host.runtime,
         capacity=host.capacity, store=host.store, mcp_service=host.mcp_service,
         mcp_disabled=mcp_disabled, development_config=development_config, git_executable=git_executable)
-    mission_streams = MissionEventStream(host.store, heartbeat_seconds=heartbeat_seconds,
+    mission_streams = MissionEventStream(host.store.missions, heartbeat_seconds=heartbeat_seconds,
                                         max_subscribers=mission_stream_max_subscribers)
     draft_jobs = SkillDraftJobs(host.store, host.runtime, skill_gateway, skill_data_policy, capacity=host.capacity)
 
@@ -465,39 +465,6 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
               "content": {"text/event-stream": {"schema": {"type": "string"}}}},
         204: {"description": "Terminal stream already fully acknowledged"}})
     async def events(task_id: str, request: Request, last_event_id: str | None = Header(default=None)):
-        cursor = await asyncio.to_thread(host.store.cursor,task_id,last_event_id)
-        available, closed = await asyncio.to_thread(host.store.read,task_id,cursor)
-        if closed and not available:
-            return Response(status_code=204)
-
-        async def stream():
-            nonlocal cursor
-            heartbeat_at = monotonic()
-            yield "retry: 1000\n\n"
-            while True:
-                try:
-                    batch, closed = await asyncio.to_thread(host.store.read,task_id,cursor)
-                except ForgePilotError as exc:
-                    if exc.code in {'unknown_task', 'storage_unavailable'}: return
-                    raise
-                for event in batch:
-                    yield event.frame()
-                    cursor = event.sequence
-                if batch:
-                    continue  # Drain all chunks, including when the terminal stream has >64 events.
-                if closed or await request.is_disconnected():
-                    return
-                if monotonic() - heartbeat_at >= heartbeat_seconds:
-                    yield ": heartbeat\n\n"
-                    heartbeat_at = monotonic()
-                try:
-                    await host.store.wait(task_id, cursor, heartbeat_seconds)
-                except ForgePilotError as exc:
-                    if exc.code in {'unknown_task', 'storage_unavailable'}: return
-                    raise
-
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={
-            "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
-        })
+        return await task_events_response(host.store, task_id, request, last_event_id, heartbeat_seconds)
 
     return app

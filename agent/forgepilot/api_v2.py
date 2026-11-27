@@ -18,6 +18,7 @@ from .api_v2_models import (
     DisableSkill, SkillDraftPage, SkillPage,
 )
 from .errors import ForgePilotError
+from .http_api.events import mission_events_response
 from .mcp import decode
 from .missions import MissionService
 from .orchestration.models import NodeStatus
@@ -336,20 +337,4 @@ def register_mission_routes(app, service: MissionService, streams):
         204: {"description": "Terminal stream fully acknowledged"}})
     async def mission_events(task_id: MissionID, request: Request,
                              last_event_id: str | None = Header(default=None, max_length=128)):
-        if len(request.headers.getlist("last-event-id")) > 1:
-            raise ForgePilotError("invalid_event_id", "Supply a single Last-Event-ID")
-        accept = request.headers.get("accept", "*/*")
-        if "text/event-stream" not in accept and "*/*" not in accept:
-            raise ForgePilotError("invalid_request", "Mission events require text/event-stream")
-        service.get(task_id)
-        subscription = streams.subscribe(task_id, last_event_id)
-        try:
-            initial = subscription.read()
-        except BaseException:
-            subscription.close()
-            raise
-        if initial[1] and not initial[0]:
-            subscription.close()
-            return Response(status_code=204)
-        return StreamingResponse(subscription.frames(request, initial=initial), media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return mission_events_response(service, streams, task_id, request, last_event_id)

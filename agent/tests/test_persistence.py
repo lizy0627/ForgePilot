@@ -14,6 +14,7 @@ from forgepilot.api import create_app
 from forgepilot.api_models import EventPayload
 from forgepilot.context import TaskContext, TaskState
 from forgepilot.errors import ForgePilotError
+from forgepilot.http_api.events import task_event_payload
 from forgepilot.recording import now, snapshot_context, project_events, TaskJournal
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
@@ -206,7 +207,7 @@ async def test_unavailable_task_wakes_waiters_and_guards_all_history_reads(tmp_p
         with pytest.raises(ForgePilotError, match="storage_unavailable"):
             await asyncio.wait_for(waiting, 2)
         assert store.waiter_count(tid) == 0 and tid not in store._live
-        for read in (lambda: store.get(tid), lambda: store.read(tid, 0), lambda: store.cursor(tid, None),
+        for read in (lambda: store.get(tid), lambda: store.read(tid, 0), lambda: store.event_high_water(tid),
                      lambda: store.trace_page(tid), lambda: store.trace_detail(tid, 1), store.list_page,
                      lambda: store.conversation_detail(cid), lambda: store.conversation_request(cid, rid),
                      lambda: store.conversation_mcp_tools(cid, rid), store.conversation_page):
@@ -364,8 +365,8 @@ def test_journal_reuses_event_snapshot_and_flushes_settled_terminal_data():
         context.final_result = "result after cleanup"
         journal.flush()
         events, closed = store.read(context.task_id, 0)
-        assert closed and events[-1].payload.event == "task_completed"
-        assert events[-1].payload.data["final_result"] == context.final_result
+        assert closed and events[-1].event_type == "task_completed"
+        assert events[-1].payload["final_result"] == context.final_result
         assert store.get(context.task_id)["finished_at"]
         assert len(reads) == 4
         context.task_diff = {"files": [], "restored": True}
@@ -503,7 +504,7 @@ def test_legacy_sqlite_rows_are_sanitized_at_every_task_read_boundary(tmp_path):
     assert secret in store._db.execute("SELECT snapshot_json FROM tasks WHERE task_id=?",(tid,)).fetchone()[0]
     assert secret not in json.dumps(store.get(tid))
     assert secret not in json.dumps(store.list_page())
-    assert secret not in "".join(item.frame() for item in store.read(tid,0)[0])
+    assert secret not in "".join(task_event_payload(item).model_dump_json() for item in store.read(tid,0)[0])
     assert secret not in json.dumps(store.trace_page(tid))
     assert secret not in json.dumps(store.trace_detail(tid,1))
     store.close()
@@ -610,7 +611,7 @@ asyncio.run(main())
     assert saved["state"]=="failed" and saved["read_only"] and saved["error_code"]=="service_interrupted"
     assert not saved["duration_complete"] and saved["usage"]["total_tokens"] is None
     events,closed=store.read(saved["task_id"],0)
-    assert closed and [e.payload.event for e in events[-2:]]==["task_state_changed","task_failed"]
+    assert closed and [e.event_type for e in events[-2:]]==["task_state_changed","task_failed"]
     assert store.trace_page(saved["task_id"])["items"][-1]["kind"]=="service_interrupted"
     store.close()
     store=SqliteEventStore(path); assert store.list()[0]==saved; assert len(store.read(saved["task_id"],0)[0])==len(events); store.close()

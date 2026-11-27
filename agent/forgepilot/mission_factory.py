@@ -97,6 +97,7 @@ def build_mission_workflow(dependencies: MissionDependencies, *, oracle_source=N
     analysis_kwargs = {"approved_mcp": mcp_manager.adapters(),
                        "approved_server_ids": tuple(s.server_id for s in mcp_manager.snapshots)}
     workflow = DeliveryWorkflow(events, workspace, gateway, validator=validator,
+                                graph_storage=events.graph_storage,
                                 rg_executable=dependencies.rg_executable,
                                 analysis_kwargs=analysis_kwargs,
                                 single_agent=single_agent)

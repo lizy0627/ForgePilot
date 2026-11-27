@@ -8,9 +8,8 @@ import pytest
 
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
-from forgepilot.mission_events import (
-    MissionEvent, MissionEventStream, append_mission_event, publish_mission_event,
-)
+from forgepilot.http_api.events import MissionEventStream
+from forgepilot.mission_events import append_mission_event, publish_mission_event
 from forgepilot.orchestration import GraphDefinition, NodeDefinition, NodeResult, NodeStatus, NodeType, validate_graph
 from forgepilot.orchestration.node_handlers import HandlerRegistry
 from forgepilot.orchestration.runner import GraphRunner
@@ -50,14 +49,14 @@ def store():
 @pytest.mark.parametrize("cursor", ["", "other:1", TASK_ID + ":0", TASK_ID + ":-1", TASK_ID + ":01",
                                      TASK_ID + ":1\n", TASK_ID + ":1.0", TASK_ID + ":" + "9" * 20])
 def test_invalid_cursors_fail_without_subscribing(store, cursor):
-    stream = MissionEventStream(store)
+    stream = MissionEventStream(store.missions)
     with pytest.raises(ForgePilotError, match="invalid_event_id"):
         stream.subscribe(TASK_ID, cursor)
     assert stream.subscriber_count(TASK_ID) == 0
 
 
 def test_ahead_unknown_and_capacity_are_distinct(store):
-    stream = MissionEventStream(store, max_subscribers=1)
+    stream = MissionEventStream(store.missions, max_subscribers=1)
     with pytest.raises(ForgePilotError, match="event_cursor_ahead"):
         stream.subscribe(TASK_ID, TASK_ID + ":999")
     with pytest.raises(ForgePilotError, match="unknown_graph"):
@@ -73,7 +72,7 @@ def test_ahead_unknown_and_capacity_are_distinct(store):
 def test_global_subscriber_bound_covers_many_historical_missions(store):
     other = "00000000-0000-4000-a000-000000000002"
     make_mission(store, other)
-    stream = MissionEventStream(store, max_total_subscribers=1)
+    stream = MissionEventStream(store.missions, max_total_subscribers=1)
     subscription = stream.subscribe(TASK_ID)
     try:
         with pytest.raises(ForgePilotError, match="mission_stream_capacity"):
@@ -113,7 +112,7 @@ async def test_bounded_pages_reconnect_without_duplicates_and_cleanup(store):
     for index in range(143):
         publish_mission_event(store, TASK_ID, "tool.completed", {"index": index})
     finish_mission(store)
-    stream = MissionEventStream(store, page_size=7)
+    stream = MissionEventStream(store.missions, page_size=7)
     first = stream.subscribe(TASK_ID)
     initial = first.read()
     assert len(initial[0]) == 7 and not initial[1]
@@ -136,7 +135,7 @@ async def test_bounded_pages_reconnect_without_duplicates_and_cleanup(store):
 
 @pytest.mark.asyncio
 async def test_idle_wait_cancel_and_request_disconnect_release_subscribers(store):
-    stream = MissionEventStream(store, heartbeat_seconds=10, poll_seconds=.001)
+    stream = MissionEventStream(store.missions, heartbeat_seconds=10, poll_seconds=.001)
     subscriber = stream.subscribe(TASK_ID, TASK_ID + ":2")
     frames = subscriber.frames()
     await anext(frames)
@@ -157,7 +156,7 @@ async def test_idle_wait_cancel_and_request_disconnect_release_subscribers(store
 
 @pytest.mark.asyncio
 async def test_stream_storage_failure_releases_subscriber_without_terminal_fiction(store, monkeypatch):
-    stream = MissionEventStream(store)
+    stream = MissionEventStream(store.missions)
     subscription = stream.subscribe(TASK_ID)
     def fail_read():
         raise sqlite3.OperationalError("injected read failure")
@@ -181,7 +180,7 @@ def test_redaction_precedes_persistence_and_wire_serialization(store):
     with store._transaction():
         store._db.execute("UPDATE graph_events SET payload_json=? WHERE task_id=? AND sequence=1",
                           (json.dumps({"chain_of_thought": "legacy-private", "api_key": "legacy-key"}), TASK_ID))
-    subscriber = MissionEventStream(store).subscribe(TASK_ID)
+    subscriber = MissionEventStream(store.missions).subscribe(TASK_ID)
     try:
         frames = "".join(event.frame() for event in subscriber.read()[0])
         assert "legacy-private" not in frames and "legacy-key" not in frames
@@ -308,7 +307,7 @@ def test_restart_at_idle_approval_publishes_recovery_gate_once(tmp_path):
         run = reopened.missions.get_graph_run(TASK_ID)
         assert run["recovery_required"] == 1
         assert run["current_revision"] == waiting.revision + 1
-        subscriber = MissionEventStream(reopened).subscribe(TASK_ID, cursor)
+        subscriber = MissionEventStream(reopened.missions).subscribe(TASK_ID, cursor)
         events, closed = subscriber.read()
         subscriber.close()
         assert len(events) == 1 and not closed
@@ -335,7 +334,7 @@ async def test_actual_parallel_graph_model_artifacts_and_revision_boundary(cpp_r
         publish_mission_event(events, TASK_ID, "task.created", {})
         result = await service.run(TASK_ID, request())
         assert result.status is NodeStatus.AWAITING_HUMAN
-        subscriber = MissionEventStream(events).subscribe(TASK_ID)
+        subscriber = MissionEventStream(events.missions).subscribe(TASK_ID)
         batch, _ = subscriber.read()
         subscriber.close()
         kinds = {event.event_type for event in batch}

@@ -7,17 +7,16 @@ WorktreeManager boundary, not this SQLite repository.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 import sqlite3
-from types import MappingProxyType
 from typing import Mapping
 
 from ..errors import ForgePilotError
+from .storage import CheckpointRecord
 from .models import NodeResult, NodeStatus, _canonical, _identifier, SHA256
 
 
@@ -61,45 +60,6 @@ def _artifacts(value) -> tuple[tuple[str, str], ...]:
         if not isinstance(digest, str) or not SHA256.fullmatch(digest):
             raise ValueError("Checkpoint Artifact hashes must be SHA256")
     return pairs
-
-
-@dataclass(frozen=True, slots=True)
-class CheckpointRecord:
-    checkpoint_id: str
-    task_id: str
-    node_id: str
-    attempt: int
-    checkpoint_type: str
-    result: NodeResult
-    workspace_id: str | None
-    head_commit: str | None
-    file_hashes: Mapping[str, str | None]
-    input_artifacts: tuple[tuple[str, str], ...]
-    output_artifacts: tuple[tuple[str, str], ...]
-    idempotency_key: str
-    ordinal: int
-    created_at: str
-    data_sha256: str
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "file_hashes", MappingProxyType(dict(self.file_hashes)))
-
-    @property
-    def data_hash(self) -> str:
-        return self.data_sha256
-
-    def to_dict(self) -> dict:
-        return {
-            "checkpoint_id": self.checkpoint_id, "task_id": self.task_id,
-            "node_id": self.node_id, "attempt": self.attempt,
-            "checkpoint_type": self.checkpoint_type, "result": self.result.to_dict(),
-            "workspace_id": self.workspace_id, "head_commit": self.head_commit,
-            "file_hashes": dict(self.file_hashes),
-            "input_artifacts": [list(pair) for pair in self.input_artifacts],
-            "output_artifacts": [list(pair) for pair in self.output_artifacts],
-            "idempotency_key": self.idempotency_key, "ordinal": self.ordinal,
-            "created_at": self.created_at,
-        }
 
 
 class CheckpointStore:

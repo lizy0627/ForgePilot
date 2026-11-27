@@ -9,14 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 import json
-from typing import Mapping
 
 from ..artifacts.models import ChangeSet, ExecutionPlan
 from ..errors import ForgePilotError
-from .checkpoint import CheckpointStore
-from .execution import ExecutionCoordinator, coordinator_for_storage
+from .execution import ExecutionCoordinator
 from .models import GraphDefinition, NodeDefinition, NodeResult, NodeState, NodeStatus, NodeType, idempotency_key
-from .store import GraphStore
+from .storage import GraphStorage, GraphStorageOwner, resolve_graph_storage
 from .workspace import UnavailableWorkspaceBackend, WorkspaceSnapshot
 
 
@@ -102,13 +100,12 @@ class RecoveryPlan:
 
 
 class RecoveryManager:
-    def __init__(self, event_store, *, artifacts=None, workspace_backend=None, policy_hash: str,
-                 coordinator: ExecutionCoordinator | None = None):
-        self.events = event_store
-        self.store = GraphStore(event_store)
-        self.coordinator = coordinator if coordinator is not None else coordinator_for_storage(event_store)
-        self.checkpoints = CheckpointStore(event_store)
-        self.artifacts = artifacts or event_store.artifacts
+    def __init__(self, event_store: GraphStorage | GraphStorageOwner, *, artifacts=None,
+                 workspace_backend=None, policy_hash: str, coordinator: ExecutionCoordinator | None = None):
+        storage, self.coordinator = resolve_graph_storage(event_store, coordinator)
+        self.store = storage.graphs
+        self.checkpoints = storage.checkpoints
+        self.artifacts = storage.artifacts if artifacts is None else artifacts
         self.workspace = workspace_backend or UnavailableWorkspaceBackend()
         self.policy_hash = policy_hash
 

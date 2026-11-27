@@ -77,6 +77,7 @@ async def test_network_disconnect_concurrent_publish_and_exclusive_reconnect(tmp
                 assert await next_block(lines) == "retry: 1000\n\n"
                 while len(received) < 2:
                     received.extend(event_frames(await next_block(lines)))
+                assert await next_block(lines) == ": heartbeat\n\n"
             await no_subscribers(streams)
             cursor = received[-1]["event_id"]
 

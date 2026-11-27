@@ -17,7 +17,6 @@ from .missions.delivery import MissionDelivery
 from .missions.queries import MissionQueries, missing_frozen_config
 from .orchestration.models import NodeStatus
 from .orchestration.scope_expansion import ScopeExpansionStore
-from .orchestration.store import GraphStore
 
 if TYPE_CHECKING:
     from .mission_factory import MissionDependencies
@@ -43,7 +42,7 @@ class MissionHost(MissionCreation, MissionQueries, MissionControl, MissionDelive
         self.git_executable = dependencies.git_executable if dependencies else git_executable
         self._development_config = development_config or (lambda: dependencies)
         self.locked_approval_authority = locked_approval_authority
-        self.graphs = GraphStore(self.store)
+        self.graphs = self.store.graphs
         self.scope_expansions = ScopeExpansionStore(self.store)
         self._services = {}
         self._previews: dict[str, SourcePreview] = {}

@@ -25,9 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
 from forgepilot.artifacts import validate_artifact
-from forgepilot.mission_events import MissionEventStream, publish_mission_event
+from forgepilot.http_api.events import MissionEventStream
+from forgepilot.mission_events import publish_mission_event
 from forgepilot.orchestration import GraphDefinition, NodeDefinition, NodeType, validate_graph
-from forgepilot.orchestration.store import GraphStore
 from forgepilot.rag import CodeChunk, QdrantVectorStore, RagConfig, RetrievalService
 from forgepilot.repository import Repository
 from forgepilot.sqlite_store import SqliteEventStore
@@ -53,9 +53,9 @@ def persistence_sse_artifact(temp: Path) -> dict:
         graph = GraphDefinition("profile.v1", 1, (
             NodeDefinition("work", NodeType.DETERMINISTIC, "work"),
         ))
-        GraphStore(store).create_run(TASK_ID, validate_graph(graph))
+        store.graphs.create_run(TASK_ID, validate_graph(graph))
         publish_mission_event(store, TASK_ID, "task.created", {"request": "offline fixture"})
-        stream = MissionEventStream(store)
+        stream = MissionEventStream(store.missions)
         latest = store._db.execute(
             "SELECT MAX(sequence) FROM graph_events WHERE task_id=?", (TASK_ID,),
         ).fetchone()[0]

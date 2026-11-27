@@ -1,5 +1,6 @@
 """API v2 creates, reviews, validates and delivers through the real backend."""
 import asyncio
+from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -382,7 +383,15 @@ async def test_http_interrupted_squash_after_restart(
         run = SafeGit.run
 
         def interrupt(git_client, args, **kwargs):
+            assert not tasks.store._db.in_transaction
             if args[:2] == ["update-ref", "refs/heads/main"]:
+                with closing(sqlite3.connect(tmp_path / "mission.sqlite3")) as observer:
+                    kind, payload = observer.execute(
+                        "SELECT event_type,payload_json FROM graph_events WHERE task_id=? ORDER BY sequence DESC LIMIT 1",
+                        (task_id,)).fetchone()
+                    assert kind == "workspace.delivery_requested"
+                    intent = json.loads(payload)
+                    assert intent["operation_id"] and intent["mode"] == "squash"
                 if outcome == "completed":
                     run(git_client, args, **kwargs)
                 raise RuntimeError("interrupted at squash publication")

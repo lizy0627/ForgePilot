@@ -7,7 +7,7 @@ from pydantic import TypeAdapter
 
 from .api import create_app
 from .api_models import ConversationEvent, EventPayload
-from .mission_events import MissionEvent
+from .http_api.events import MissionEvent
 from .protocol_examples import examples
 
 

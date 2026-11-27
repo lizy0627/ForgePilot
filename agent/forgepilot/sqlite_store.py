@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
@@ -15,13 +14,14 @@ from threading import RLock
 
 from .api_models import EventPayload, TaskSummary
 from .errors import ForgePilotError
+from .event_records import StoredEvent
 from .security import Redactor
 from .trace import TraceEvent
 from .mission_events import safe_event_data
 from .conversations import ConversationStore, MemoryStore
 from .mcp_store import create_mcp_schema
 from .rag.store import create_rag_schema, create_rag_run_schema, recover_rag_runs
-from .mission_store import (
+from .adapters.sqlite.mission_store import (
     MissionRepository, create_graph_checkpoint_schema, create_graph_orchestrator_schema, create_mission_schema,
     create_scope_expansion_schema, recover_graph_runs,
 )
@@ -35,16 +35,6 @@ from .history_cursor import encode_cursor, decode_cursor
 from uuid import uuid4
 
 TERMINAL = {"completed", "failed", "cancelled"}
-
-
-@dataclass(frozen=True)
-class StoredEvent:
-    id: str
-    sequence: int
-    payload: EventPayload
-
-    def frame(self):
-        return f"id: {self.id}\nevent: {self.payload.event}\ndata: {self.payload.model_dump_json()}\n\n"
 
 
 def database_path():
@@ -89,6 +79,13 @@ class SqliteEventStore(ConversationStore, MemoryStore):
             self._migrate()
             self.artifacts = SqliteArtifactStore(self, artifact_root)
             self.artifact_store = self.artifacts
+            from .adapters.sqlite.graph_store import GraphStore
+            from .orchestration.checkpoint import CheckpointStore
+            from .orchestration.storage import GraphStorage
+
+            self.graphs = GraphStore(self)
+            self.checkpoints = CheckpointStore(self)
+            self.graph_storage = GraphStorage(self.graphs, self.checkpoints, self.artifacts)
             self.missions = MissionRepository(self)
             self.mission_repository = self.missions
             self.skills = SkillRepository(self)
@@ -241,7 +238,7 @@ class SqliteEventStore(ConversationStore, MemoryStore):
         from .orchestration.graph import validate_graph
         from .orchestration.models import GraphDefinition, SHA256
         from .orchestration.recovery import RecoveryManager, RecoveryPlan
-        from .orchestration.store import GraphStore
+        from .orchestration.execution import coordinator_for_storage
 
         with self._lock:
             runs = self._db.execute(
@@ -249,7 +246,6 @@ class SqliteEventStore(ConversationStore, MemoryStore):
                    FROM task_graph_runs WHERE recovery_required=1 AND status NOT IN
                    ('succeeded','failed','cancelled','skipped','completed') ORDER BY task_id"""
             ).fetchall()
-        repository = GraphStore(self)
         for run in runs:
             blocked_reason = None
             if not run["definition_json"]:
@@ -268,10 +264,11 @@ class SqliteEventStore(ConversationStore, MemoryStore):
             if blocked_reason:
                 plan = RecoveryPlan(run["task_id"], run["current_revision"], "", None,
                                     (), (), blocked_reason)
-                repository.save_recovery_plan(run["task_id"], expected_revision=run["current_revision"],
-                                              plan=plan.to_dict())
+                self.graphs.save_recovery_plan(run["task_id"], expected_revision=run["current_revision"],
+                                               plan=plan.to_dict())
                 continue
-            RecoveryManager(self, workspace_backend=self.workspace_backend,
+            RecoveryManager(self.graph_storage, workspace_backend=self.workspace_backend,
+                            coordinator=coordinator_for_storage(self),
                             policy_hash=run["policy_hash"]).prepare(run["task_id"], definition)
 
     def _json(self, value):
@@ -448,19 +445,13 @@ class SqliteEventStore(ConversationStore, MemoryStore):
         with self._lock:
             row=self._row(task_id)
             events=self._db.execute("SELECT * FROM task_events WHERE task_id=? AND sse_sequence>? ORDER BY sse_sequence LIMIT 64",(task_id,after)).fetchall()
-            return [StoredEvent(f"{task_id}:{e['sse_sequence']}",e["sse_sequence"],EventPayload(event=e["kind"],task_id=task_id,
-                timestamp=e["timestamp"],data=safe_event_data(self.redactor,json.loads(e["data_json"])))) for e in events],bool(row["closed"])
+            return [StoredEvent(task_id=task_id, sequence=e["sse_sequence"], event_type=e["kind"],
+                                timestamp=e["timestamp"], payload=safe_event_data(self.redactor, json.loads(e["data_json"])))
+                    for e in events], bool(row["closed"])
 
-    def cursor(self, task_id, event_id):
+    def event_high_water(self, task_id):
         with self._lock:
-            row=self._row(task_id)
-            if not event_id: return 0
-            prefix,sep,number=event_id.partition(":")
-            if not sep or prefix!=task_id or not number.isascii() or not number.isdigit() or len(number)>10 or str(int(number))!=number or int(number)<1:
-                raise ForgePilotError("invalid_event_id", "Last-Event-ID must be an emitted ID belonging to this task")
-            if int(number)>row["sse_sequence"]:
-                raise ForgePilotError("event_cursor_ahead", "Last-Event-ID is newer than this task's event stream")
-            return int(number)
+            return self._row(task_id)["sse_sequence"]
 
     def trace_page(self, task_id, after=0, limit=50):
         with self._lock:

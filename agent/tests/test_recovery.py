@@ -1,9 +1,11 @@
 """Fault injection across node publication, confirmation and Worktree boundaries."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from threading import Event, Thread
@@ -295,9 +297,20 @@ def test_side_effect_then_confirmation_sqlite_failure_retries_same_token_once(tm
 
 
 @pytest.mark.parametrize("failure", ["sqlite", "process"])
-def test_external_checkpoint_before_sql_checkpoint_recovers_from_intent(tmp_path, failure):
+def test_external_checkpoint_before_sql_checkpoint_recovers_from_intent(tmp_path, monkeypatch, failure):
     store, runner, graph, backend, record, calls = writer_case(tmp_path, with_changes=True)
     recovery = runner.prepare_recovery(TASK_ID, graph)
+    checkpoint = backend.checkpoint
+
+    def checkpoint_after_intent(record, checkpoint_id, expected):
+        assert not store._db.in_transaction
+        with closing(sqlite3.connect(tmp_path / "recovery.sqlite3")) as observer:
+            assert observer.execute("SELECT task_id,node_id,attempt FROM checkpoint_intents WHERE checkpoint_id=?",
+                                    (checkpoint_id,)).fetchone() == (TASK_ID, "write", 1)
+            assert not observer.execute("SELECT 1 FROM checkpoints WHERE checkpoint_id=?", (checkpoint_id,)).fetchone()
+        return checkpoint(record, checkpoint_id, expected)
+
+    monkeypatch.setattr(backend, "checkpoint", checkpoint_after_intent)
     if failure == "sqlite":
         store._db.execute("""CREATE TRIGGER reject_checkpoint BEFORE INSERT ON checkpoints
             WHEN NEW.node_id='write' BEGIN SELECT RAISE(ABORT,'injected'); END""")

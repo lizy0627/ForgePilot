@@ -13,6 +13,7 @@ from forgepilot.api import create_app
 from forgepilot.api_models import EventPayload
 from forgepilot.context import TaskContext, TaskState
 from forgepilot.errors import ForgePilotError
+from forgepilot.http_api.events import task_event_payload
 from forgepilot.recording import now, snapshot_context
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.security import Redactor
@@ -449,7 +450,10 @@ async def test_event_store_waiter_cleanup_and_publish_race():
         store.publish("task", value, [event])
         await asyncio.wait_for(waiting, 1)
         assert store.waiter_count("task") == 0
-        assert "line1\\nline2" in store.read("task", 0)[0][0].frame()
+        stored = store.read("task", 0)[0][0]
+        assert (stored.event_id, stored.sequence, stored.event_type, stored.payload) == (
+            "task:1", 1, "message", {"content": "line1\nline2"})
+        assert "line1\\nline2" in task_event_payload(stored).model_dump_json()
         waiting = asyncio.create_task(store.wait("task", 1, 10))
         async with asyncio.timeout(2):
             while not store.waiter_count("task"):
@@ -532,7 +536,7 @@ async def test_shutdown_cancels_active_request_and_records_terminal(cpp_repo, rg
         await until(client, task_id, {"analyzing"})
     assert services[0].snapshot().state == TaskState.CANCELLED and services[0]._lock.handle is None
     events, closed = app.state.task_host.store.read(task_id, 0)
-    assert closed and events[-1].payload.data["state"] == "cancelled"
+    assert closed and events[-1].payload["state"] == "cancelled"
     assert not app.state.task_host._thread.is_alive()
 
 
