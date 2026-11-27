@@ -30,7 +30,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
             }
             if (operation != "mission.preview") return;
             if (id != m_previewRequest) {
-                m_creationApi.discardMissionPreview(body.value("preview_token").toString());
+                m_creationApi.missions().discardMissionPreview(body.value("preview_token").toString());
                 return;
             }
             ++m_previewGeneration;
@@ -53,7 +53,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
             m_previewRequest = 0; m_creationReady = false; m_creationError = message;
             emit creationChanged();
         });
-    connect(&m_historyApi, &AgentApiClient::responseReceived, this,
+    connect(&m_api, &AgentApiClient::responseReceived, this,
         [this](quint64 id, const QString &, const QString &, const QJsonObject &body) {
             if (id != m_historyRequest) return;
             const auto generation = m_historyGeneration;
@@ -71,7 +71,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
             m_missions.setPage(currentItems, m_historyAppend);
             if (guard && generation == m_historyGeneration) emit historyChanged();
         });
-    connect(&m_historyApi, &AgentApiClient::requestError, this,
+    connect(&m_api, &AgentApiClient::requestError, this,
         [this](quint64 id, const QString &, const QString &, int status, const QString &code, const QString &) {
             if (id != m_historyRequest) return;
             m_historyRequest = 0; m_historyError = MissionProtocol::errorMessage(code, status);
@@ -149,7 +149,7 @@ MissionController::~MissionController()
 {
     m_loader.invalidate(); m_requests.clear();
     QObject::disconnect(&m_sse, nullptr, this, nullptr);
-    m_api.abortPending(); m_historyApi.abortPending(); m_creationApi.abortPending(); m_sse.disconnect();
+    m_api.abortPending(); m_creationApi.abortPending(); m_sse.disconnect();
 }
 std::function<bool()> MissionController::continuation()
 {
@@ -179,11 +179,11 @@ void MissionController::setBaseUrl(const QUrl &url)
     if (!Protocol::validBaseUrl(url)) { setError("请输入不含凭据的本机 HTTP 后端地址。"); return; }
     QPointer<MissionController> guard(this);
     const auto currentBackend = [guard, url] { return guard && guard->baseUrl() == url; };
-    ++m_historyGeneration; m_historyRequest = 0;
+    ++m_historyGeneration; m_api.abortRequest(m_historyRequest); m_historyRequest = 0;
     m_historyCursor.clear(); m_historyError.clear(); m_historyTotal = 0; m_historyLoaded = false;
-    // Detach every request to the previous backend. Its preview tokens are local
-    // references to forget here; releasing them would issue a DELETE to that server.
-    m_api.setBaseUrl(url); m_historyApi.setBaseUrl(url); m_creationApi.setBaseUrl(url);
+    // In-flight commands finish at their original backend. clearSelection forgets their IDs.
+    m_api.setBaseUrl(url, AgentApiClient::PendingRequests::Keep);
+    m_creationApi.setBaseUrl(url);
     const bool wasConnected = m_sse.connectionState() != "disconnected";
     {
         // Publish the disconnection once all transports point to the new backend.
@@ -227,7 +227,7 @@ void MissionController::setStatusFilter(const QString &status)
 }
 void MissionController::refreshMissions()
 {
-    ++m_historyGeneration; m_historyRequest = 0; m_historyApi.abortPending();
+    ++m_historyGeneration; m_api.abortRequest(m_historyRequest); m_historyRequest = 0;
     m_historyCursor.clear(); requestHistory(false);
 }
 void MissionController::loadMoreMissions()
@@ -237,7 +237,7 @@ void MissionController::loadMoreMissions()
 void MissionController::requestHistory(bool append)
 {
     m_historyAppend = append; m_historyError.clear();
-    m_historyRequest = m_historyApi.listMissions(append ? m_historyCursor : QString{}, m_repositoryFilter, m_statusFilter);
+    m_historyRequest = m_api.missions().listMissions(append ? m_historyCursor : QString{}, m_repositoryFilter, m_statusFilter);
     emit historyChanged();
 }
 void MissionController::observeMission(const QJsonObject &mission)
@@ -257,12 +257,15 @@ void MissionController::clearSelection()
 {
     ++m_generation;
     const auto current = continuation();
-    m_loader.selectTask({}); m_requests.clear(); m_mutation = 0; m_artifactRequest = 0;
+    m_loader.selectTask({});
+    m_api.abortRequest(m_artifactRequest);
+    m_api.abortRequest(m_missionSkillsRequest);
+    m_requests.clear(); m_mutation = 0; m_artifactRequest = 0;
     m_synchronized = false; m_streamSelected = false;
     m_updatingAvailability = false;
     m_task.clear(); m_snapshot = {}; m_recovery = {};
     m_missionSkillsRequest = 0; m_missionSkills = {}; m_missionSkillsError.clear();
-    m_api.abortPending(); m_sse.forgetTask();
+    m_sse.forgetTask();
     if (!current()) return;
     emit missionSkillsChanged();
     if (!current()) return;
@@ -300,7 +303,7 @@ void MissionController::releaseCreationPreview()
     ++m_previewGeneration;
     m_previewRequest = 0;
     const auto token = m_creationPreview.take("preview_token").toString();
-    if (!token.isEmpty()) m_creationApi.discardMissionPreview(token);
+    if (!token.isEmpty()) m_creationApi.missions().discardMissionPreview(token);
     m_creationReady = false;
 }
 void MissionController::invalidateCreationPreview(bool forget)
@@ -508,7 +511,7 @@ void MissionController::loadMissionSkills()
 {
     if (m_task.isEmpty() || missionSkillsLoading()) return;
     m_missionSkillsError.clear();
-    m_missionSkillsRequest = m_api.getMissionSkills(m_task);
+    m_missionSkillsRequest = m_api.missions().getMissionSkills(m_task);
     emit missionSkillsChanged();
 }
 void MissionController::track(quint64 request, RequestKind kind)
@@ -641,17 +644,17 @@ void MissionController::failed(quint64 request, int status, const QString &code)
 void MissionController::cancel()
 {
     if (!canControl() || MissionProtocol::terminal(status())) return;
-    track(m_api.cancelMission(m_task, revision()), RequestKind::Mutation);
+    track(m_api.missions().cancelMission(m_task, revision()), RequestKind::Mutation);
 }
 void MissionController::retry(const QString &nodeId)
 {
     if (!canControl() || !m_graph.allowsRetry(nodeId)) return;
-    track(m_api.retryMission(m_task, revision(), nodeId), RequestKind::Mutation);
+    track(m_api.missions().retryMission(m_task, revision(), nodeId), RequestKind::Mutation);
 }
 void MissionController::prepareRecovery()
 {
     if (!canControl() || MissionProtocol::terminal(status())) return;
-    m_recovery = {}; track(m_api.resumeMission(m_task, revision()), RequestKind::Mutation);
+    m_recovery = {}; track(m_api.missions().resumeMission(m_task, revision()), RequestKind::Mutation);
 }
 void MissionController::confirmRecovery()
 {
@@ -663,11 +666,11 @@ void MissionController::confirmRecovery()
         setError("恢复预览已失效或存在阻塞，请重新检查恢复计划。"); return;
     }
     const auto token = m_recovery.value("token").toString(); m_recovery = {};
-    track(m_api.resumeMission(m_task, revision(), token), RequestKind::Mutation);
+    track(m_api.missions().resumeMission(m_task, revision(), token), RequestKind::Mutation);
 }
 void MissionController::loadArtifact(const QString &artifactId)
 {
     if (m_task.isEmpty()) return;
     m_api.abortRequest(m_artifactRequest); m_requests.remove(m_artifactRequest);
-    m_artifactRequest = m_api.getMissionArtifact(m_task, artifactId); track(m_artifactRequest, RequestKind::Artifact);
+    m_artifactRequest = m_api.missions().getMissionArtifact(m_task, artifactId); track(m_artifactRequest, RequestKind::Artifact);
 }

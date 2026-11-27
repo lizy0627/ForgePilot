@@ -147,9 +147,9 @@ def test_workflow_rebuilds_frozen_graph(
         graph = service.graph()
     else:
         locked = spec_data() if mode == "locked" else None
-        graph = service._analysis_graph("frozen", request(), locked_task_spec=locked)
+        graph = service.build_analysis_graph("frozen", request(), locked_task_spec=locked)
     service.runner.store.create_run("frozen", validate_graph(graph))
-    for definition in (graph, service._stored_graph("frozen")):
+    for definition in (graph, service.load_frozen_graph("frozen")):
         assert definition.definition_hash == frozen_hash
         assert content_sha256(definition.to_dict()) == json_sha256
 
@@ -173,5 +173,5 @@ def test_composition_identifies_approval_in_reordered_fragments(
     monkeypatch.setattr(analysis, "graph", lambda *args, **kwargs: analysis_graph)
     monkeypatch.setattr(workflow, "graph", lambda task_id: execution_graph)
 
-    combined = workflow._analysis_graph("frozen", analysis_request)
+    combined = workflow.build_analysis_graph("frozen", analysis_request)
     assert combined.definition_hash == frozen_hash

@@ -477,7 +477,7 @@ private slots:
         AgentApiClient api; api.setBaseUrl(source.url()); QSignalSpy responses(&api, &AgentApiClient::responseReceived);
         const QString repository = "D:/项目 with spaces/C++ 100%/%2B";
         const QString cursor = "page+two%20";
-        api.listMissions(cursor, repository, "interrupted");
+        api.missions().listMissions(cursor, repository, "interrupted");
         QTRY_COMPARE(responses.size(), 1); QCOMPARE(source.requests.size(), 1);
         const auto &request = source.requests.first(); QCOMPARE(request.method, "GET"); QVERIFY(request.body.isEmpty());
         // The HTTP server treats a raw '+' in query values as a space.
@@ -567,10 +567,13 @@ private slots:
         AgentApiClient api; QVERIFY(api.setBaseUrl(source.url()));
         QSignalSpy responses(&api, &AgentApiClient::responseReceived), errors(&api, &AgentApiClient::requestError);
         api.createMission({{"repository_path", "D:/Projects/Example"}, {"request", "Fix worker"}});
-        api.getMission(A); api.getMissionGraph(A); api.getMissionArtifacts(A); api.getMissionArtifact(A, B);
-        api.getMissionDiff(A); api.getMissionValidation(A); api.approveMission(A, approval());
-        api.cancelMission(A, 8); api.retryMission(A, 8, "analysis"); api.resumeMission(A, 8, QString(64, 'd'));
-        api.deliverMission(A, {{"expected_revision", 8}, {"mode", "preview"}});
+        auto missions = api.missions();
+        missions.getMission(A); missions.getMissionGraph(A);
+        missions.getMissionArtifacts(A); missions.getMissionArtifact(A, B);
+        missions.getMissionDiff(A); missions.getMissionValidation(A); api.approveMission(A, approval());
+        missions.cancelMission(A, 8); missions.retryMission(A, 8, "analysis");
+        missions.resumeMission(A, 8, QString(64, 'd'));
+        missions.deliverMission(A, 8, "squash", "main", QString(64, 'd'));
         QTRY_COMPARE(responses.size(), 12); QCOMPARE(errors.size(), 0); QCOMPARE(source.requests.size(), 12);
         QSet<QByteArray> paths;
         for (const auto &r : source.requests) {
@@ -578,6 +581,8 @@ private slots:
             if (r.path.endsWith("/approvals")) QCOMPARE(r.body, approval());
             if (r.path.endsWith("/retry")) QCOMPARE(r.body.value("node_id").toString(), "analysis");
             if (r.path.endsWith("/resume")) QCOMPARE(r.body.value("recovery_token").toString(), QString(64, 'd'));
+            if (r.path.endsWith("/delivery")) QCOMPARE(r.body, (QJsonObject{{"expected_revision", 8},
+                {"mode", "squash"}, {"target_branch", "main"}, {"token", QString(64, 'd')}}));
         }
         QCOMPARE(paths.size(), 12);
     }

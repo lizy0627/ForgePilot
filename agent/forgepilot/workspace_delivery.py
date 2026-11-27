@@ -145,6 +145,19 @@ class DeliveryMixin:
         else:
             state.pop("delivery_operation_id", None)
 
+    def delivery_receipt(self, task_id, *, operation_id, mode):
+        """Read the durable outcome of one Mission delivery without repeating Git work."""
+        state = self._load(task_id)
+        if not operation_id or state.get("delivery_operation_id") != operation_id:
+            return None
+        if mode == "abandon" and state["status"] == "abandoned":
+            return {"status": "abandoned", "worktree_path": state["worktree_path"], "branch": state["branch"]}
+        result = state.get("delivery_result")
+        expected_mode = "squash" if mode == "recover" else mode
+        if result is not None and result.get("mode") == expected_mode:
+            return result
+        return None
+
     def final_change_set(self, task_id, changes, *, plan_artifact_id=None):
         """Derive the cumulative base-to-checkpoint diff from Git and verified bytes.
 

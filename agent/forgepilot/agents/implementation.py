@@ -144,7 +144,7 @@ class ImplementationService:
                 tools = self.mission_tools_for(task_id)
                 kwargs = self.analysis_kwargs
                 if tools is None:
-                    repository = self._repository(task_id)
+                    repository = self.repository_for(task_id)
                 else:
                     repository = tools.repository
                     kwargs = {**kwargs, "intelligence": tools.intelligence, "retrieval": tools.retrieval}
@@ -163,7 +163,8 @@ class ImplementationService:
     def _analysis_join(self, context):
         return self._analysis_for(context.task_id)._join(context)
 
-    def _stored_graph(self, task_id):
+    def load_frozen_graph(self, task_id):
+        """Rebuild the stored definition and verify it against the current workflow."""
         run = self.events.missions.get_graph_run(task_id)
         graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
         if graph.graph_id == "controlled-implementation.v1":
@@ -173,7 +174,7 @@ class ImplementationService:
             draft = graph.node("draft_task_spec")
             from ..orchestration.models import _plain_json
             locked = _plain_json(draft.settings["task_spec"]) if graph.graph_id.endswith("-locked.v1") else None
-            expected = self._analysis_graph(task_id,
+            expected = self.build_analysis_graph(task_id,
                 AnalysisRequest.model_validate(_plain_json(draft.settings["request"])),
                 locked_task_spec=locked)
         else:
@@ -182,7 +183,7 @@ class ImplementationService:
             raise ForgePilotError("graph_definition", "Persisted implementation definition or limits changed")
         return expected
 
-    def _analysis_graph(self, task_id, request, *, locked_task_spec=None):
+    def build_analysis_graph(self, task_id, request, *, locked_task_spec=None):
         analysis = self._analysis_for(task_id).graph(request, locked_task_spec=locked_task_spec)
         graph_id = "task-analysis-implementation-locked.v1" if locked_task_spec is not None else "task-analysis-implementation.v1"
         return GraphDefinition(graph_id, 1, (
@@ -196,7 +197,7 @@ class ImplementationService:
         This composes the existing read-only analysis workflow at graph creation;
         approval runs only Implementer afterward and ends at its checkpoint.
         """
-        graph = self._analysis_graph(task_id, request, locked_task_spec=locked_task_spec)
+        graph = self.build_analysis_graph(task_id, request, locked_task_spec=locked_task_spec)
         self._create_run(task_id, graph, ())
         return await self._run_worker(task_id, self.runner.run, task_id, graph)
 
@@ -249,7 +250,7 @@ class ImplementationService:
 
     def restore_scope_checkpoint(self, preview):
         task_id = preview["task_id"]
-        graph = validate_graph(self._stored_graph(task_id))
+        graph = validate_graph(self.load_frozen_graph(task_id))
         self.runner.assert_definition(self.runner.store.snapshot(task_id), graph)
         checkpoint = self.runner.checkpoints.latest(task_id)
         if checkpoint is None or checkpoint.checkpoint_id != preview["checkpoint_id"]:
@@ -275,7 +276,8 @@ class ImplementationService:
         self.workspace.approve_plan(task_id, approved=True, expected=restored,
             approved_paths={path for step in plan.content.steps for path in step.expected_files})
 
-    def _repository(self, task_id):
+    def repository_for(self, task_id):
+        """Open the task's inspected worktree after checking the registered workspace identity."""
         record = self.workspace.record(task_id)
         try:
             registered = self.runner.store.workspace_record(task_id)
@@ -300,12 +302,12 @@ class ImplementationService:
         return await self._run_worker(task_id, self.runner.run, task_id, graph, input_artifact_ids=ids)
 
     async def run(self, task_id):
-        return await self._run_worker(task_id, self.runner.run, task_id, self._stored_graph(task_id))
+        return await self._run_worker(task_id, self.runner.run, task_id, self.load_frozen_graph(task_id))
 
     def review(self, task_id):
         return self.reviews.get(task_id)
 
-    def _check_review(self, review):
+    def check_review(self, review):
         if self.reviews.get(review.task_id) != review:
             raise ForgePilotError("approval_stale", "Frozen TaskSpec, Plan, Scope or revision changed")
         snapshot = self.runner.store.snapshot(review.task_id)
@@ -324,12 +326,12 @@ class ImplementationService:
     def approve_existing_tests(self, review, *, approved_by="user", audit_event=None):
         """Independent host approval of the exact test paths listed in TaskSpec."""
         with self.events.missions.consistent_view():
-            self._check_review(review)
+            self.check_review(review)
             spec = self.events.artifacts.get(review.task_spec_artifact_id)
             paths = spec.content.test_policy.modifiable_existing_test_patterns
             if not paths or any(any(c in path for c in "*?[") for path in paths):
                 raise ForgePilotError("test_approval_required", "Test approval requires concrete named files")
-            repository = self._repository(review.task_id)
+            repository = self.repository_for(review.task_id)
             for path in paths:
                 if repository.normalize_plan_path(path) != path or not repository._path(path).is_file():
                     raise ForgePilotError("test_approval_required", "Test approval requires existing canonical files")
@@ -338,10 +340,20 @@ class ImplementationService:
     async def approve(self, review, *, approved_by="user"):
         def approve_and_run():
             with self.events.missions.consistent_view():
-                self._check_review(review)
+                self.check_review(review)
                 self._save_approval(review, approved_by, "execution")
-            return self.runner.approve_human(review.task_id, self._stored_graph(review.task_id), "execution_approval",
+            return self.runner.approve_human(review.task_id, self.load_frozen_graph(review.task_id), "execution_approval",
                                              expected_revision=review.revision)
+        return await self._run_worker(review.task_id, approve_and_run)
+
+    async def approve_execution(self, review, definition, *, on_approved):
+        """Publish the reviewed hashes with the gate transition, then continue execution."""
+        def approve_and_run():
+            self.check_review(review)
+            approval = {"approval_id": str(uuid4()), "task_spec_hash": review.task_spec_hash,
+                        "plan_hash": review.plan_hash, "scope_hash": review.scope_hash}
+            return self.runner.approve_human(review.task_id, definition, "execution_approval",
+                expected_revision=review.revision, approval=approval, on_approved=on_approved)
         return await self._run_worker(review.task_id, approve_and_run)
 
     def cancel(self, task_id, *, expected_revision):
@@ -445,7 +457,7 @@ class ImplementationService:
         limits = self.agents.validate_limits(definition.agent_id,
             _plain_json(context.node.settings["limits"]) if "limits" in context.node.settings else self.limits)
         spec, plan, evidence = self._package(context.task_id, context.input_artifact_ids)
-        repository = self._repository(context.task_id)
+        repository = self.repository_for(context.task_id)
         key = (context.task_id, context.node.node_id)
         paused_usage = (self.scope_expansions.approved_budget(*key, context.attempt - 1)
                         if context.attempt > 1 else None)

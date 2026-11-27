@@ -93,7 +93,7 @@ void MissionSnapshotLoader::begin()
 {
     if (!m_api || m_task.isEmpty() || m_loading) return;
     m_loading = true; m_start = {}; m_bundle = {};
-    track(m_api->getMission(m_task), Part::Start);
+    track(m_api->missions().getMission(m_task), Part::Start);
 }
 void MissionSnapshotLoader::received(quint64 request, const QString &task, const QJsonObject &body)
 {
@@ -104,8 +104,8 @@ void MissionSnapshotLoader::received(quint64 request, const QString &task, const
     const auto part = pending.part;
     if (part == Part::Start) {
         m_start = body;
-        track(m_api->getMissionGraph(m_task), Part::Graph);
-        track(m_api->getMissionArtifacts(m_task), Part::Artifacts);
+        track(m_api->missions().getMissionGraph(m_task), Part::Graph);
+        track(m_api->missions().getMissionArtifacts(m_task), Part::Artifacts);
         return;
     }
     if (part == Part::Fence) {
@@ -131,8 +131,8 @@ void MissionSnapshotLoader::received(quint64 request, const QString &task, const
     if (part == Part::Artifacts) applyArtifacts(m_bundle, body);
     if (!m_requests.isEmpty()) return;
     if (part != Part::ScopeExpansion && shouldReadScopeExpansion(m_bundle))
-        track(m_api->getMissionScopeExpansion(m_task), Part::ScopeExpansion);
-    else track(m_api->getMission(m_task), Part::Fence);
+        track(m_api->missions().getMissionScopeExpansion(m_task), Part::ScopeExpansion);
+    else track(m_api->missions().getMission(m_task), Part::Fence);
 }
 void MissionSnapshotLoader::failed(quint64 request, int status, const QString &code)
 {

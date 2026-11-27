@@ -45,7 +45,7 @@ async def test_locked_task_spec_is_bound_to_durable_graph_without_model_draft(
         draft = next(node for node in graph.nodes if node.node_id == "draft_task_spec")
         assert draft.handler == "locked_task_spec"
         assert _plain_json(draft.settings["task_spec"]) == spec.model_dump(mode="json")
-        assert missions._workflow(task_id)._stored_graph(task_id).definition_hash == graph.definition_hash
+        assert missions._workflow(task_id).load_frozen_graph(task_id).definition_hash == graph.definition_hash
         assert "task_spec" not in missions._metadata(task_id)
         for _ in range(100):
             published = [item for item in host.store.artifacts.list_for_task(task_id)
@@ -99,7 +99,7 @@ async def test_locked_single_agent_uses_one_identity_and_stage_scoped_tools(
         assert not any(node.node_id == "analyst_fanout" for node in graph.nodes)
         definition = AgentRegistry(include_generalist=True).get("generalist.v1")
         assert gateway.router.validate_agent(definition).primary.profile_id == "writer"
-        assert missions._workflow(task_id)._stored_graph(task_id).definition_hash == graph.definition_hash
+        assert missions._workflow(task_id).load_frozen_graph(task_id).definition_hash == graph.definition_hash
         with pytest.raises(ForgePilotError, match="policy_denied"):
             AnalysisToolRegistry(object(), role="generalist").register(
                 type("WriteTool", (), {"name": "repository_apply_patch", "read_only": False})())
@@ -134,7 +134,7 @@ async def test_locked_editable_test_scope_requires_manifest_binding_and_separate
             host.store.missions.get_graph_run(task_id)["definition_json"]))
         draft = next(node for node in graph.nodes if node.node_id == "draft_task_spec")
         assert draft.settings["allow_locked_test_scope"] is True
-        assert missions._workflow(task_id)._stored_graph(task_id).definition_hash == graph.definition_hash
+        assert missions._workflow(task_id).load_frozen_graph(task_id).definition_hash == graph.definition_hash
         assert missions._metadata(task_id)["locked_authorization_ref"] == "a" * 64
         assert host.store._db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
     finally:

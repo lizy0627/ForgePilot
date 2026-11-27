@@ -1,5 +1,6 @@
 """Exercise writer scope expansion over HTTP with real Git, CMake, CTest and oracle."""
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -13,6 +14,7 @@ from forgepilot.api import create_app
 from forgepilot.artifacts import create_artifact
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
+from forgepilot.orchestration.checkpoint import CheckpointStore
 from forgepilot.orchestration.models import GraphDefinition
 from forgepilot.orchestration.scope_expansion import ScopeExpansionStore, _revised_contents
 from forgepilot.sqlite_store import SqliteEventStore
@@ -180,7 +182,7 @@ async def deliver(client, path, case, preview, original):
 
 
 @pytest.mark.asyncio
-async def test_implementer_requests_before_writing_and_delivers(tmp_path, git_exe):
+async def test_implementer_requests_before_writing_and_delivers(tmp_path, git_exe, monkeypatch):
     case = await make_loop_case(tmp_path, git_exe, implement=[
         request_scope(), create(HELPER, HEADER), patch(after=USES_HELPER), done()])
     try:
@@ -188,6 +190,13 @@ async def test_implementer_requests_before_writing_and_delivers(tmp_path, git_ex
             path, original = await begin_writer(client, case)
             preview, _ = await pending(client, path, "implementer")
             assert preview["partial_change_set_artifact_id"] is None and preview["partial_patch"] == ""
+            latest = CheckpointStore.latest
+            with monkeypatch.context() as changed:
+                changed.setattr(CheckpointStore, "latest", lambda store, task_id:
+                                replace(latest(store, task_id), checkpoint_id=str(uuid4())))
+                denied = await client.post(path + "/approvals", json=decide(preview, "approved"))
+                assert denied.status_code == 409 and denied.json()["error"]["code"] == "checkpoint_integrity"
+            assert (await client.get(path + "/scope-expansion")).json() == preview
             await deliver(client, path, case, preview, original)
     finally:
         await case.gateway.aclose()

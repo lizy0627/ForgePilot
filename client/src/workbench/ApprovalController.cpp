@@ -36,7 +36,6 @@ std::function<bool()> ApprovalController::continuation()
 void ApprovalController::clear()
 {
     ++m_generation;
-    if (m_api) m_api->abortRequest(m_request);
     m_request = 0; m_mission = {}; m_scopeExpansion = {};
     m_executionPending = m_scopePending = false;
     m_enabled = false; m_stale = false; m_error.clear(); emit changed();
@@ -46,7 +45,6 @@ void ApprovalController::setSnapshot(const MissionSnapshot &snapshot)
     const auto &mission = snapshot.mission;
     ++m_generation;
     if (mission.value("task_id") != m_mission.value("task_id")) {
-        if (m_api) m_api->abortRequest(m_request);
         m_request = 0; m_enabled = false; m_error.clear();
     }
     m_mission = mission;

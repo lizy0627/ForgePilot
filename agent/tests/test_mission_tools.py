@@ -103,12 +103,12 @@ async def test_production_http_model_tools_fallback_and_frozen_restore(tmp_path,
                 assert workflow.validator._monitors == {}
                 prepared = workflow.mission_tools_for(task_id)
                 analysis = workflow._analysis_for(task_id)
-                definition = workflow._stored_graph(task_id)
+                definition = workflow.load_frozen_graph(task_id)
                 assert workflow._analysis_for(task_id) is analysis
                 assert prepared.repository is analysis.repository
                 assert prepared.intelligence is analysis.intelligence
                 assert prepared.retrieval is analysis.retrieval
-                writer_repository = workflow._repository(task_id)
+                writer_repository = workflow.repository_for(task_id)
                 writer_retrieval = prepared.retrieval_factory(writer_repository)
                 assert writer_retrieval.repository is writer_repository
                 assert writer_retrieval.data_policy == prepared.selection.data_policy
@@ -116,7 +116,7 @@ async def test_production_http_model_tools_fallback_and_frozen_restore(tmp_path,
                 model_count = len(case.provider.seen)
                 case.app.state.mission_host._services.clear()
                 restored = case.app.state.mission_host._workflow(task_id)
-                assert restored._stored_graph(task_id) == definition
+                assert restored.load_frozen_graph(task_id) == definition
                 assert restored.mission_tools_for(task_id).selection == prepared.selection
                 assert len(case.provider.seen) == model_count
                 reread = (await client.get(path)).json()

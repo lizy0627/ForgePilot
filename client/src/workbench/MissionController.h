@@ -167,7 +167,6 @@ private:
     // A synchronous signal may delete the controller or select another mission.
     std::function<bool()> continuation();
     AgentApiClient m_api;
-    AgentApiClient m_historyApi;
     AgentApiClient m_creationApi;
     SkillDraftClient m_skillDrafts;
     MissionSnapshotLoader m_loader;

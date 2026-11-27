@@ -42,7 +42,8 @@ PURE_LIBRARIES = {
     "contextlib",
 }
 APPLICATIONS = (
-    "mission_host.py", "missions/service.py", "agents/analysis.py", "agents/implementation.py", "agents/delivery.py",
+    "mission_host.py", "missions/service.py", "missions/create.py", "missions/queries.py",
+    "missions/control.py", "missions/delivery.py", "agents/analysis.py", "agents/implementation.py", "agents/delivery.py",
     "orchestration/runner.py", "orchestration/recovery.py", "mission_observability.py",
     "conversations/application.py", "conversations/service.py",
 )
@@ -59,12 +60,6 @@ APPLICATION_IMPORT_EXCEPTIONS = {
 # Expressions are exact and counts are upper bounds, not wildcard exclusions.
 # Keys stay useful when user worktree functionality is absent in a clean checkout.
 PRIVATE_ACCESS = {
-    ("mission_host.py", "workflow._analysis_graph"): (2, "Build the stored delivery graph"),
-    ("mission_host.py", "workflow._stored_graph"): (4, "Verify frozen graph before control"),
-    ("mission_host.py", "workflow._check_review"): (1, "Verify the approval package"),
-    ("mission_host.py", "workflow._run_worker"): (1, "Bridge synchronous graph approval"),
-    ("mission_host.py", "workflow.runner._assert_definition"): (1, "Retry verifies frozen definition"),
-    ("mission_host.py", "workspace._load"): (1, "Read durable delivery reconciliation state"),
     ("agents/analysis.py", "self.repository._path"): (1, "Validate evidence under the repository guard"),
     ("agents/implementation.py", "repository._path"): (1, "Validate frozen evidence paths"),
     ("agents/implementation.py", "analysis._loop"): (1, "Bind composed analysis to the same model loop"),

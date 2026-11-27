@@ -107,8 +107,8 @@ class DeliveryWorkflow(ImplementationService):
         return GraphDefinition(f"validated-delivery-single.v{version}" if self.single_agent
                                else f"validated-delivery.v{version}", version, tuple(nodes), tuple(edges))
 
-    def _analysis_graph(self, task_id, request, *, locked_task_spec=None,
-                        allow_locked_test_scope=False, skills=None):
+    def build_analysis_graph(self, task_id, request, *, locked_task_spec=None,
+                             allow_locked_test_scope=False, skills=None):
         if skills is None:
             skills = getattr(self, "mission_skills", ())
         analysis = self._analysis_for(task_id).graph(request, locked_task_spec=locked_task_spec,
@@ -123,7 +123,8 @@ class DeliveryWorkflow(ImplementationService):
             *(node for node in execution.nodes if node.node_id != gate.node_id),
         ), (*analysis.edges, *execution.edges))
 
-    def _stored_graph(self, task_id):
+    def load_frozen_graph(self, task_id):
+        """Verify the frozen graph hash and the configuration of its analysis and execution nodes."""
         run = self.events.missions.get_graph_run(task_id)
         graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
         if graph.graph_id in LEGACY_DELIVERY_GRAPH_IDS:
@@ -139,7 +140,7 @@ class DeliveryWorkflow(ImplementationService):
             request = AnalysisRequest.model_validate(_plain_json(draft.settings["request"]))
             skills = stored_graph_skills(self.events, task_id, graph)
             validate_skill_routes(self, skills, request.data_policy)
-            expected = self._analysis_graph(task_id, request, locked_task_spec=locked, skills=skills,
+            expected = self.build_analysis_graph(task_id, request, locked_task_spec=locked, skills=skills,
                 allow_locked_test_scope=bool(draft.settings.get("allow_locked_test_scope", False)))
         else:
             raise ForgePilotError("graph_definition", "Task is not a validated delivery graph")
@@ -161,7 +162,7 @@ class DeliveryWorkflow(ImplementationService):
     def _requires_oracle(self, task_id, spec, plan):
         # Only ordinary HTTP missions may use the public validation path.
         # A frozen criterion or plan that asks for protected tests stays strict.
-        if self._stored_graph(task_id).graph_id not in _PUBLIC_VALIDATION_GRAPH_IDS:
+        if self.load_frozen_graph(task_id).graph_id not in _PUBLIC_VALIDATION_GRAPH_IDS:
             return True
         return (any(item.verification == "protected_test" for item in spec.content.acceptance_criteria)
             or any("protected_test" in step.verification for step in plan.content.steps))
@@ -217,7 +218,7 @@ class DeliveryWorkflow(ImplementationService):
         ChangeSet and create a checkpoint before validation can run.
         """
         with self.runner._exclusive_control():
-            self._stored_graph(task_id)
+            self.load_frozen_graph(task_id)
             with self.events.missions.consistent_view():
                 snapshot = self.runner.store.snapshot(task_id)
                 if snapshot.revision != expected_revision:
@@ -283,7 +284,7 @@ class DeliveryWorkflow(ImplementationService):
         paused = [node for node in snapshot.nodes if node.status is NodeStatus.RETRYABLE]
         if len(paused) != 1 or paused[0].result.failure_kind is not FailureKind.BUILD_CONFIGURATION:
             raise ForgePilotError("invalid_state", "No paused infrastructure validation to retry")
-        return await self._run_worker(task_id, self.runner.retry, task_id, self._stored_graph(task_id),
+        return await self._run_worker(task_id, self.runner.retry, task_id, self.load_frozen_graph(task_id),
             paused[0].node_id, expected_revision=snapshot.revision)
 
     @staticmethod

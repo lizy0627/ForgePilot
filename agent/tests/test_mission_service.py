@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing
 from dataclasses import asdict
+from pathlib import Path
 import sqlite3
 from threading import Event
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from forgepilot.agents.implementation import ImplementationService
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.orchestration.analysis_review import AnalysisReviewStore
 from forgepilot.orchestration.models import FailureKind, GraphDefinition, NodeDefinition, NodeResult, NodeStatus, NodeType
 from forgepilot.orchestration.node_handlers import HandlerRegistry
@@ -27,8 +29,9 @@ from test_workspace_manager import committed_repo
 class ControlledWorkflow:
     """Offline deterministic graph with the production approval/checkpoint path."""
     _run_worker = ImplementationService._run_worker
-    _check_review = ImplementationService._check_review
+    check_review = ImplementationService.check_review
     review = ImplementationService.review
+    approve_execution = ImplementationService.approve_execution
     run = ImplementationService.run
     cancel = ImplementationService.cancel
 
@@ -42,10 +45,10 @@ class ControlledWorkflow:
         self._active, self._cancel_requested = set(), set()
         self._analysis_services, self._loop = {}, None
 
-    def _analysis_graph(self, task_id, request):
-        return self._stored_graph(task_id)
+    def build_analysis_graph(self, task_id, request):
+        return self.load_frozen_graph(task_id)
 
-    def _stored_graph(self, task_id):
+    def load_frozen_graph(self, task_id):
         return GraphDefinition("mission-test", 1, (
             NodeDefinition("draft", NodeType.DETERMINISTIC, "draft"),
             NodeDefinition("execution_approval", NodeType.HUMAN_GATE, "gate", dependencies=("draft",)),
@@ -136,6 +139,77 @@ async def test_mission_creation_artifacts_atomic_approval_and_completion(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_disconnected_approval_and_competing_cancel_share_task_lock(
+        tmp_path, git_exe, committed_repo, monkeypatch):
+    tasks, missions = await setup(tmp_path, git_exe)
+    approving, cancelling, release = Event(), Event(), Event()
+    try:
+        tid = (await create(missions, committed_repo))["task_id"]
+        waiting = await settled(missions, tid)
+        runner = missions._workflow(tid).runner
+        approve_human = runner.approve_human
+        cancel_task = missions._cancel
+
+        def hold_approval(*args, **kwargs):
+            approving.set()
+            assert release.wait(10)
+            return approve_human(*args, **kwargs)
+
+        async def observe_cancel(*args):
+            cancelling.set()
+            return await cancel_task(*args)
+
+        monkeypatch.setattr(runner, "approve_human", hold_approval)
+        monkeypatch.setattr(missions, "_cancel", observe_cancel)
+        approve = asyncio.create_task(MissionService(missions).approve(tid, **decision(waiting)))
+        assert await asyncio.to_thread(approving.wait, 10)
+        approve.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await approve
+        cancel = asyncio.create_task(MissionService(missions).cancel(tid, expected_revision=waiting["current_revision"]))
+        assert await asyncio.to_thread(cancelling.wait, 10)
+        release.set()
+        with pytest.raises(ForgePilotError, match="mission_revision_conflict"):
+            await cancel
+        assert (await settled(missions, tid))["status"] == "succeeded"
+    finally:
+        release.set()
+        await missions.close()
+        await tasks.close()
+
+
+@pytest.mark.asyncio
+async def test_mission_projection_keeps_review_and_tool_context_at_its_revision(
+        tmp_path, git_exe, committed_repo, monkeypatch):
+    tasks, missions = await setup(tmp_path, git_exe)
+    try:
+        tid = (await create(missions, committed_repo))["task_id"]
+        waiting = await settled(missions, tid)
+        read_review = AnalysisReviewStore.get
+
+        def publish_tool_use_before_review(reviews, task_id):
+            with closing(sqlite3.connect(tasks.store.path)) as writer, writer:
+                writer.execute("""INSERT INTO graph_events(task_id,sequence,revision,event_type,payload_json,created_at)
+                    SELECT task_id,sequence+1,revision+1,'task.tools_updated',
+                        '{"component":"rag","status":{"used":true}}',created_at
+                    FROM graph_events WHERE task_id=? ORDER BY sequence DESC LIMIT 1""", (task_id,))
+                writer.execute("UPDATE task_graph_runs SET current_revision=current_revision+1 WHERE task_id=?", (task_id,))
+            return read_review(reviews, task_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AnalysisReviewStore, "get", publish_tool_use_before_review)
+            before = missions.get(tid)
+        after = missions.get(tid)
+        assert before == waiting
+        assert after["current_revision"] == after["review"]["revision"] == before["current_revision"] + 1
+        assert after["last_event_id"] != before["last_event_id"]
+        assert after["tool_context"]["rag"]["used"]
+    finally:
+        await missions.close()
+        await tasks.close()
+
+
+@pytest.mark.asyncio
 async def test_graph_action_and_revision_share_one_read_snapshot(tmp_path, git_exe, committed_repo, monkeypatch):
     tasks, missions = await setup(tmp_path, git_exe)
     try:
@@ -193,6 +267,8 @@ async def test_rejection_is_atomic_terminal_and_resume_never_restarts_cancelled(
         mission = await settled(missions, tid)
         rejected = await missions.approve(tid, **decision(mission, decision="rejected"))
         assert rejected["status"] == "cancelled"
+        assert tid not in missions._services
+        assert Path(missions.graphs.workspace_record(tid)["worktree_path"]).is_dir()
         assert tasks.store._db.execute("SELECT status FROM approvals").fetchone()[0] == "rejected"
         resumed = await missions.resume(tid, expected_revision=rejected["current_revision"])
         assert resumed["recovery"]["blocked_reason"] == "terminal_graph"
@@ -264,6 +340,7 @@ async def test_waiting_approval_counts_against_shared_capacity(tmp_path, git_exe
         with pytest.raises(ForgePilotError, match="task_capacity"):
             await tasks.create(str(committed_repo), "another")
         cancelled = await missions.cancel(tid, expected_revision=mission["current_revision"])
+        assert tid not in missions._services
         assert tasks.capacity.active_count() == 0
         preview = await missions.delivery(tid, expected_revision=cancelled["current_revision"], mode="abandon")
         result = await missions.delivery(tid, expected_revision=preview["mission"]["current_revision"],
@@ -288,6 +365,8 @@ async def test_retry_and_confirmed_recovery_continue_paused_missions(tmp_path, g
         paused = await settled(missions, tid)
         assert paused["status"] == "retryable", missions.graph(tid)
         if control == "retry":
+            with pytest.raises(ForgePilotError, match="invalid_state"):
+                await missions.retry(tid, expected_revision=paused["current_revision"], node_id="draft")
             # Hold the next execution to observe the committed admission returned to HTTP.
             release = Event()
             workflow = missions._services[tid]
@@ -314,6 +393,9 @@ async def test_retry_and_confirmed_recovery_continue_paused_missions(tmp_path, g
             preview = await missions.resume(tid, expected_revision=paused["current_revision"])
             assert preview["recovery"]["blocked_reason"] is None, preview
             assert preview["mission"]["recovery_required"]
+            with pytest.raises(ForgePilotError, match="mission_revision_conflict"):
+                await missions.resume(tid, expected_revision=paused["current_revision"],
+                                      recovery_token=preview["recovery"]["token"])
             with pytest.raises(ForgePilotError, match="recovery_required"):
                 await missions.retry(tid, expected_revision=preview["mission"]["current_revision"], node_id="finish")
             assert not any(event.event_type == "node_retry_started" for event in missions.graphs.graph_events(tid))
@@ -343,6 +425,73 @@ async def test_failed_gate_publication_rolls_back_approval(tmp_path, git_exe, co
     finally:
         await missions.close()
         await tasks.close()
+
+
+@pytest.mark.asyncio
+async def test_unloaded_mission_cancels_with_unavailable_workflow_and_keeps_worktree(
+        tmp_path, git_exe, committed_repo):
+    tasks, original = await setup(tmp_path, git_exe)
+    try:
+        tid = (await create(original, committed_repo))["task_id"]
+        await settled(original, tid)
+        worktree = Path(original.graphs.workspace_record(tid)["worktree_path"])
+        before = (worktree / "source.txt").read_bytes()
+    finally:
+        await original.close()
+        await tasks.close()
+        tasks.store.close()
+
+    tasks, restarted = await setup(tmp_path, git_exe)
+    def unavailable(*args, **kwargs):
+        raise ForgePilotError("mcp_catalog_changed", "Frozen task tools are unavailable")
+
+    restarted.factory = unavailable
+    try:
+        historical = restarted.get(tid)
+        assert historical["recovery_required"]
+        cancelled = await restarted.cancel(tid, expected_revision=historical["current_revision"])
+        assert cancelled["status"] == "cancelled"
+        assert (worktree / "source.txt").read_bytes() == before
+    finally:
+        await restarted.close()
+        await tasks.close()
+        tasks.store.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_waits_for_running_worker_to_release_the_worktree(tmp_path, git_exe, committed_repo, monkeypatch):
+    entered, cancelled, release = Event(), Event(), Event()
+    cancel = ControlledWorkflow.cancel
+
+    def blocked_draft(workflow, context):
+        entered.set()
+        assert release.wait(20)
+        return NodeResult(NodeStatus.CANCELLED)
+
+    def observe_cancel(workflow, task_id, **fields):
+        result = cancel(workflow, task_id, **fields)
+        cancelled.set()
+        return result
+
+    monkeypatch.setattr(ControlledWorkflow, "draft", blocked_draft)
+    monkeypatch.setattr(ControlledWorkflow, "cancel", observe_cancel)
+    tasks, missions = await setup(tmp_path, git_exe)
+    try:
+        tid = (await create(missions, committed_repo))["task_id"]
+        assert await asyncio.to_thread(entered.wait, 20)
+        worktree = Path(missions.graphs.workspace_record(tid)["worktree_path"])
+        command = asyncio.create_task(missions.cancel(tid, expected_revision=missions.get(tid)["current_revision"]))
+        assert await asyncio.to_thread(cancelled.wait, 20)
+        assert not command.done()
+        release.set()
+        assert (await command)["status"] == "cancelled"
+        assert tid not in missions._services
+        assert (worktree / "source.txt").is_file()
+    finally:
+        release.set()
+        await missions.close()
+        await tasks.close()
+        tasks.store.close()
 
 
 @pytest.mark.asyncio

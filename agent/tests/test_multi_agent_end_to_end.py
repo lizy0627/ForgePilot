@@ -57,6 +57,7 @@ async def test_http_dual_analyst_join_approval_real_build_repair_review_delivery
                     "draft_task_spec", "analyst_fanout", "root_cause_analysis",
                     "impact_test_analysis", "join_evidence", "generate_plan"))
                 assert states["execution_approval"] == "awaiting_human"
+                assert states["baseline_capture"] == states["implementer"] == "pending"
                 artifacts = (await client.get(path + "/artifacts")).json()["items"]
                 evidence = {item["artifact_id"]: item for item in artifacts
                             if item["artifact_type"] == "EvidenceBundle"}
@@ -77,7 +78,7 @@ async def test_http_dual_analyst_join_approval_real_build_repair_review_delivery
                 after = (await client.get(path + "/graph")).json()
                 states = {node["node_id"]: node["status"] for node in after["nodes"]}
                 assert all(states[name] == "succeeded" for name in (
-                    "execution_approval", "implementer", "validation_0", "repair_1",
+                    "execution_approval", "baseline_capture", "implementer", "validation_0", "repair_1",
                     "validation_1", "reviewer_1", "delivery_bundle"))
                 assert states["reviewer_0"] == "skipped"
                 artifacts = (await client.get(path + "/artifacts")).json()["items"]

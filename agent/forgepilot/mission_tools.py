@@ -90,7 +90,7 @@ def prepare_mission_tools(workflow, task_id: str, selection: MissionToolSelectio
                 {"component": component, "status": safe}, node_id=None, actor="mission-tools")
         return publish
 
-    repository = workflow._repository(task_id)
+    repository = workflow.repository_for(task_id)
     validator = getattr(workflow, "validator", None)
     intelligence = CodeIntelligence(repository, getattr(workflow, "mission_intelligence_config", None),
         selected_directory=lambda: (validator.compilation_directory(task_id)

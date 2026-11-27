@@ -509,14 +509,18 @@ private slots:
         };
         MissionController c; c.setBaseUrl(f.source.url()); QTRY_VERIFY(c.historyLoaded());
         QCOMPARE(c.missions()->count(), 1); QVERIFY(c.historyHasMore());
+        c.selectMission(A); QTRY_VERIFY(c.synchronized());
+        const auto selectedSnapshot = c.snapshot();
         c.loadMoreMissions(); QTRY_COMPARE(c.missions()->count(), 2); QVERIFY(!c.historyHasMore());
+        QCOMPARE(c.taskId(), A); QCOMPARE(c.snapshot(), selectedSnapshot);
         QCOMPARE(c.missions()->get(0).value("taskId").toString(), A); QCOMPARE(c.missions()->get(1).value("taskId").toString(), B);
         c.refreshMissions(); QTRY_COMPARE(c.missions()->count(), 1);
         hold = true; c.loadMoreMissions(); QTRY_COMPARE(held.size(), 1);
         hold = false; c.setStatusFilter("failed"); QTRY_VERIFY(!c.historyLoading());
         QCOMPARE(c.historyTotal(), 1); QCOMPARE(c.missions()->get(0).value("taskId").toString(), B);
         Source::json(held.first(), {{"items", QJsonArray{mission()}}, {"total", 2}, {"next_cursor", QJsonValue::Null}});
-        c.selectMission(A); QTRY_VERIFY(c.synchronized()); QTest::qWait(50);
+        QTest::qWait(50);
+        QCOMPARE(c.taskId(), A); QCOMPARE(c.snapshot(), selectedSnapshot); QVERIFY(c.synchronized());
         QCOMPARE(c.missions()->count(), 1); QCOMPARE(c.missions()->get(0).value("taskId").toString(), B);
         c.setRepositoryFilter("D:/Projects/Example"); QTRY_VERIFY(!c.historyLoading());
         const QUrlQuery query(QUrl::fromEncoded(f.source.requests.last().path));
@@ -814,6 +818,52 @@ private slots:
         c->approval()->approve(); QTRY_COMPARE(held.size(), 2); QPointer<MissionController> guard(c); delete c; QVERIFY(!guard);
         QTRY_VERIFY(!held.last().socket || held.last().socket->state() == QAbstractSocket::UnconnectedState);
         Source::json(held.last(), mission(B, 9, "running"), 202); QTest::qWait(50); QCOMPARE(f.posts("/approvals"), 1);
+    }
+    void readCancellationLeavesApprovalInFlight_data()
+    {
+        QTest::addColumn<QString>("change");
+        QTest::newRow("filter") << QString("filter");
+        QTest::newRow("selection") << QString("selection");
+        QTest::newRow("backend-same-task-id") << QString("backend");
+    }
+    void readCancellationLeavesApprovalInFlight()
+    {
+        QFETCH(QString, change);
+        Fixture original, next;
+        MissionController c;
+        c.setBaseUrl(original.source.url()); c.selectMission(A);
+        QTRY_VERIFY(c.approval()->available() && c.historyLoaded());
+
+        Request approval, read;
+        original.intercept = [&](const Request &r) {
+            if (r.path.endsWith("/approvals")) approval = r;
+            else if (!read.socket && (change == "filter"
+                     ? r.path.startsWith("/api/v2/missions?") : r.path.endsWith("/graph"))) read = r;
+            else return false;
+            return true;
+        };
+        c.approval()->approve(); QTRY_VERIFY(approval.socket);
+        if (change == "filter") c.refreshMissions();
+        else c.refresh();
+        QTRY_VERIFY(read.socket);
+
+        original.intercept = {};
+        if (change == "filter") c.setRepositoryFilter("D:/repo");
+        else if (change == "selection") { original.current = mission(B, 12); c.selectMission(B); }
+        else { next.current = mission(A, 15); c.setBaseUrl(next.source.url()); c.selectMission(A); }
+        QTRY_VERIFY(!read.socket || read.socket->state() == QAbstractSocket::UnconnectedState);
+        QTRY_VERIFY(c.synchronized() && !c.historyLoading());
+        QVERIFY(approval.socket); QCOMPARE(approval.socket->state(), QAbstractSocket::ConnectedState);
+        const auto result = mission(A, 9, "running");
+        if (change == "filter") original.current = result;
+        Source::json(approval, result, 202);
+        if (change == "filter") QTRY_COMPARE(c.revision(), 9);
+        else {
+            QTest::qWait(50);
+            QCOMPARE(c.snapshot(), (change == "selection" ? original.current : next.current).toVariantMap());
+        }
+        QCOMPARE(original.posts("/approvals"), 1); QCOMPARE(original.posts("/cancel"), 0);
+        QCOMPARE(next.posts("/approvals"), 0); QCOMPARE(next.posts("/cancel"), 0);
     }
     void uncertainCancellationRefreshesAndDoesNotRetry()
     {

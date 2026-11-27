@@ -56,7 +56,7 @@ async def test_bug_fix_first_pass_delivery_is_based_on_real_validation(tmp_path,
     case = await make_loop_case(tmp_path, git_exe)
     try:
         with pytest.raises(ForgePilotError):
-            await case.service._repository(case.task_id).read_file(str(case.oracle / "hidden.cpp"))
+            await case.service.repository_for(case.task_id).read_file(str(case.oracle / "hidden.cpp"))
         result = await case.service.approve(case.approval)
         bundle = assert_delivered(case, result)
         assert set(bundle.content.changed_files) == {"src/value.cpp"}

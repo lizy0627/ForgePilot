@@ -37,7 +37,6 @@ std::function<bool()> DeliveryController::continuation()
 void DeliveryController::clear()
 {
     ++m_generation;
-    if (m_api) m_api->abortRequest(m_request);
     m_request = 0; m_enabled = false; m_mission = {}; m_preview = {}; m_result = {};
     m_previewRevision = 0; m_mode.clear(); m_target.clear(); m_error.clear(); emit changed();
 }
@@ -52,7 +51,6 @@ void DeliveryController::setMission(const QJsonObject &mission)
 {
     ++m_generation;
     if (mission.value("task_id") != m_mission.value("task_id")) {
-        if (m_api) m_api->abortRequest(m_request);
         m_request = 0; m_enabled = false; m_preview = {}; m_result = {};
         m_previewRevision = 0; m_mode.clear(); m_target.clear(); m_error.clear();
     }
@@ -93,16 +91,15 @@ void DeliveryController::prepare(const QString &mode, const QString &targetBranc
     }
     m_preview = {}; m_previewRevision = 0; m_result = {}; m_mode = mode;
     m_target = mode == "recover" ? QString{} : targetBranch; m_error.clear(); m_confirming = false;
-    QJsonObject body{{"expected_revision", m_mission.value("current_revision")}, {"mode", mode}};
-    if (!m_target.isEmpty()) body.insert("target_branch", m_target);
-    m_request = m_api->deliverMission(m_mission.value("task_id").toString(), body); emit changed();
+    m_request = m_api->missions().deliverMission(m_mission.value("task_id").toString(),
+        m_mission.value("current_revision").toInteger(), m_mode, m_target);
+    emit changed();
 }
 void DeliveryController::confirm()
 {
     if (!canConfirm()) { m_error = "交付预览已失效，请重新预览后确认。"; emit changed(); return; }
-    QJsonObject body{{"expected_revision", m_mission.value("current_revision")}, {"mode", m_mode}, {"token", m_preview.value("token")}};
-    if (!m_target.isEmpty()) body.insert("target_branch", m_target);
     m_confirming = true; m_error.clear();
-    m_request = m_api->deliverMission(m_mission.value("task_id").toString(), body);
+    m_request = m_api->missions().deliverMission(m_mission.value("task_id").toString(),
+        m_mission.value("current_revision").toInteger(), m_mode, m_target, m_preview.value("token").toString());
     m_preview = {}; m_previewRevision = 0; emit changed();
 }

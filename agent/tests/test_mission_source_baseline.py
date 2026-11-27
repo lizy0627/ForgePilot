@@ -243,8 +243,8 @@ async def test_old_delivery_without_frozen_config_is_readable_but_cannot_be_rest
 
     def legacy_factory(events):
         workflow = factory(events)
-        original = workflow._stored_graph
-        workflow._stored_graph = lambda task_id: GraphDefinition("task-analysis-delivery.v2", 2, original(task_id).nodes)
+        original = workflow.load_frozen_graph
+        workflow.load_frozen_graph = lambda task_id: GraphDefinition("task-analysis-delivery.v2", 2, original(task_id).nodes)
         return workflow
 
     host.factory = legacy_factory
@@ -328,7 +328,7 @@ async def test_real_analysis_uses_frozen_head_or_confirmed_working_bytes(tmp_pat
                 definition = case.events.missions.get_graph_run(task_id)["definition_json"]
                 host._services.pop(task_id)
                 restored = host._workflow(task_id)
-                assert restored._stored_graph(task_id).definition_hash == graph["definition_hash"]
+                assert restored.load_frozen_graph(task_id).definition_hash == graph["definition_hash"]
                 assert restored.mission_source_baseline == waiting["source_baseline"]
                 assert case.events.missions.get_graph_run(task_id)["definition_json"] == definition
                 assert case.validator._monitors == {}

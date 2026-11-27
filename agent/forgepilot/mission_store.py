@@ -524,28 +524,34 @@ class MissionRepository:
         with self.events._transaction():
             return append_record_event(self.events, task_id, kind, data, node_id=node_id, actor=actor)
 
+    @contextmanager
+    def _read_snapshot(self):
+        """Keep all projection reads at the same revision, including across connections."""
+        with self.events.locked_connection() as db:
+            db.execute("SAVEPOINT mission_read_view")
+            try:
+                yield db
+            finally:
+                db.execute("RELEASE mission_read_view")
+
     def mission_view(self, task_id):
         from .orchestration.analysis_review import AnalysisReviewStore
-        with self.events._lock:
+        with self._read_snapshot() as db:
             metadata = self.metadata(task_id)
             run = self.get_graph_run(task_id)
-            sequence = self.events._db.execute("SELECT MAX(sequence) FROM graph_events WHERE task_id=?", (task_id,)).fetchone()[0]
+            sequence = db.execute("SELECT MAX(sequence) FROM graph_events WHERE task_id=?", (task_id,)).fetchone()[0]
             review = (AnalysisReviewStore(self.events).get(task_id)
                       if run["task_spec_artifact_id"] and run["plan_artifact_id"] else None)
-            return metadata, run, sequence, review
+            return metadata, run, sequence, review, self.tool_context(task_id, metadata)
 
     @contextmanager
     def graph_view(self, task_id):
         """Pin the graph revision and its published approvals to one SQLite read snapshot."""
         from .orchestration.store import GraphStore
-        with self.events.locked_connection() as db:
-            db.execute("SAVEPOINT mission_graph_view")
-            try:
-                metadata = self.metadata(task_id)
-                run = self.get_graph_run(task_id)
-                yield metadata, run, GraphStore(self.events).snapshot(task_id)
-            finally:
-                db.execute("RELEASE mission_graph_view")
+        with self._read_snapshot():
+            metadata = self.metadata(task_id)
+            run = self.get_graph_run(task_id)
+            yield metadata, run, GraphStore(self.events).snapshot(task_id)
 
     def owned_artifact(self, task_id, artifact_id):
         with self.events._lock:

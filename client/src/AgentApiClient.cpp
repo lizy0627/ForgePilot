@@ -10,10 +10,10 @@ AgentApiClient::AgentApiClient(QObject *parent) : QObject(parent)
 {
     m_network.setProxy(QNetworkProxy::NoProxy);
 }
-bool AgentApiClient::setBaseUrl(const QUrl &url)
+bool AgentApiClient::setBaseUrl(const QUrl &url, PendingRequests pending)
 {
     if (!Protocol::validBaseUrl(url)) return false;
-    abortPending();
+    if (pending == PendingRequests::Abort) abortPending();
     m_base = url;
     return true;
 }
@@ -112,31 +112,34 @@ quint64 AgentApiClient::recommendSkills(const QJsonObject &body, const QUrl &bac
 quint64 AgentApiClient::previewMission(const QJsonObject &body, const QUrl &backend)
 { return missions().previewRequest(body, backend); }
 quint64 AgentApiClient::discardMissionPreview(const QString &token, const QUrl &backend)
-{ return sendMission("mission.discard_preview", {}, {{"preview_token", token}}, backend); }
-quint64 AgentApiClient::listMissions(const QString &before, const QString &repositoryPath, const QString &status) {
-    return sendMission("mission.list", {}, {{"before", before}, {"repository_path", repositoryPath}, {"status", status}});
-}
-quint64 AgentApiClient::getMission(const QString &id) { return sendMission("mission.get", id); }
-quint64 AgentApiClient::getMissionGraph(const QString &id) { return sendMission("mission.graph", id); }
-quint64 AgentApiClient::getMissionSkills(const QString &id) { return sendMission("mission.skills", id); }
-quint64 AgentApiClient::getMissionScopeExpansion(const QString &id) { return sendMission("mission.scope-expansion", id); }
-quint64 AgentApiClient::getMissionArtifacts(const QString &id) { return sendMission("mission.artifacts", id); }
-quint64 AgentApiClient::getMissionArtifact(const QString &id, const QString &artifactId) { return sendMission("mission.artifact", id, {{"artifact_id", artifactId}}); }
-quint64 AgentApiClient::getMissionDiff(const QString &id) { return sendMission("mission.diff", id); }
-quint64 AgentApiClient::getMissionValidation(const QString &id) { return sendMission("mission.validation", id); }
+{ return missions().discardMissionPreview(token, backend); }
+quint64 AgentApiClient::listMissions(const QString &before, const QString &repositoryPath, const QString &status)
+{ return missions().listMissions(before, repositoryPath, status); }
+quint64 AgentApiClient::getMission(const QString &id)
+{ return missions().getMission(id); }
+quint64 AgentApiClient::getMissionGraph(const QString &id)
+{ return missions().getMissionGraph(id); }
+quint64 AgentApiClient::getMissionSkills(const QString &id)
+{ return missions().getMissionSkills(id); }
+quint64 AgentApiClient::getMissionScopeExpansion(const QString &id)
+{ return missions().getMissionScopeExpansion(id); }
+quint64 AgentApiClient::getMissionArtifacts(const QString &id)
+{ return missions().getMissionArtifacts(id); }
+quint64 AgentApiClient::getMissionArtifact(const QString &id, const QString &artifactId)
+{ return missions().getMissionArtifact(id, artifactId); }
+quint64 AgentApiClient::getMissionDiff(const QString &id)
+{ return missions().getMissionDiff(id); }
+quint64 AgentApiClient::getMissionValidation(const QString &id)
+{ return missions().getMissionValidation(id); }
 quint64 AgentApiClient::approveMission(const QString &id, const QJsonObject &body) { return missions().approvalRequest(id, body); }
-quint64 AgentApiClient::cancelMission(const QString &id, qint64 revision) { return sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
-quint64 AgentApiClient::retryMission(const QString &id, qint64 revision, const QString &nodeId) {
-    QJsonObject body{{"expected_revision", revision}};
-    if (!nodeId.isEmpty()) body.insert("node_id", nodeId);
-    return sendMission("mission.retry", id, body);
-}
-quint64 AgentApiClient::resumeMission(const QString &id, qint64 revision, const QString &token) {
-    QJsonObject body{{"expected_revision", revision}};
-    if (!token.isEmpty()) body.insert("recovery_token", token);
-    return sendMission("mission.resume", id, body);
-}
-quint64 AgentApiClient::deliverMission(const QString &id, const QJsonObject &body) { return sendMission("mission.delivery", id, body); }
+quint64 AgentApiClient::cancelMission(const QString &id, qint64 revision)
+{ return missions().cancelMission(id, revision); }
+quint64 AgentApiClient::retryMission(const QString &id, qint64 revision, const QString &nodeId)
+{ return missions().retryMission(id, revision, nodeId); }
+quint64 AgentApiClient::resumeMission(const QString &id, qint64 revision, const QString &token)
+{ return missions().resumeMission(id, revision, token); }
+quint64 AgentApiClient::deliverMission(const QString &id, const QJsonObject &body)
+{ return missions().deliveryRequest(id, body); }
 quint64 AgentApiClient::rejectRequest(const QString &op, const QString &id, const QString &code) {
     const auto serial = ++m_next;
     m_rejections.insert(serial);

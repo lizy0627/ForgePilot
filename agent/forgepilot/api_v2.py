@@ -243,7 +243,7 @@ def register_skill_routes(app, store, draft_jobs):
         return skills.draft_from_version(skill_id, **body.model_dump())
 
 
-def register_mission_routes(app, host, streams, *, service: MissionService):
+def register_mission_routes(app, service: MissionService, streams):
     errors = {status: {"model": MissionErrorResponse} for status in (400, 403, 404, 409, 413, 415, 422, 429, 500, 503)}
     prefix = "/api/v2/missions"
 
@@ -258,7 +258,7 @@ def register_mission_routes(app, host, streams, *, service: MissionService):
 
     @app.delete(prefix + "/previews/{token}", responses=errors)
     async def discard_mission_preview(token: MissionHash):
-        await host.discard_preview(token)
+        await service.discard_preview(token)
         return {"discarded": True}
 
     @app.get(prefix, response_model=MissionPage, responses=errors)
@@ -271,44 +271,44 @@ def register_mission_routes(app, host, streams, *, service: MissionService):
                 CreateMission.local_absolute_path(repository_path)
             except ValueError:
                 raise ForgePilotError("invalid_request", "Repository must be a local absolute path") from None
-        return host.list_page(limit, before, repository_path=repository_path, status=status)
+        return service.list_page(limit, before, repository_path=repository_path, status=status)
 
     @app.get(prefix + "/{task_id}", response_model=MissionResponse, responses=errors)
     def get_mission(task_id: MissionID):
-        return host.get(task_id)
+        return service.get(task_id)
 
     @app.get(prefix + "/{task_id}/skills", response_model=MissionSkills, responses=errors)
     def mission_skills(task_id: MissionID):
         """Show admitted selections and actual model input by analysis node and attempt."""
-        return host.mission_skills(task_id)
+        return service.mission_skills(task_id)
 
     @app.get(prefix + "/{task_id}/graph", response_model=MissionGraph, responses=errors)
     def mission_graph(task_id: MissionID):
-        return host.graph(task_id)
+        return service.graph(task_id)
 
     @app.get(prefix + "/{task_id}/observability", response_model=dict, responses=errors)
     def mission_observability(task_id: MissionID):
-        return host.observability(task_id)
+        return service.observability(task_id)
 
     @app.get(prefix + "/{task_id}/artifacts", response_model=MissionArtifacts, responses=errors)
     def mission_artifacts(task_id: MissionID):
-        return host.artifacts(task_id)
+        return service.artifacts(task_id)
 
     @app.get(prefix + "/{task_id}/artifacts/{artifact_id}", response_model=dict, responses=errors)
     def mission_artifact(task_id: MissionID, artifact_id: MissionID):
-        return host.artifact(task_id, artifact_id)
+        return service.artifact(task_id, artifact_id)
 
     @app.get(prefix + "/{task_id}/diff", response_model=MissionDiff, responses=errors)
     def mission_diff(task_id: MissionID):
-        return host.diff(task_id)
+        return service.diff(task_id)
 
     @app.get(prefix + "/{task_id}/scope-expansion", response_model=MissionScopeExpansion, responses=errors)
     def mission_scope_expansion(task_id: MissionID):
-        return host.scope_expansion(task_id)
+        return service.scope_expansion(task_id)
 
     @app.get(prefix + "/{task_id}/validation", response_model=MissionValidation, responses=errors)
     def mission_validation(task_id: MissionID):
-        return host.validation(task_id)
+        return service.validation(task_id)
 
     @app.post(prefix + "/{task_id}/approvals", response_model=MissionResponse, status_code=202, responses=errors)
     async def mission_approval(task_id: MissionID, body: MissionApproval):
@@ -316,19 +316,19 @@ def register_mission_routes(app, host, streams, *, service: MissionService):
 
     @app.post(prefix + "/{task_id}/cancel", response_model=MissionResponse, responses=errors)
     async def cancel_mission(task_id: MissionID, body: MissionControl):
-        return await host.cancel(task_id, **body.model_dump())
+        return await service.cancel(task_id, **body.model_dump())
 
     @app.post(prefix + "/{task_id}/retry", response_model=MissionResponse, status_code=202, responses=errors)
     async def retry_mission(task_id: MissionID, body: MissionRetry):
-        return await host.retry(task_id, **body.model_dump())
+        return await service.retry(task_id, **body.model_dump())
 
     @app.post(prefix + "/{task_id}/resume", response_model=MissionRecoveryResponse, status_code=202, responses=errors)
     async def resume_mission(task_id: MissionID, body: MissionResume):
-        return await host.resume(task_id, **body.model_dump())
+        return await service.resume(task_id, **body.model_dump())
 
     @app.post(prefix + "/{task_id}/delivery", response_model=MissionDeliveryResponse, responses=errors)
     async def deliver_mission(task_id: MissionID, body: MissionDelivery):
-        return await host.delivery(task_id, **body.model_dump())
+        return await service.delivery(task_id, **body.model_dump())
 
     @app.get(prefix + "/{task_id}/events", response_class=StreamingResponse, responses={**errors,
         200: {"description": "Durable mission events. Resume exclusively after Last-Event-ID.",
@@ -341,7 +341,7 @@ def register_mission_routes(app, host, streams, *, service: MissionService):
         accept = request.headers.get("accept", "*/*")
         if "text/event-stream" not in accept and "*/*" not in accept:
             raise ForgePilotError("invalid_request", "Mission events require text/event-stream")
-        host.get(task_id)
+        service.get(task_id)
         subscription = streams.subscribe(task_id, last_event_id)
         try:
             initial = subscription.read()

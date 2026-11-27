@@ -11,7 +11,8 @@ public:
     explicit AgentApiClient(QObject *parent = nullptr);
     ~AgentApiClient() override { abortPending(); }
     QUrl baseUrl() const { return m_base; }
-    bool setBaseUrl(const QUrl &url);
+    enum class PendingRequests { Abort, Keep };
+    bool setBaseUrl(const QUrl &url, PendingRequests pending = PendingRequests::Abort);
     MissionApi missions() { return MissionApi(*this); }
     quint64 createTask(const QString &repositoryPath, const QString &prompt);
     quint64 approveTask(const QString &taskId, int planVersion);

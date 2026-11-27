@@ -59,7 +59,7 @@ async def test_interrupted_bundle_replays_verification_and_never_succeeds_with_e
             build_root=previous_validator.guard.root, oracle=previous_validator.oracle,
             generator=previous_validator.generator, architecture=previous_validator.architecture)
         case.service = DeliveryWorkflow(case.events, case.manager, case.gateway, validator=case.validator)
-        graph = case.service._stored_graph(case.task_id)
+        graph = case.service.load_frozen_graph(case.task_id)
         snapshot = case.service.runner.store.snapshot(case.task_id)
         assert snapshot.status is NodeStatus.INTERRUPTED
         assert (await case.service.run(case.task_id)).status is NodeStatus.INTERRUPTED

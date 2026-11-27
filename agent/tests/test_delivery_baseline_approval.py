@@ -221,7 +221,7 @@ async def test_cancel_during_configure_cannot_resume_past_baseline(baseline_case
     assert result.status is NodeStatus.CANCELLED
     assert stopped.is_set()
     assert_no_writer(case)
-    recovery = case.service.runner.prepare_recovery(case.task_id, case.service._stored_graph(case.task_id))
+    recovery = case.service.runner.prepare_recovery(case.task_id, case.service.load_frozen_graph(case.task_id))
     assert recovery.blocked_reason == "terminal_graph"
     assert (await case.service.run(case.task_id)).status is NodeStatus.CANCELLED
     assert case.calls == ["configure"]
@@ -256,7 +256,7 @@ async def test_restart_recovery_reexecutes_baseline_before_implementer(baseline_
     case.validator = ValidationService(case.manager, old.profile, build_root=old.guard.root,
         oracle=old.oracle, generator=old.generator, make_program=old.make_program)
     case.service = DeliveryWorkflow(case.events, case.manager, case.gateway, validator=case.validator)
-    graph = case.service._stored_graph(case.task_id)
+    graph = case.service.load_frozen_graph(case.task_id)
     assert (await case.service.run(case.task_id)).status is NodeStatus.INTERRUPTED
     assert_no_writer(case)
     recovery = case.service.runner.prepare_recovery(case.task_id, graph)

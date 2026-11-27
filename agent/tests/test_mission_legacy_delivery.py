@@ -13,8 +13,8 @@ from test_workspace_manager import committed_repo
 
 
 def freeze_previous_graph(monkeypatch, graph_id):
-    original = ControlledWorkflow._stored_graph
-    monkeypatch.setattr(ControlledWorkflow, "_stored_graph", lambda self, task_id:
+    original = ControlledWorkflow.load_frozen_graph
+    monkeypatch.setattr(ControlledWorkflow, "load_frozen_graph", lambda self, task_id:
         replace(original(self, task_id), graph_id=graph_id))
 
 
@@ -30,7 +30,7 @@ async def test_unfinished_previous_graph_requires_new_mission_and_approval(
         assert waiting["status"] == "awaiting_human"
         workflow = missions._services[task_id]
         # Model an application upgrade without rewriting the persisted definition.
-        workflow._stored_graph = MethodType(DeliveryWorkflow._stored_graph, workflow)
+        workflow.load_frozen_graph = MethodType(DeliveryWorkflow.load_frozen_graph, workflow)
         frozen = missions.graph(task_id)
         assert all(node["pending_action"] is None for node in frozen["nodes"])
         for control in (
