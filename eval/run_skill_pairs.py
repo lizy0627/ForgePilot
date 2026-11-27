@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 from forgepilot.artifacts.canonical import content_sha256
-from forgepilot.skill_selection import FrozenSkill, skill_reference_payload
+from forgepilot.skills.selection import FrozenSkill, skill_reference_payload
 from forgepilot_eval.manifest import DATA_ROOT
 from forgepilot_eval.reviewed_qt_skill import QT_SKILL_SHA256, load_qt_skill
 from forgepilot_eval.skill_pair_metrics import write_report

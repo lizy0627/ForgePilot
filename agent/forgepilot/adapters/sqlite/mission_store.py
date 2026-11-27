@@ -20,7 +20,7 @@ from ...event_records import StoredMissionEvent
 from ...history_cursor import decode_cursor, encode_cursor
 from ...mission_events import append_mission_event, safe_event_data
 from ...path_identity import path_key
-from ...skill_selection import admit_selection
+from ...skills.selection import admit_selection
 
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")

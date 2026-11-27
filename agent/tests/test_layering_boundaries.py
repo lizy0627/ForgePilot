@@ -48,6 +48,7 @@ APPLICATIONS = (
     "missions/control.py", "missions/delivery.py", "agents/analysis.py", "agents/implementation.py", "agents/delivery.py",
     "orchestration/runner.py", "orchestration/recovery.py", "mission_observability.py",
     "conversations/application.py", "conversations/service.py",
+    "skills/service.py", "skills/drafts.py", "skills/draft_evidence.py", "skills/jobs.py", "skills/recommendations.py",
 )
 TRANSPORTS = {"fastapi", "starlette", "uvicorn", "httpx", "requests", "aiohttp", "sqlite3", "urllib3", "socket"}
 SQLITE_IMPLEMENTATIONS = {
@@ -280,6 +281,16 @@ def test_cross_file_private_imports_have_exact_historical_bounds():
                     key = (relative, module.removeprefix("forgepilot."), name)
                     observed[key] += 1
                     assert observed[key] <= PRIVATE_IMPORTS.get(key, 0), f"{relative}:{line}: {key}"
+
+
+def test_skill_http_routes_use_the_public_service_and_transport_contracts():
+    contracts = {"forgepilot.api_v2_models", "forgepilot.skill_api_contract", "forgepilot.skill_models"}
+    for line, module, names in imported_modules(ROOT / "http_api" / "skills.py"):
+        assert module.split(".")[0] != "sqlite3", f"http_api/skills.py:{line}: {module}"
+        if module == "forgepilot.skills":
+            assert names == ["SkillService"]
+        elif module.startswith("forgepilot"):
+            assert module in contracts, f"http_api/skills.py:{line}: {module}"
 
 
 @pytest.mark.parametrize("relative", ["mission_events.py", "http_api/events.py"])

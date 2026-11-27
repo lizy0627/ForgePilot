@@ -23,7 +23,7 @@ from forgepilot.orchestration.graph import validate_graph
 from forgepilot.orchestration.models import NodeStatus
 from forgepilot.orchestration.workspace import StrictFakeWorkspaceBackend, WorkspaceSnapshot
 from forgepilot.repository import Repository
-from forgepilot.skill_selection import skill_reference_payload
+from forgepilot.skills.selection import skill_reference_payload
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.trace import MemoryTrace
 

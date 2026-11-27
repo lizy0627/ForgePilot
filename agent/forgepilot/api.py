@@ -25,12 +25,14 @@ from .api_models import ConversationDetail, ConversationList, ConversationReques
 from .api_models import ConversationDeleted
 from .api_models import MemoryCreate,MemoryUpdate,MemoryRecord,MemoryList,MemoryDeleted,SummaryUpdate,SummaryState
 from .mcp_api import MCPRequestGuard, register_mcp_routes
-from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes, register_skill_routes
+from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes
 from .mission_host import MissionHost
 from .missions import MissionService
 from .http_api.events import MissionEventStream, task_events_response
+from .http_api.skills import register_skill_routes
 from .runtime_control import register_runtime_routes
-from .skill_draft_jobs import SkillDraftJobs
+from .skills import SkillService
+from .skills.jobs import SkillDraftJobs
 from .skill_models import MISSION_SKILL_SELECTION_LIMIT
 
 MAX_API_BODY = 1_048_576
@@ -165,6 +167,7 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
     mission_streams = MissionEventStream(host.store.missions, heartbeat_seconds=heartbeat_seconds,
                                         max_subscribers=mission_stream_max_subscribers)
     draft_jobs = SkillDraftJobs(host.store, host.runtime, skill_gateway, skill_data_policy, capacity=host.capacity)
+    skills = SkillService(host.store, draft_jobs)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -258,7 +261,7 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
     errors = {code: {"model": ErrorResponse} for code in (400, 403, 404, 409, 422, 500, 503)}
     register_mcp_routes(app, host, {**errors, **{code: {"model": ErrorResponse} for code in (413, 415, 429, 499, 504)}})
     register_mission_routes(app, MissionService(missions), mission_streams)
-    register_skill_routes(app, host.store, draft_jobs)
+    register_skill_routes(app, skills)
     register_runtime_routes(app, host)
 
     @app.post("/api/v1/tasks", response_model=TaskResponse, status_code=202, responses=errors)

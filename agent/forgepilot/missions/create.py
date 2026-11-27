@@ -14,7 +14,7 @@ from ..artifacts.models import DataPolicy, RepositorySpec
 from ..errors import ForgePilotError
 from ..mission_tools import MissionToolSelection
 from ..orchestration.graph import validate_graph
-from ..skill_rollout import skill_entries_enabled
+from ..skills.selection import require_selection_enabled
 
 if TYPE_CHECKING:
     from ..presets import BuildConfig, MissionBuildSelection
@@ -142,8 +142,7 @@ class MissionCreation:
 
     async def _admit(self, fields, *, locked_task_spec=None, allow_locked_test_scope=False,
                      locked_authorization_ref=None):
-        if fields.get("selected_skills") and not skill_entries_enabled(self.store):
-            raise ForgePilotError("skill_selection_changed", "Skill selection is disabled. Refresh and submit without skills")
+        require_selection_enabled(self.store, fields.get("selected_skills"))
         with self.capacity.admission("Mission capacity reached"):
             operation = asyncio.current_task()
             self._admissions.add(operation)

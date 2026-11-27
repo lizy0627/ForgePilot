@@ -209,9 +209,15 @@ async def test_changed_before_submission_discards_pending_preview_and_repreviews
             assert renewed.status_code == 200, renewed.text
             new_token = renewed.json()["preview_token"]
             assert new_token != token
-            ref = current.model_dump(include={"skill_id", "version", "content_sha256"})
+            recommendations = await client.post("/api/v2/skills/recommendations",
+                json={"description": qt_draft.content.triggers[0]})
+            assert recommendations.status_code == 200, recommendations.text
+            match, = recommendations.json()["recommendations"]
+            ref = {key: match[key] for key in ("skill_id", "version", "content_sha256")}
+            assert ref == current.model_dump(include=set(ref))
             path = await create_mission(client, case, selected_skills=[ref], preview_token=new_token)
             assert (await poll(client, path, {"awaiting_human", "failed"}))["status"] == "awaiting_human"
+            assert (await client.get(path + "/skills")).json()["selected_skills"] == [ref]
             assert host.list_page()["total"] == 1
     finally:
         await case.gateway.aclose()

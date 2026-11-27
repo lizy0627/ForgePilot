@@ -11,9 +11,9 @@ from .errors import ForgePilotError
 from .mission_events import append_mission_event
 from .recording import now
 from .skill_evidence_projection import validate_mission_artifact_refs, validate_mission_evidence_records
-from .skill_mission_drafts import freeze_mission_draft_data
+from .skills.drafts import freeze_mission_draft_data
 from .skill_models import SkillDraft, SkillDraftData, SkillGenerationAttempt, SkillIdentity, SkillVersion
-from .skill_selection import FrozenSkill, load_frozen, resolve_selection
+from .skills.selection import FrozenSkill, load_frozen, resolve_selection
 from .skill_version_reader import read_skill_version, skill_version_from_row
 
 
