@@ -2310,6 +2310,72 @@ print(json.dumps(result))
         QCOMPARE(receipt.write(ui.missions.taskId().toUtf8()), ui.missions.taskId().size());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+    void realWorkbenchPlanDecision_data()
+    {
+        QTest::addColumn<bool>("approve");
+        QTest::newRow("reject") << false;
+        QTest::newRow("approve") << true;
+    }
+    void realWorkbenchPlanDecision()
+    {
+        const auto url = qEnvironmentVariable("FORGEPILOT_PLAN_URL");
+        if (url.isEmpty()) QSKIP("Run run_workbench_plan_integration.py with the local Mission backend");
+        QFETCH(bool, approve);
+        Ui ui{QUrl(url)};
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.find("missionRequestInput")->setProperty("text", approve
+            ? "Fix negative input behavior" : "Review a proposed fix for negative inputs");
+        ui.find("missionRepositoryInput")->setProperty("text", qEnvironmentVariable("FORGEPILOT_PLAN_REPO"));
+        QVERIFY(ui.click("missionPreviewButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.missions.creationReady(), 20000);
+        QVERIFY(ui.click("missionCreateButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.missions.approval()->available(), 30000);
+        QVERIFY(ui.click("workflowAttentionButton"));
+        const auto button = approve ? "missionApproveButton" : "missionRejectButton";
+        QTRY_VERIFY(ui.find(button) && ui.find(button)->isVisible() && ui.find(button)->isEnabled());
+        const auto review = ui.missions.approval()->review();
+        auto *details = ui.find("missionApprovalDetails");
+        QVERIFY(details && details->isVisible());
+        const auto shown = details->property("text").toString();
+        QVERIFY(shown.contains("Implement the bounded behavior and verify it"));
+        for (const auto key : {"task_spec_hash", "plan_hash", "scope_hash"}) {
+            QCOMPARE(review.value(key).toString().size(), 64);
+            QVERIFY(shown.contains(review.value(key).toString()));
+        }
+        const QString decision = approve ? "approved" : "rejected";
+        QVERIFY(ui.capture(decision + "-review"));
+        if (!approve) {
+            // A second client attempts to approve an obsolete package while the user reads it.
+            AgentApiClient staleClient;
+            QVERIFY(staleClient.setBaseUrl(QUrl(url)));
+            QSignalSpy errors(&staleClient, &AgentApiClient::requestError);
+            QJsonObject stale{{"decision", "approved"}, {"expected_revision", ui.missions.revision() - 1}};
+            for (const auto key : {"task_spec_hash", "plan_hash", "scope_hash"})
+                stale[key] = review.value(key).toString();
+            staleClient.approveMission(ui.missions.taskId(), stale);
+            QTRY_COMPARE(errors.size(), 1);
+            QCOMPARE(errors[0][4].toString(), "mission_revision_conflict");
+            stale["expected_revision"] = ui.missions.revision();
+            stale["plan_hash"] = QString(64, '0');
+            staleClient.approveMission(ui.missions.taskId(), stale);
+            QTRY_COMPARE(errors.size(), 2);
+            QCOMPARE(errors[1][4].toString(), "mission_approval_conflict");
+        }
+        QVERIFY(ui.click(button));
+        if (!approve) {
+            QTRY_VERIFY(ui.find("missionRejectConfirm") && ui.find("missionRejectConfirm")->isVisible());
+            QVERIFY(ui.click("missionRejectConfirm"));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(ui.missions.status(), approve ? QString("succeeded") : QString("cancelled"), 90000);
+        QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.capture(decision + "-result"));
+        QFile receipt(qEnvironmentVariable("FORGEPILOT_UI_OUTPUT") + "/" + decision + ".json");
+        QVERIFY(receipt.open(QIODevice::WriteOnly));
+        receipt.write(QJsonDocument(QJsonObject{{"task_id", ui.missions.taskId()}, {"status", ui.missions.status()},
+            {"review", QJsonObject::fromVariantMap(review)}}).toJson());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
     void scopeExpansionFromMain()
     {
         const auto backend = qEnvironmentVariable("FORGEPILOT_SCOPE_URL");

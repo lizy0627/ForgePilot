@@ -1,4 +1,5 @@
 #pragma once
+#include "network/MissionApi.h"
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QSet>
@@ -11,6 +12,7 @@ public:
     ~AgentApiClient() override { abortPending(); }
     QUrl baseUrl() const { return m_base; }
     bool setBaseUrl(const QUrl &url);
+    MissionApi missions() { return MissionApi(*this); }
     quint64 createTask(const QString &repositoryPath, const QString &prompt);
     quint64 approveTask(const QString &taskId, int planVersion);
     quint64 feedbackTask(const QString &taskId, int planVersion, const QString &feedback);
@@ -44,6 +46,7 @@ signals:
     void requestError(quint64 requestId, const QString &operation, const QString &taskId,
                       int status, const QString &code, const QString &message);
 private:
+    friend class MissionApi;
     quint64 send(const QString &operation, const QString &taskId = {}, const QJsonObject &body = {});
     quint64 sendMission(const QString &operation, const QString &taskId = {}, const QJsonObject &body = {},
                         const QUrl &backend = {});

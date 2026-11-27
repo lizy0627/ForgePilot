@@ -35,25 +35,27 @@ Rectangle {
     onDraftRepositoryPathChanged: updateRecommendations()
     onDraftTaskTypeChanged: updateRecommendations()
     onHasCmakePresetChanged: updateRecommendations()
-    function baselineRequest() {
-        var result = {repository_path: draftRepositoryPath, base_ref: "HEAD", baseline_paths: baselinePaths}
+    function draftForm() {
+        var result = {
+            request: requestInput.text.trim(),
+            repositoryPath: draftRepositoryPath,
+            baseRef: "HEAD",
+            baselinePaths: baselinePaths,
+            baselineConfirmed: baselineConfirmation.checked,
+            taskType: draftTaskType,
+            mcpServerIds: selectedMcpIds,
+            useRag: useRag.checked
+        }
         if (presetSelection.checked) {
-            if (configurePreset.text.trim()) result.configure_preset = configurePreset.text.trim()
-            if (buildPreset.text.trim()) result.build_preset = buildPreset.text.trim()
-            if (testPreset.text.trim()) result.test_preset = testPreset.text.trim()
+            if (configurePreset.text.trim()) result.configurePreset = configurePreset.text.trim()
+            if (buildPreset.text.trim()) result.buildPreset = buildPreset.text.trim()
+            if (testPreset.text.trim()) result.testPreset = testPreset.text.trim()
         }
         return result
     }
     function submitMission() {
-        var result = baselineRequest()
-        result.request = requestInput.text.trim()
-        result.task_type = draftTaskType
-        result.preview_token = root.mission.creationPreview.preview_token
-        result.baseline_confirmed = baselineConfirmation.checked
-        result.mcp_server_ids = root.selectedMcpIds
-        result.use_rag = useRag.checked
         root.submittedDraft = true
-        root.mission.createMission(result)
+        root.mission.submitDraft(draftForm())
     }
     Connections {
         target: root.mission
@@ -446,7 +448,7 @@ Rectangle {
                         highlighted: root.composerMode && !root.mission.creationReady
                         Layout.fillWidth: parent.columns === 1
                         enabled: !root.mission.busy && !root.mission.previewLoading && !!repositoryInput.text.trim()
-                        onClicked: root.mission.previewCreation(root.baselineRequest())
+                        onClicked: root.mission.previewDraft(root.draftForm())
                     }
                     Controls.ActionButton {
                         objectName: "missionCreateButton"

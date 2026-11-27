@@ -30,6 +30,7 @@ add_library(ForgePilotCommunication STATIC
 target_sources(ForgePilotCommunication PRIVATE
     src/workbench/MissionProtocol.h src/workbench/MissionProtocol.cpp
     src/workbench/CreateMissionRequest.h src/workbench/CreateMissionRequest.cpp
+    src/network/MissionApi.h src/network/MissionApi.cpp src/network/MissionRequest.h
     src/workbench/SkillDraftClient.h src/workbench/SkillDraftClient.cpp
     src/workbench/WorkbenchListModel.h src/workbench/WorkbenchListModel.cpp
     src/workbench/MissionListModel.h src/workbench/MissionListModel.cpp

@@ -42,7 +42,7 @@ PURE_LIBRARIES = {
     "contextlib",
 }
 APPLICATIONS = (
-    "mission_host.py", "agents/analysis.py", "agents/implementation.py", "agents/delivery.py",
+    "mission_host.py", "missions/service.py", "agents/analysis.py", "agents/implementation.py", "agents/delivery.py",
     "orchestration/runner.py", "orchestration/recovery.py", "mission_observability.py",
     "conversations/application.py", "conversations/service.py",
 )

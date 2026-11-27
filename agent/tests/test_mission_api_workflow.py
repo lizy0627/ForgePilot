@@ -1,5 +1,6 @@
 """API v2 creates, reviews, validates and delivers through the real backend."""
 import asyncio
+from dataclasses import replace
 from hashlib import sha256
 import json
 import sqlite3
@@ -13,6 +14,9 @@ from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
+from forgepilot.presets import BuildConfig
+from forgepilot.process import executable
+from forgepilot.service_composition import DevelopmentConfig
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.validation import ValidationService
 from forgepilot.workspace_manager import WorkspaceManager
@@ -218,6 +222,52 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
     finally:
         await gateway.aclose()
         await case.gateway.aclose()
+
+
+@pytest.mark.asyncio
+async def test_http_baseline_admission_and_legacy_head(tmp_path, git_exe, rg_exe, committed_repo):
+    workspace = WorkspaceManager(tmp_path / "workspaces", git_executable=git_exe)
+    store = SqliteEventStore(tmp_path / "missions.sqlite3", artifact_root=tmp_path / "artifacts",
+                             workspace_backend=workspace)
+    config = BuildConfig(executable(None, "cmake"), executable(None, "ctest"), configuration="Debug")
+    app = create_app(lambda trace: None, store=store, max_tasks=1,
+        development_config=lambda: DevelopmentConfig(rg_exe, git_exe, config),
+        mission_factory=lambda events: ControlledWorkflow(events, workspace))
+    endpoint = "/api/v2/missions"
+    legacy = {"repository_path": str(committed_repo), "request": "Review the worker"}
+    source = committed_repo / "source.txt"
+    source.write_bytes(b"first edit\n")
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        async def denied(payload, status, code):
+            response = await client.post(endpoint, json=payload)
+            assert response.status_code == status, response.text
+            assert response.json()["error"]["code"] == code
+            assert (await client.get(endpoint)).json()["total"] == 0
+
+        await denied({**legacy, "configure_preset": "debug"}, 403, "baseline_approval")
+        selected = {"repository_path": str(committed_repo), "baseline_paths": ["source.txt"]}
+        preview = await client.post(endpoint + "/preview", json=selected)
+        assert preview.status_code == 200, preview.text
+        package = preview.json()
+        head = git(git_exe, committed_repo, "rev-parse", "HEAD").decode().strip()
+        assert package["base_commit"] == head and "+first edit" in package["patch"]
+        create_selected = {**legacy, **selected, "preview_token": package["preview_token"]}
+        await denied(create_selected, 403, "baseline_approval")
+        confirmed = {**create_selected, "baseline_confirmed": True}
+        source.write_bytes(b"second edit\n")
+        await denied(confirmed, 409, "baseline_changed")
+        source.write_bytes(b"first edit\n")
+        config = replace(config, configuration="Release")
+        await denied(confirmed, 409, "build_selection_changed")
+
+        created = await client.post(endpoint, json=legacy)
+        assert created.status_code == 202, created.text
+        task = await poll(client, endpoint + "/" + created.json()["task_id"], {"awaiting_human"})
+        assert task["base_ref"] == "HEAD" and task["source_baseline"]["task_commit"] == head
+        assert task["source_baseline"]["paths"] == [] and task["source_baseline"]["patch_sha256"] is None
+        assert task["build_selection"]["configuration"] == "Release"
+        assert source.read_bytes() == b"first edit\n"
 
 
 @pytest.mark.asyncio

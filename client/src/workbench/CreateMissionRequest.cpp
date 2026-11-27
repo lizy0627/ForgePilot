@@ -1,4 +1,5 @@
 #include "CreateMissionRequest.h"
+#include "network/MissionRequest.h"
 #include "MissionProtocol.h"
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -104,6 +105,52 @@ bool uniqueStrings(const QJsonArray &entries, const QString &key = {})
     }
     return true;
 }
+}
+
+MissionDraft MissionDraft::fromForm(const QVariantMap &form)
+{
+    MissionDraft draft;
+    draft.repositoryPath = form.value("repositoryPath").toString().trimmed();
+    draft.baseRef = form.value("baseRef", draft.baseRef).toString();
+    draft.baselinePaths = form.value("baselinePaths").toStringList();
+    draft.configurePreset = form.value("configurePreset").toString().trimmed();
+    draft.buildPreset = form.value("buildPreset").toString().trimmed();
+    draft.testPreset = form.value("testPreset").toString().trimmed();
+    draft.request = form.value("request").toString().trimmed();
+    draft.taskType = form.value("taskType", draft.taskType).toString();
+    draft.baselineConfirmed = form.value("baselineConfirmed").toBool();
+    draft.mcpServerIds = form.value("mcpServerIds").toStringList();
+    draft.useRag = form.value("useRag").toBool();
+    return draft;
+}
+
+QJsonObject MissionDraft::previewRequest() const
+{
+    QJsonObject body{{"repository_path", repositoryPath}, {"base_ref", baseRef},
+                     {"baseline_paths", QJsonArray::fromStringList(baselinePaths)}};
+    if (!configurePreset.isEmpty()) body.insert("configure_preset", configurePreset);
+    if (!buildPreset.isEmpty()) body.insert("build_preset", buildPreset);
+    if (!testPreset.isEmpty()) body.insert("test_preset", testPreset);
+    return body;
+}
+
+QJsonObject MissionDraft::createRequest(const QString &previewToken) const
+{
+    auto body = previewRequest();
+    body.insert("request", request);
+    body.insert("task_type", taskType);
+    if (!previewToken.isEmpty()) body.insert("preview_token", previewToken);
+    body.insert("baseline_confirmed", baselineConfirmed);
+    body.insert("mcp_server_ids", QJsonArray::fromStringList(mcpServerIds));
+    body.insert("use_rag", useRag);
+    return body;
+}
+
+QJsonObject MissionDecision::toRequest() const
+{
+    return {{"approval_type", approvalType}, {"expected_revision", revision},
+            {"task_spec_hash", taskSpecHash}, {"plan_hash", planHash},
+            {"scope_hash", scopeHash}, {"decision", approved ? "approved" : "rejected"}};
 }
 
 bool validCreateMissionRequest(const QJsonObject &body)

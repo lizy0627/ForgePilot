@@ -312,13 +312,39 @@ void MissionController::invalidateCreationPreview(bool forget)
 }
 void MissionController::previewCreation(const QVariantMap &request)
 {
+    const auto body = QJsonObject::fromVariantMap(request);
+    beginPreview(body, [&] { return m_creationApi.previewMission(body); });
+}
+void MissionController::previewDraft(const QVariantMap &form)
+{
+    const auto draft = MissionDraft::fromForm(form);
+    beginPreview(draft.previewRequest(), [&] { return m_creationApi.missions().previewMission(draft); });
+}
+void MissionController::beginPreview(const QJsonObject &inputs, const std::function<quint64()> &send)
+{
     QPointer<MissionController> guard(this);
     const auto generation = m_previewGeneration + 1;
     const auto backend = baseUrl();
     invalidateCreationPreview();
     if (!guard || m_previewGeneration != generation || baseUrl() != backend) return;
-    m_previewRequest = m_creationApi.previewMission(QJsonObject::fromVariantMap(request));
+    m_previewInputs = inputs;
+    m_previewRequest = send();
     emit creationChanged();
+}
+void MissionController::submitDraft(const QVariantMap &form)
+{
+    if (busy()) return;
+    const auto draft = MissionDraft::fromForm(form);
+    if (!m_creationReady || draft.previewRequest() != m_previewInputs) {
+        releaseCreationPreview();
+        m_creationError = tr("预览已失效，请重新预览并确认后提交。");
+        emit creationChanged();
+        return;
+    }
+    if (!skillContextMatches(draft.request, draft.taskType, draft.repositoryPath)) return;
+    const auto token = m_creationPreview.value("preview_token").toString();
+    const auto skills = selectedSkills();
+    beginCreation(token, [&] { return m_api.missions().createMission(draft, token, skills); });
 }
 void MissionController::createMission(const QVariantMap &request)
 {
@@ -332,34 +358,46 @@ void MissionController::createMission(const QVariantMap &request)
         return;
     }
     const auto suppliedSelection = body.take("selected_skills");
-    QJsonArray selected;
-    if (!m_selectedSkillIds.isEmpty()) {
-        if (m_recommendationBody.value("description") != body.value("request")
-            || m_recommendationBody.value("task_type").toString() != body.value("task_type").toString("auto")
-            || m_recommendationRepository != body.value("repository_path").toString()) {
-            m_creationError = tr("任务输入已变化，请重新选择技能。");
-            emit creationChanged();
-            return;
-        }
-        for (const auto &entry : m_recommendations) {
-            const auto skill = entry.toObject();
-            if (m_selectedSkillIds.contains(skill.value("skill_id").toString()))
-                selected.append(QJsonObject{{"skill_id", skill.value("skill_id")}, {"version", skill.value("version")},
-                                            {"content_sha256", skill.value("content_sha256")}});
-        }
-        body.insert("selected_skills", selected);
-    }
+    if (!skillContextMatches(body.value("request").toString(), body.value("task_type").toString("auto"),
+                            body.value("repository_path").toString())) return;
+    const auto selected = selectedSkills();
+    if (!selected.isEmpty()) body.insert("selected_skills", selected);
     if (!suppliedSelection.isUndefined() && suppliedSelection != selected) {
         m_creationError = tr("提交的技能与当前勾选不一致，请重新选择技能。");
         emit creationChanged();
         return;
     }
-    const CreationSubmission submission{token, m_previewGeneration, m_skillContextGeneration, !selected.isEmpty()};
+    beginCreation(token, [&] { return m_api.createMission(body); });
+}
+bool MissionController::skillContextMatches(const QString &request, const QString &taskType, const QString &repository)
+{
+    if (m_selectedSkillIds.isEmpty() || (m_recommendationBody.value("description") == request
+        && m_recommendationBody.value("task_type") == taskType && m_recommendationRepository == repository))
+        return true;
+    m_creationError = tr("任务输入已变化，请重新选择技能。");
+    emit creationChanged();
+    return false;
+}
+QJsonArray MissionController::selectedSkills() const
+{
+    QJsonArray selected;
+    for (const auto &entry : m_recommendations) {
+        const auto skill = entry.toObject();
+        if (m_selectedSkillIds.contains(skill.value("skill_id").toString()))
+            selected.append(QJsonObject{{"skill_id", skill.value("skill_id")}, {"version", skill.value("version")},
+                                        {"content_sha256", skill.value("content_sha256")}});
+    }
+    return selected;
+}
+void MissionController::beginCreation(const QString &token, const std::function<quint64()> &send)
+{
+    const CreationSubmission submission{token, m_previewGeneration, m_skillContextGeneration, !m_selectedSkillIds.isEmpty()};
     QPointer<MissionController> guard(this); const auto nextGeneration = m_generation + 1;
     clearSelection();
-    if (!guard || m_generation != nextGeneration) return;
+    if (!guard || m_generation != nextGeneration || m_previewGeneration != submission.previewGeneration
+        || m_skillContextGeneration != submission.skillGeneration) return;
     m_creationSubmission = submission;
-    track(m_api.createMission(body), RequestKind::Create);
+    track(send(), RequestKind::Create);
 }
 
 bool MissionController::submittedPreviewIsCurrent(const CreationSubmission &submission) const
@@ -389,6 +427,8 @@ void MissionController::creationFailed(quint64 request, int status, const QStrin
             m_creationError = tr("后端拒绝了含技能的创建请求。请检查输入，重新选择技能或确认按普通任务创建。");
         else if (adjustSelection)
             m_creationError = MissionProtocol::errorMessage(code, status) + tr(" 请调整勾选后重新创建。");
+        else if (code == "baseline_approval" || code == "baseline_changed" || code == "build_selection_changed")
+            m_creationError = tr("请重新预览基线和构建配置，确认所选改动后再创建任务。") + '\n' + message;
         else
             m_creationError = code.startsWith("skill_") ? MissionProtocol::errorMessage(code, status) : message;
         const auto previewGeneration = m_previewGeneration;
@@ -410,6 +450,7 @@ void MissionController::updateSkillContext(const QString &description, const QSt
     if (m_recommendationBody == body && m_recommendationRepository == repository.trimmed()) return;
     m_recommendationBody = body;
     m_recommendationRepository = repository.trimmed();
+    if (!m_selectedSkillIds.isEmpty()) m_skillSelectionInvalidated = true;
     refreshRecommendations();
 }
 
@@ -417,7 +458,15 @@ void MissionController::resetSkillContext()
 {
     m_recommendationBody = {};
     m_recommendationRepository.clear();
+    m_skillSelectionInvalidated = false;
     refreshRecommendations();
+}
+
+QString MissionController::recommendationError() const
+{
+    if (m_recommendationError.isEmpty() && m_skillSelectionInvalidated)
+        return tr("任务输入已变化，请重新选择技能。");
+    return m_recommendationError;
 }
 
 void MissionController::refreshRecommendations()
@@ -450,6 +499,7 @@ void MissionController::setSkillSelected(const QString &skillId, bool selected)
         });
         if (!offered) return;
         m_selectedSkillIds.append(skillId);
+        m_skillSelectionInvalidated = false;
     } else m_selectedSkillIds.removeAll(skillId);
     emit recommendationsChanged();
 }

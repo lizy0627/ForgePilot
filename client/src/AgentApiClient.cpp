@@ -2,7 +2,6 @@
 #include "Protocol.h"
 #include "JsonHttp.h"
 #include "workbench/MissionProtocol.h"
-#include <QJsonArray>
 #include <QNetworkProxy>
 #include <QTimer>
 #include <QUrlQuery>
@@ -106,15 +105,12 @@ quint64 AgentApiClient::send(const QString &operation, const QString &id, const 
     return serial;
 }
 
-quint64 AgentApiClient::createMission(const QJsonObject &body) {
-    auto request = body;
-    if (request.value("selected_skills") == QJsonValue(QJsonArray{})) request.remove("selected_skills");
-    return sendMission("mission.create", {}, request);
-}
+quint64 AgentApiClient::createMission(const QJsonObject &body)
+{ return missions().createRequest(body); }
 quint64 AgentApiClient::recommendSkills(const QJsonObject &body, const QUrl &backend)
 { return sendMission("mission.recommendations", {}, body, backend); }
 quint64 AgentApiClient::previewMission(const QJsonObject &body, const QUrl &backend)
-{ return sendMission("mission.preview", {}, body, backend); }
+{ return missions().previewRequest(body, backend); }
 quint64 AgentApiClient::discardMissionPreview(const QString &token, const QUrl &backend)
 { return sendMission("mission.discard_preview", {}, {{"preview_token", token}}, backend); }
 quint64 AgentApiClient::listMissions(const QString &before, const QString &repositoryPath, const QString &status) {
@@ -128,7 +124,7 @@ quint64 AgentApiClient::getMissionArtifacts(const QString &id) { return sendMiss
 quint64 AgentApiClient::getMissionArtifact(const QString &id, const QString &artifactId) { return sendMission("mission.artifact", id, {{"artifact_id", artifactId}}); }
 quint64 AgentApiClient::getMissionDiff(const QString &id) { return sendMission("mission.diff", id); }
 quint64 AgentApiClient::getMissionValidation(const QString &id) { return sendMission("mission.validation", id); }
-quint64 AgentApiClient::approveMission(const QString &id, const QJsonObject &body) { return sendMission("mission.approve", id, body); }
+quint64 AgentApiClient::approveMission(const QString &id, const QJsonObject &body) { return missions().approvalRequest(id, body); }
 quint64 AgentApiClient::cancelMission(const QString &id, qint64 revision) { return sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
 quint64 AgentApiClient::retryMission(const QString &id, qint64 revision, const QString &nodeId) {
     QJsonObject body{{"expected_revision", revision}};

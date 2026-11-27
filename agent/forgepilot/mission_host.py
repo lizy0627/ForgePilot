@@ -30,6 +30,7 @@ from .orchestration.models import GraphDefinition, NodeStatus, NodeType, TERMINA
 from .orchestration.recovery import node_retry_action
 from .orchestration.scope_expansion import ScopeExpansionStore
 from .orchestration.store import GraphStore
+from .skill_rollout import skill_entries_enabled
 
 if TYPE_CHECKING:
     from .mission_factory import MissionDependencies
@@ -487,6 +488,8 @@ class MissionHost:
 
     async def _admit(self, fields, *, locked_task_spec=None, allow_locked_test_scope=False,
                      locked_authorization_ref=None):
+        if fields.get("selected_skills") and not skill_entries_enabled(self.store):
+            raise ForgePilotError("skill_selection_changed", "Skill selection is disabled. Refresh and submit without skills")
         with self.capacity.admission("Mission capacity reached"):
             operation = asyncio.current_task()
             self._admissions.add(operation)
@@ -776,14 +779,21 @@ class MissionHost:
 
     async def _approve(self, task_id, fields):
         async with self._control(task_id):
-            self._check_revision(task_id, fields["expected_revision"])
-            if fields.get("approval_type") == "scope_expansion":
+            revision = fields["expected_revision"]
+            self._check_revision(task_id, revision)
+            decision_type = fields.get("approval_type", "execution")
+            if (decision_type not in ("execution", "scope_expansion")
+                    or fields.get("decision") not in ("approved", "rejected")):
+                raise ForgePilotError("invalid_request", "Unknown mission approval type or decision")
+            if decision_type == "scope_expansion":
                 return await self._decide_scope_expansion(task_id, fields)
             self._idle(task_id)
             workflow = self._workflow(task_id)
             definition = workflow._stored_graph(task_id)
             with self.store.missions.consistent_view():
                 review = workflow.review(task_id)
+                if review.revision != revision:
+                    raise _revision_conflict()
                 if any(fields[name] != getattr(review, name) for name in ("task_spec_hash", "plan_hash", "scope_hash")):
                     self.store.missions.record_security_event(event_id=str(uuid4()), task_id=task_id,
                         event_type="approval_denied", severity="warning",
@@ -800,7 +810,7 @@ class MissionHost:
                                     "node_id": "execution_approval"}, publish_event=False)
                     raise ForgePilotError("mission_approval_conflict", "TaskSpec does not match the requested task type")
             if fields["decision"] == "rejected":
-                self.graphs.cancel(task_id, expected_revision=review.revision,
+                self.graphs.cancel(task_id, expected_revision=revision,
                     rejected_approval={**asdict(review), "approval_id": str(uuid4())})
                 return self.get(task_id)
             loop = asyncio.get_running_loop()
@@ -810,7 +820,7 @@ class MissionHost:
             approval = {name: fields[name] for name in ("task_spec_hash", "plan_hash", "scope_hash")}
             approval["approval_id"] = str(uuid4())
             operation = workflow._run_worker(task_id, workflow.runner.approve_human, task_id,
-                definition, "execution_approval", expected_revision=review.revision,
+                definition, "execution_approval", expected_revision=revision,
                 approval=approval, on_approved=admitted)
             self._launch(task_id, operation, admission=admission)
             await admission

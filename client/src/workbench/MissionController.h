@@ -75,7 +75,7 @@ public:
     QStringList selectedSkillIds() const { return m_selectedSkillIds; }
     QStringList selectableSkillStages() const;
     int maxSelectedSkills() const;
-    QString recommendationError() const { return m_recommendationError; }
+    QString recommendationError() const;
     bool recommendationsLoading() const { return m_recommendationTimer.isActive() || m_recommendationRequest != 0; }
     QVariantMap missionSkills() const { return m_missionSkills.toVariantMap(); }
     bool missionSkillsLoading() const { return m_missionSkillsRequest != 0; }
@@ -102,6 +102,8 @@ public:
     ValidationModel *validation() { return &m_validation; }
     ApprovalController *approval() { return &m_approval; }
     DeliveryController *delivery() { return &m_delivery; }
+    Q_INVOKABLE void previewDraft(const QVariantMap &form);
+    Q_INVOKABLE void submitDraft(const QVariantMap &form);
     Q_INVOKABLE void createMission(const QVariantMap &request);
     Q_INVOKABLE void updateSkillContext(const QString &description, const QString &taskType,
                                         const QString &repository, const QStringList &projectTags);
@@ -145,6 +147,10 @@ private:
     };
     bool submittedPreviewIsCurrent(const CreationSubmission &submission) const;
     void releaseCreationPreview();
+    void beginPreview(const QJsonObject &inputs, const std::function<quint64()> &send);
+    bool skillContextMatches(const QString &request, const QString &taskType, const QString &repository);
+    QJsonArray selectedSkills() const;
+    void beginCreation(const QString &token, const std::function<quint64()> &send);
     void creationFailed(quint64 request, int status, const QString &code, const QString &message);
     void track(quint64 request, RequestKind kind);
     void received(quint64 request, const QString &task, const QJsonObject &body);
@@ -176,6 +182,7 @@ private:
     DeliveryController m_delivery;
     QHash<quint64, RequestKind> m_requests;
     QJsonObject m_snapshot, m_recovery, m_creationPreview;
+    QJsonObject m_previewInputs;
     QString m_creationError;
     quint64 m_previewRequest = 0;
     quint64 m_previewGeneration = 0;
@@ -183,6 +190,7 @@ private:
     bool m_creationReady = false;
     QTimer m_recommendationTimer;
     QString m_recommendationRepository, m_recommendationError;
+    bool m_skillSelectionInvalidated = false;
     QJsonObject m_recommendationBody;
     quint64 m_recommendationRequest = 0;
     quint64 m_skillContextGeneration = 0;

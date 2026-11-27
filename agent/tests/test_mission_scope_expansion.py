@@ -281,8 +281,8 @@ async def test_scope_action_on_custom_node_matches_the_current_grant_and_attempt
     writer = "apply_changes"
     original_graph = DeliveryWorkflow.graph
 
-    def custom_graph(service):
-        definition = original_graph(service).to_dict()
+    def custom_graph(service, task_id=None):
+        definition = original_graph(service, task_id).to_dict()
         nodes = {n["node_id"]: n for n in definition["nodes"]}
         nodes["implementer"]["node_id"] = writer
         return GraphDefinition.from_dict({**definition, "edges": [], "nodes": [

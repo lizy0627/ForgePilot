@@ -15,7 +15,7 @@ WORKBENCH = ROOT / "workbench"
 INCLUDES = re.compile(r'^\s*#\s*include\s*[<"]([^>"\n]+)[>"]', re.MULTILINE)
 CAPABILITIES = re.compile(
     r"\b(?:QNetwork\w*|Q(?:Tcp|Udp|Ssl)\w*|QSql\w*|QProcess|"
-    r"AgentApiClient|SseClient|MissionController|MissionSnapshotLoader)\b"
+    r"AgentApiClient|MissionApi|SseClient|MissionController|MissionSnapshotLoader)\b"
 )
 MUTATIONS = re.compile(
     r"\b(?:createMission|approveMission|cancelMission|retryMission|"
@@ -73,6 +73,14 @@ def test_snapshot_reader_cannot_mutate_or_abort_another_consumers_requests():
 def test_controller_delegates_projection_reads_to_snapshot_loader():
     text = source((WORKBENCH / "MissionController.cpp").read_text(encoding="utf-8"))
     assert not PROJECTIONS.search(text)
+
+
+def test_task_center_leaves_creation_wire_fields_to_the_network_boundary():
+    form = source((ROOT.parent / "workbench/TaskCenter.qml").read_text(encoding="utf-8"))
+    fields = ("repository_path", "task_type", "base_ref", "baseline_paths", "baseline_confirmed",
+              "configure_preset", "build_preset", "test_preset", "mcp_server_ids", "use_rag",
+              "selected_skills", "preview_token")
+    assert not re.search(r"\b(?:" + "|".join(fields) + r")\b", form)
 
 
 @pytest.mark.parametrize("dependency", ["AgentApiClient", "QNetworkAccessManager", "QSqlDatabase"])

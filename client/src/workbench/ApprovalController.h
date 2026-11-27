@@ -28,6 +28,7 @@ public:
     void clear();
     Q_INVOKABLE void approve();
     Q_INVOKABLE void reject();
+    Q_INVOKABLE void decideExecution(const QString &taskId, const QVariantMap &reviewed, bool approved);
     Q_INVOKABLE void decideScopeExpansion(const QVariantMap &reviewed, bool approved);
 signals:
     void changed();
@@ -36,7 +37,6 @@ signals:
     void scopeExpansionApproved(const QString &taskId);
 private:
     bool canDecide() const;
-    void submitExecution(bool approved);
     void submit(const QJsonObject &review, const QString &type, bool approved);
     std::function<bool()> continuation();
     QPointer<AgentApiClient> m_api;

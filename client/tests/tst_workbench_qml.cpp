@@ -1196,17 +1196,25 @@ private slots:
     }
     void rejectionNeedsDialogConfirmationAndUsesFrozenRevision()
     {
-        Fixture f; Ui ui(f);
+        Fixture f;
+        f.snapshots[MissionA] = mission(MissionA, "awaiting_human", 7);
+        Ui ui(f);
         QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
         QTRY_VERIFY(ui.missions.approval()->available());
-        const auto frozenReview = ui.missions.approval()->review();
-
         QVERIFY(ui.click("missionRejectButton"));
+        QTRY_VERIFY(ui.find("missionRejectConfirm") && ui.find("missionRejectConfirm")->isEnabled());
+        f.snapshots[MissionA] = mission(MissionA, "awaiting_human", 8);
+        ui.missions.refresh();
+        QTRY_COMPARE(ui.missions.revision(), 8);
+        QTRY_VERIFY(ui.missions.approval()->available());
+        QVERIFY(!ui.find("missionRejectConfirm")->isEnabled());
+        QVERIFY(!ui.click("missionRejectConfirm"));
         QCOMPARE(f.approvalPosts, 0);
         QTest::keyClick(ui.window, Qt::Key_Escape);
+        const auto frozenReview = ui.missions.approval()->review();
         QVERIFY(ui.click("missionRejectButton"));
         QCOMPARE(f.approvalPosts, 0);
         auto *confirm = ui.textItem(ui.window->contentItem(), "确认拒绝");

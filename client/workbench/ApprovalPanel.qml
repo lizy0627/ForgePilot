@@ -79,18 +79,50 @@ Controls.Panel {
         Layout.fillWidth: true; title: "完整审批错误"; text: approvalError.text
         monospace: false; maximumHeight: 220
     }
+    component DecisionButton: Controls.ActionButton {
+        required property bool approve
+        property var pressedReview: null
+        enabled: root.bundleMatches && root.mission.approval.available
+        onPressed: pressedReview = Object.assign({}, root.review)
+        onCanceled: pressedReview = null
+        onClicked: {
+            const reviewed = pressedReview || Object.assign({}, root.review)
+            pressedReview = null
+            if (approve) {
+                root.mission.approval.decideExecution(reviewed.task_id, reviewed, true)
+            } else {
+                rejectDialog.reviewed = reviewed
+                rejectDialog.open()
+            }
+        }
+    }
     RowLayout {
         visible: !!root.review.review_hash; Layout.fillWidth: true
-        Controls.ActionButton { objectName: "missionApproveButton"; text: "批准当前修订"; highlighted: true; enabled: root.bundleMatches && root.mission.approval.available; onClicked: root.mission.approval.approve() }
-        Controls.ActionButton { objectName: "missionRejectButton"; text: "拒绝"; danger: true; enabled: root.bundleMatches && root.mission.approval.available; onClicked: rejectDialog.open() }
+        DecisionButton { objectName: "missionApproveButton"; approve: true; text: "批准当前修订"; highlighted: true }
+        DecisionButton { objectName: "missionRejectButton"; approve: false; text: "拒绝"; danger: true }
     }
     Controls.AppDialog {
         id: rejectDialog; title: "拒绝执行审批"; modal: true; anchors.centerIn: Overlay.overlay; width: 420; implicitWidth: 420
+        property var reviewed: ({})
+        readonly property bool current: reviewed.task_id === root.mission.taskId
+            && reviewed.revision === root.review.revision && reviewed.review_hash === root.review.review_hash
+            && reviewed.task_spec_hash === root.review.task_spec_hash && reviewed.plan_hash === root.review.plan_hash
+            && reviewed.scope_hash === root.review.scope_hash
         padding: Theme.spaceLg
-        contentItem: Label { wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; text: "将拒绝任务 " + root.mission.taskId + " 的修订 " + root.review.revision + " 并取消本次执行。该决定不可撤回。" }
+        contentItem: Label {
+            wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+            text: rejectDialog.current
+                ? "将拒绝任务 " + rejectDialog.reviewed.task_id + " 的修订 " + rejectDialog.reviewed.revision + " 并取消本次执行。该决定不可撤回。"
+                : "任务或审批包已变化，请返回审阅当前计划。"
+        }
         footer: Controls.AppDialogButtonBox {
             Controls.ActionButton { text: "返回"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Controls.ActionButton { text: "确认拒绝"; danger: true; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole; onClicked: root.mission.approval.reject() }
+            Controls.ActionButton {
+                objectName: "missionRejectConfirm"; text: "确认拒绝"; danger: true
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                enabled: rejectDialog.current && root.bundleMatches && root.mission.approval.available
+                onClicked: root.mission.approval.decideExecution(rejectDialog.reviewed.task_id, rejectDialog.reviewed, false)
+            }
         }
     }
 }

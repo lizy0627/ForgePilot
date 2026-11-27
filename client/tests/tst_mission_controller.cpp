@@ -416,6 +416,35 @@ private slots:
         QTRY_VERIFY(!c.missionSkillsError().isEmpty());
         QVERIFY(c.error().isEmpty());
     }
+    void changedDraftCannotSubmitAnEarlierBaseline()
+    {
+        Fixture f;
+        const QString token(64, 'b');
+        QJsonObject previewInputs;
+        f.intercept = [&](const Request &r) {
+            if (r.path != "/api/v2/missions/preview") return false;
+            previewInputs = r.body;
+            Source::json(r, sourcePreview(token));
+            return true;
+        };
+        MissionController controller;
+        controller.setBaseUrl(f.source.url());
+        QVariantMap form{{"repositoryPath", "D:/repo"}, {"request", "repair"}, {"buildPreset", "release"},
+                         {"baselinePaths", QStringList{"main.cpp"}}, {"baselineConfirmed", true}};
+        controller.previewDraft(form);
+        QTRY_VERIFY(controller.creationReady());
+        const QJsonObject expected{{"repository_path", "D:/repo"}, {"base_ref", "HEAD"}, {"build_preset", "release"},
+                                   {"baseline_paths", QJsonArray{"main.cpp"}}};
+        QCOMPARE(previewInputs, expected);
+
+        form.insert("buildPreset", "debug");
+        controller.submitDraft(form);
+        QVERIFY(!controller.creationReady());
+        QVERIFY(!controller.busy());
+        QVERIFY(controller.creationError().contains(QStringLiteral("重新预览")));
+        QTRY_COMPARE(f.discardedPreviews, QStringList{token});
+        QCOMPARE(f.posts("/missions"), 0);
+    }
     void creationPreviewInvalidationDisposesLateResultsAndRequiresReconfirmation_data()
     {
         QTest::addColumn<QString>("conflictCode");
@@ -544,6 +573,41 @@ private slots:
         c.approval()->approve(); c.approval()->approve();
         QTRY_COMPARE(c.revision(), 9); QTRY_VERIFY(c.synchronized());
         QCOMPARE(c.status(), "running"); QCOMPARE(f.posts("/approvals"), 1); QVERIFY(!c.approval()->available());
+    }
+    void lostApprovalResponseReadsCommittedStateBeforeAllowingAnotherDecision()
+    {
+        Fixture f;
+        MissionController controller;
+        controller.setBaseUrl(f.source.url());
+        controller.selectMission(A);
+        auto *approval = controller.approval();
+        QTRY_VERIFY(approval->available());
+        Request decision, refreshed;
+        f.intercept = [&](const Request &r) {
+            if (r.path.endsWith("/approvals")) decision = r;
+            else if (r.method == "GET" && r.path == "/api/v2/missions/" + A.toUtf8()) refreshed = r;
+            else return false;
+            return true;
+        };
+        const auto review = approval->review();
+        approval->decideExecution(A, review, true);
+        QVERIFY(approval->busy());
+        QTRY_VERIFY(decision.socket);
+        QCOMPARE(decision.body.value("decision").toString(), "approved");
+        f.current = mission(A, 9, "running");
+        decision.socket->abort();
+        QTRY_VERIFY(refreshed.socket);
+        QVERIFY(!controller.synchronized());
+        QVERIFY(!approval->available());
+        QCOMPARE(f.posts("/approvals"), 1);
+
+        f.intercept = {};
+        Source::json(refreshed, f.current);
+        QTRY_VERIFY(controller.synchronized());
+        QCOMPARE(controller.revision(), 9);
+        QCOMPARE(controller.status(), "running");
+        QVERIFY(!approval->available());
+        QCOMPARE(f.posts("/approvals"), 1);
     }
     void staleApprovalRefreshesWithoutResubmitting_data()
     {

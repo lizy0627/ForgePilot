@@ -203,6 +203,33 @@ async def test_rejection_is_atomic_terminal_and_resume_never_restarts_cancelled(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["approved", "rejected"])
+async def test_decision_keeps_client_revision_if_graph_changes_during_review(
+        tmp_path, git_exe, committed_repo, monkeypatch, choice):
+    tasks, missions = await setup(tmp_path, git_exe)
+    try:
+        tid = (await create(missions, committed_repo))["task_id"]
+        waiting = await settled(missions, tid)
+        workflow = missions._services[tid]
+        read_review = workflow.review
+
+        def read_newer_review(task_id):
+            with tasks.store.transaction() as db:
+                db.execute("UPDATE task_graph_runs SET current_revision=current_revision+1 WHERE task_id=?", (task_id,))
+            return read_review(task_id)
+
+        monkeypatch.setattr(workflow, "review", read_newer_review)
+        with pytest.raises(ForgePilotError, match="mission_revision_conflict"):
+            await missions.approve(tid, **decision(waiting, decision=choice))
+        assert missions.get(tid)["status"] == "awaiting_human"
+        assert tasks.store._db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
+        assert next(n for n in missions.graph(tid)["nodes"] if n["node_id"] == "finish")["attempt"] == 0
+    finally:
+        await missions.close()
+        await tasks.close()
+
+
+@pytest.mark.asyncio
 async def test_waiting_approval_counts_against_shared_capacity(tmp_path, git_exe, committed_repo, monkeypatch):
     drafting, release = Event(), Event()
     draft = ControlledWorkflow.draft

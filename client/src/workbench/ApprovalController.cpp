@@ -88,13 +88,19 @@ bool ApprovalController::scopeAvailable() const
 {
     return canDecide() && m_scopePending && m_scopeExpansion.value("status") == "pending";
 }
-void ApprovalController::approve() { submitExecution(true); }
-void ApprovalController::reject() { submitExecution(false); }
-void ApprovalController::submitExecution(bool approved)
+void ApprovalController::approve() { decideExecution(m_mission.value("task_id").toString(), review(), true); }
+void ApprovalController::reject() { decideExecution(m_mission.value("task_id").toString(), review(), false); }
+void ApprovalController::decideExecution(const QString &taskId, const QVariantMap &reviewed, bool approved)
 {
     if (busy()) return;
-    if (!available()) { m_error = "请先刷新并审阅当前版本的任务、计划和范围。"; emit changed(); return; }
-    submit(m_mission.value("review").toObject(), "execution", approved);
+    const auto reviewedSnapshot = QJsonObject::fromVariantMap(reviewed);
+    if (!available() || taskId != m_mission.value("task_id").toString()
+        || reviewedSnapshot != m_mission.value("review").toObject()) {
+        m_error = "请先刷新并审阅当前版本的任务、计划和范围。";
+        emit changed();
+        return;
+    }
+    submit(reviewedSnapshot, "execution", approved);
 }
 void ApprovalController::decideScopeExpansion(const QVariantMap &reviewed, bool approved)
 {
@@ -111,11 +117,10 @@ void ApprovalController::decideScopeExpansion(const QVariantMap &reviewed, bool 
 }
 void ApprovalController::submit(const QJsonObject &review, const QString &type, bool approved)
 {
-    QJsonObject body{{"approval_type", type}, {"expected_revision", review.value("revision")},
-        {"task_spec_hash", review.value("task_spec_hash")}, {"plan_hash", review.value("plan_hash")},
-        {"scope_hash", review.value("scope_hash")}, {"decision", approved ? "approved" : "rejected"}};
+    const MissionDecision decision{type, review.value("revision").toInteger(), review.value("task_spec_hash").toString(),
+        review.value("plan_hash").toString(), review.value("scope_hash").toString(), approved};
     m_error.clear();
     m_approvingScope = type == "scope_expansion" && approved;
-    m_request = m_api->approveMission(m_mission.value("task_id").toString(), body);
+    m_request = m_api->missions().approveMission(m_mission.value("task_id").toString(), decision);
     emit changed();
 }

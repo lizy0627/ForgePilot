@@ -19,6 +19,7 @@ from .api_v2_models import (
 )
 from .errors import ForgePilotError
 from .mcp import decode
+from .missions import MissionService
 from .orchestration.models import NodeStatus
 from .skill_api_contract import SKILL_ERRORS, skill_responses
 from .skill_mission_drafts import create_mission_draft
@@ -242,20 +243,18 @@ def register_skill_routes(app, store, draft_jobs):
         return skills.draft_from_version(skill_id, **body.model_dump())
 
 
-def register_mission_routes(app, host, streams):
+def register_mission_routes(app, host, streams, *, service: MissionService):
     errors = {status: {"model": MissionErrorResponse} for status in (400, 403, 404, 409, 413, 415, 422, 429, 500, 503)}
     prefix = "/api/v2/missions"
 
     @app.post(prefix, response_model=MissionResponse, status_code=202, responses=errors)
     async def create_mission(body: CreateMission):
         """Freeze the selected reviewed versions at admission. Refresh choices after a 409 skill_selection_changed."""
-        if body.selected_skills and not skill_entries_enabled(host.store):
-            raise ForgePilotError("skill_selection_changed", "Skill selection is disabled. Refresh and submit without skills")
-        return await host.create(**body.model_dump())
+        return await service.create(**body.model_dump())
 
     @app.post(prefix + "/preview", response_model=MissionSourcePreview, responses=errors)
     async def preview_mission(body: PreviewMission):
-        return await host.preview(**body.model_dump())
+        return await service.preview(**body.model_dump())
 
     @app.delete(prefix + "/previews/{token}", responses=errors)
     async def discard_mission_preview(token: MissionHash):
@@ -313,7 +312,7 @@ def register_mission_routes(app, host, streams):
 
     @app.post(prefix + "/{task_id}/approvals", response_model=MissionResponse, status_code=202, responses=errors)
     async def mission_approval(task_id: MissionID, body: MissionApproval):
-        return await host.approve(task_id, **body.model_dump())
+        return await service.approve(task_id, **body.model_dump())
 
     @app.post(prefix + "/{task_id}/cancel", response_model=MissionResponse, responses=errors)
     async def cancel_mission(task_id: MissionID, body: MissionControl):
