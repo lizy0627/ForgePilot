@@ -57,14 +57,14 @@
     {
       "id": "cross-write-dirty",
       "query": "Trace how a successful write_file or edit_file operation marks that path dirty for RAG.",
-      "expected_paths": ["agent/forgepilot/tools/change_tools.py", "agent/forgepilot/task_service.py"],
+      "expected_paths": ["agent/forgepilot/tools/change_tools.py", "agent/forgepilot/tasks/service.py"],
       "expected_symbols": ["mark_dirty"],
       "category": "cross_file_call"
     },
     {
       "id": "cross-analysis-retrieval",
       "query": "Trace the task startup path that prepares repository RAG services and injects initial retrieval into analysis.",
-      "expected_paths": ["agent/forgepilot/task_service.py", "agent/forgepilot/runtime.py"],
+      "expected_paths": ["agent/forgepilot/tasks/service.py", "agent/forgepilot/runtime.py"],
       "category": "cross_file_call"
     },
     {
@@ -76,7 +76,7 @@
     {
       "id": "cross-server-manager",
       "query": "Where are RagManager and RagIndexCoordinator constructed and passed into TaskHost?",
-      "expected_paths": ["agent/forgepilot/server.py", "agent/forgepilot/task_host.py"],
+      "expected_paths": ["agent/forgepilot/server.py", "agent/forgepilot/tasks/host.py"],
       "expected_symbols": ["RagManager", "RagIndexCoordinator", "TaskHost"],
       "category": "cross_file_call"
     },

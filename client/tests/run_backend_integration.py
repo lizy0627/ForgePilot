@@ -27,7 +27,7 @@ from forgepilot.llm import (AssistantMessage, ChatReply, ContentDelta, FunctionC
                             OpenAICompatibleClient, StreamFinished, ToolCall, ToolCallDelta)
 from forgepilot.presets import BuildConfig
 from forgepilot.process import executable
-from forgepilot.task_service import TaskService
+from forgepilot.tasks import TaskService
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.conversations import ChatService, READ_TOOLS as CHAT_READ_TOOLS
 from forgepilot.policy import LEGACY_ALIASES, WRITE_TOOLS, VALIDATOR_TOOLS, FORBIDDEN_TOOLS

@@ -98,7 +98,7 @@ async def repair_limit(args, output):
     from forgepilot.presets import BuildConfig
     from forgepilot.recording import TaskJournal
     from forgepilot.sqlite_store import SqliteEventStore
-    from forgepilot.task_service import TaskService
+    from forgepilot.tasks import TaskService
     repo = await copy_demo(args)
     baseline = inventory(repo, ignore_generated=True)
     initial = (repo / SOURCE).read_text(encoding="utf-8")

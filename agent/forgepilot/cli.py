@@ -15,7 +15,7 @@ from .models.accounting import close_accounting_logging, configure_accounting_lo
 from .process import executable
 from .security import Redactor
 from .mission_events import safe_event_data
-from .task_service import TaskService
+from .tasks import TaskService
 from .trace import TraceEvent
 from .settings import add_build_arguments, add_connection_arguments, build_config_from_args, add_storage_arguments
 from .sqlite_store import SqliteEventStore

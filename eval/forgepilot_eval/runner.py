@@ -23,7 +23,7 @@ from forgepilot.process import executable, run_process
 from forgepilot.rag import RagConfig, RagFileStore, RagManager, RagRuntimeSettings
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
-from forgepilot.task_service import TaskService
+from forgepilot.tasks import TaskService
 from forgepilot.trace import MemoryTrace
 
 from .grader import Grader, check_scope, grade_analysis, initial_matches

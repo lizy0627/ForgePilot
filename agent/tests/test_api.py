@@ -23,6 +23,16 @@ from test_changes import write
 from test_planning import proposal
 
 
+def test_v1_task_endpoints_are_registered_by_task_adapter():
+    app = create_app(None)
+    try:
+        endpoints = [route.endpoint for route in app.routes if route.path.startswith("/api/v1/tasks")]
+        assert endpoints
+        assert {endpoint.__module__ for endpoint in endpoints} == {"forgepilot.http_api.tasks"}
+    finally:
+        app.state.task_host.store.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("persistent", [False, True], ids=["once", "persistent"])
 @pytest.mark.parametrize("phase", ["task_created", "admission", "llm_request", "review", "approve", "file_changed", "cancel", "cancel_review", "reject", "delete", "delete_review", "final"])

@@ -34,7 +34,7 @@ from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration
 from forgepilot.presets import BuildConfig
 from forgepilot.sqlite_store import SqliteEventStore
-from forgepilot.task_service import TaskService
+from forgepilot.tasks import TaskService
 
 
 def save(path, value):

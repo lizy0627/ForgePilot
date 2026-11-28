@@ -284,8 +284,7 @@ async def run_offline_locked_arm(arm: LockedMissionArm, *, gateway, isolation: I
     from forgepilot.mission_host import MissionHost
     from forgepilot.presets import BuildConfig
     from forgepilot.sqlite_store import SqliteEventStore
-    from forgepilot.task_host import TaskHost
-    from forgepilot.task_service import TaskService
+    from forgepilot.tasks import TaskHost, TaskService
     from forgepilot.validation_evidence import validation_passed
 
     validate_fair_gateway_routes(gateway.router.configuration)

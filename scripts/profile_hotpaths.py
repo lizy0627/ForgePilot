@@ -29,8 +29,7 @@ from forgepilot.recording import now
 from forgepilot.repository import Repository
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
-from forgepilot.task_host import TaskHost
-from forgepilot.task_service import TaskService
+from forgepilot.tasks import TaskHost, TaskService
 from forgepilot.trace import TraceEvent
 
 MIB = 1024 * 1024
@@ -169,7 +168,7 @@ def main():
     search["rg_version"] = subprocess.run([rg, "--version"], check=True, capture_output=True, text=True).stdout.splitlines()[0]
     data = {"started_utc": started, "environment": environment, "search": search, "snapshots": snapshot_samples(),
             "sources_sha256": {name: sha256(ROOT / name) for name in (
-                "agent/forgepilot/repository.py", "agent/forgepilot/security.py", "agent/forgepilot/task_host.py",
+                "agent/forgepilot/repository.py", "agent/forgepilot/security.py", "agent/forgepilot/tasks/host.py",
                 "agent/forgepilot/sqlite_store.py", "scripts/profile_hotpaths.py")},
             "finished_utc": datetime.now(timezone.utc).isoformat()}
     encoded = json.dumps(data, ensure_ascii=False, indent=2) + "\n"

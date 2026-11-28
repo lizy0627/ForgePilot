@@ -21,7 +21,7 @@ from .settings import (add_build_arguments, add_connection_arguments, build_conf
                        add_storage_arguments)
 from .service_composition import DevelopmentConfig, compose_server_resources
 from .sqlite_store import SqliteEventStore
-from .task_service import TaskService
+from .tasks import TaskService
 from .repository import Repository
 from .conversations import ChatService
 from .stream_metrics import close_metrics_logging, configure_metrics_logging

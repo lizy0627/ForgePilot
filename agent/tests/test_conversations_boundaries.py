@@ -45,7 +45,7 @@ def test_production_callers_use_only_the_public_conversations_boundary():
     errors = []
     legacy_modules = {"forgepilot." + name for name in LEGACY}
     owner_implementations = {
-        "forgepilot.api", "forgepilot.http_api", "forgepilot.server", "forgepilot.task_host",
+        "forgepilot.api", "forgepilot.http_api", "forgepilot.server", "forgepilot.task_host", "forgepilot.tasks",
         "forgepilot.sqlite_store", "forgepilot.mission_host", "forgepilot.mission_store",
         "forgepilot.orchestration", "forgepilot.agents",
     }
