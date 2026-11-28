@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QtTest>
 
 namespace {
@@ -17,11 +18,20 @@ int fixture()
     const auto action = request.value("action").toString();
     const auto arguments = QCoreApplication::arguments();
     if (arguments.contains("--expect-default-path") && arguments.last() != "config-helper") return 9;
-    if (arguments.contains("pipe-only-secret") || arguments.join(' ').contains("embedding-private")) return 5;
+    const auto commandLine = arguments.join(' ');
+    if (commandLine.contains("pipe-only-secret") || commandLine.contains("embedding-private")) return 5;
     if (request.value("fields").toObject().value("fixture_mode") == "malformed") {
         QFile output; output.open(stdout, QIODevice::WriteOnly); output.write("not-json"); output.flush(); return 0;
     }
-    if (action != "load" && request.value("config_revision") != "revision-1") return 6;
+    if (request.value("fields").toObject().value("fixture_mode") == "oversized") {
+        QFile output;
+        if (!output.open(stdout, QIODevice::WriteOnly)) return 8;
+        output.write(QByteArray(512 * 1024 + 1, 'x'));
+        output.flush();
+        return 0;
+    }
+    const auto expectedRevision = action == "restart" ? "revision-2" : "revision-1";
+    if (action != "load" && request.value("config_revision") != expectedRevision) return 6;
     QThread::msleep(action == "check" ? 250 : 80);
     const auto fields = request.value("fields").toObject();
     const bool bad = fields.value("fixture_mode") == "failure";
@@ -36,7 +46,14 @@ int fixture()
         {"port", 8765}, {"task_model", "fixture-task"}, {"review_model", "fixture-review"}};
     if (action == "save" && !bad) {
         if (request.value("api_key") != "pipe-only-secret") return 7;
+        if (!configured && request.value("embedding_api_key") != "embedding-private") return 7;
+        response["config_revision"] = "revision-2";
         response["fields"] = fields; response["saved_at"] = "2026-11-16T10:00:00Z";
+    }
+    if (bad) {
+        QFile diagnostics;
+        if (!diagnostics.open(stderr, QIODevice::WriteOnly)) return 8;
+        diagnostics.write("diagnostic with pipe-only-secret\n");
     }
     QFile output;
     if (!output.open(stdout, QIODevice::WriteOnly)) return 8;
@@ -94,6 +111,7 @@ private slots:
         QTRY_COMPARE(finished.size(), 2);
         QVERIFY(ticks > 3); QVERIFY(!finished.last().at(1).toBool());
         QCOMPARE(controller.errors().first().toMap().value("purpose").toString(), "summary");
+        QCOMPARE(controller.message(), QStringLiteral("摘要模型认证失败"));
         QCOMPARE(controller.fields().value("task_model").toString(), "fixture-task");
         QVERIFY(controller.configured());
     }
@@ -110,6 +128,29 @@ private slots:
         controller.check(controller.fields(), "pipe-only-secret"); QVERIFY(controller.busy()); controller.cancel();
         QTRY_COMPARE(finished.size(), 3); QVERIFY(!finished.last().at(1).toBool());
         QVERIFY(!controller.busy()); QVERIFY(controller.message().contains("已取消"));
+    }
+    void oversizedRequestAndResponseKeepLastLoadedConfiguration()
+    {
+        QTemporaryDir directory;
+        RuntimeConfigController controller;
+        helper(controller, directory.filePath("existing.json"));
+        QSignalSpy finished(&controller, &RuntimeConfigController::operationFinished);
+        QSignalSpy consumed(&controller, &RuntimeConfigController::secretsConsumed);
+        controller.load();
+        QTRY_COMPARE(finished.size(), 1);
+        const auto original = controller.fields();
+
+        controller.check({{"path", QString(512 * 1024, 'x')}}, "pipe-only-secret");
+        QVERIFY(!controller.busy());
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(consumed.size(), 2);
+        QVERIFY(controller.message().contains("配置内容超过上限"));
+
+        controller.check({{"fixture_mode", "oversized"}});
+        QTRY_COMPARE(finished.size(), 2);
+        QVERIFY(!finished.last().at(1).toBool());
+        QVERIFY(controller.message().contains("响应过大"));
+        QCOMPARE(controller.fields(), original);
     }
     void missingHelperLeavesWizardAvailable()
     {

@@ -28,6 +28,7 @@ add_library(ForgePilotCommunication STATIC
     src/RecordListModel.h src/RecordListModel.cpp
     src/RepositoryModel.h src/RepositoryModel.cpp)
 target_sources(ForgePilotCommunication PRIVATE
+    src/platform/ConfigHelper.h src/platform/ConfigHelper.cpp
     src/workbench/MissionProtocol.h src/workbench/MissionProtocol.cpp
     src/workbench/CreateMissionRequest.h src/workbench/CreateMissionRequest.cpp
     src/network/ChatApi.h src/network/ChatApi.cpp

@@ -1,13 +1,12 @@
 #pragma once
 
+#include "platform/ConfigHelper.h"
+
 #include <QObject>
-#include <QProcess>
 #include <QJsonValue>
-#include <QTimer>
 #include <QVariantMap>
 
-// Configuration remains a launcher responsibility. This controller only owns
-// one bounded, asynchronous JSON exchange with its short-lived helper.
+// Presents the launcher's configuration state and actions to QML.
 class RuntimeConfigController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap fields READ fields NOTIFY fieldsChanged)
@@ -27,13 +26,12 @@ class RuntimeConfigController : public QObject {
     Q_PROPERTY(QVariantList warnings READ warnings NOTIFY changed)
 public:
     explicit RuntimeConfigController(QObject *parent = nullptr);
-    ~RuntimeConfigController() override;
     void configureHelper(const QString &configPath = {});
     void setHelperCommand(const QString &program, const QStringList &arguments, const QString &configPath);
     QVariantMap fields() const { return m_fields; }
-    bool busy() const { return !m_operation.isEmpty(); }
+    bool busy() const { return m_helper.busy(); }
     bool loaded() const { return m_loaded; }
-    bool available() const { return !m_program.isEmpty(); }
+    bool available() const { return m_helper.available(); }
     bool configured() const { return m_configured; }
     bool wizardRequired() const { return m_loaded && !m_configured; }
     bool hasApiKey() const { return m_hasApiKey; }
@@ -58,17 +56,14 @@ signals:
     void restartAccepted();
 private:
     void request(const QString &action, const QVariantMap &fields = {}, const QString &apiKey = {}, const QString &embeddingKey = {});
-    void complete();
-    void fail(const QString &message);
-    QProcess m_process;
-    QTimer m_timer;
-    QString m_program, m_configPath, m_operation, m_message;
+    void complete(const QString &action, const QJsonObject &response);
+    void fail(const QString &action, const QString &message);
+    ConfigHelper m_helper;
+    QString m_configPath, m_message;
     QString m_savedAt;
     QJsonValue m_configRevision;
-    QStringList m_arguments;
     QVariantMap m_fields;
     QVariantList m_errors, m_warnings;
-    QByteArray m_output;
     bool m_loaded = false, m_configured = false, m_hasApiKey = false, m_hasEmbeddingKey = false;
     bool m_restartRequired = false, m_restartAllowed = false;
     int m_activeCount = -1;
