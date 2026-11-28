@@ -14,7 +14,7 @@ from ..errors import ForgePilotError
 from ..sqlite_store import SqliteEventStore
 from ..recording import now, project_events, snapshot_context
 from ..trace import TraceEvent
-from ..mcp_service import MCPService
+from ..mcp_tools.service import MCPService
 
 TERMINAL = {TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELLED}
 

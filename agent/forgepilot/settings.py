@@ -8,7 +8,7 @@ from .presets import BuildConfig
 from .process import executable
 from .sqlite_store import database_path
 from .code_intelligence import CodeIntelligenceConfig
-from .mcp_config import load_mcp_config
+from .mcp_tools.config import load_mcp_config
 from .errors import ForgePilotError
 
 

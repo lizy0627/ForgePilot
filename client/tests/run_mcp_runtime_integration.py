@@ -16,8 +16,9 @@ def run(root,output_root,*,live_model=False):
     from test_mcp_api import serving
     from conftest import call,reply
     from forgepilot.chat_service import ChatService
-    from forgepilot.mcp_config import TAVILY_ENDPOINT,create_mcp_connection
-    from forgepilot.tools.mcp_tools import tool_alias
+    from forgepilot.mcp_tools.config import TAVILY_ENDPOINT
+    from forgepilot.mcp_tools.connections import create_mcp_connection
+    from forgepilot.mcp_tools.catalog import tool_alias
     from forgepilot.llm import OpenAICompatibleClient
     from fastapi import Request
 

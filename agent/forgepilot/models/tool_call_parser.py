@@ -11,7 +11,7 @@ import json
 from typing import TYPE_CHECKING
 
 from ..errors import ForgePilotError
-from ..mcp_schema import validate as validate_schema
+from ..mcp_tools.schema import validate as validate_schema
 from ..policy import LEGACY_ALIASES
 
 if TYPE_CHECKING:

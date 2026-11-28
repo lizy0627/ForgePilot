@@ -27,15 +27,16 @@ from forgepilot.chat_service import ChatService, READ_TOOLS, web_search_tools
 from forgepilot.context import TaskState
 from forgepilot.errors import ForgePilotError
 from forgepilot.llm import ContentDelta, StreamFinished, ToolCallDelta, ToolSpec, context_size
-from forgepilot.mcp_config import MCPHttpConfig, TAVILY_ENDPOINT, create_mcp_connection
-from forgepilot.mcp_manager import MCPManager
-from forgepilot.mcp_records import bounded_records, search_sources
-from forgepilot.mcp_service import MCPService, LEGACY_SERVER_ID
+from forgepilot.mcp_tools.config import MCPHttpConfig, TAVILY_ENDPOINT
+from forgepilot.mcp_tools.connections import create_mcp_connection
+from forgepilot.mcp_tools.manager import MCPManager
+from forgepilot.mcp_tools.records import bounded_records, search_sources
+from forgepilot.mcp_tools.service import MCPService, LEGACY_SERVER_ID
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION
 from forgepilot.stream_metrics import StreamMetrics
 from forgepilot.task_service import TaskService
-from forgepilot.tools.mcp_tools import tool_alias
+from forgepilot.mcp_tools.catalog import tool_alias
 from forgepilot.trace import MemoryTrace
 from forgepilot.tools.registry import ToolRegistry
 
@@ -186,7 +187,7 @@ async def managed_peer(peer, database):
 @pytest.mark.parametrize('phase,method', [('initialize','initialize'),('discovery','tools/list'),('execution','tools/call')])
 @pytest.mark.parametrize('cancel', [False,True])
 async def test_managed_stage_timeout_or_cancel_closes_actual_transport(peers,database,monkeypatch,phase,method,cancel):
-    import forgepilot.mcp_manager as module
+    import forgepilot.mcp_tools.manager as module
     peer=await peers(); manager,registry,alias,connections=await managed_peer(peer,database)
     peer.mode='hang'; peer.fail_on=method
     monkeypatch.setattr(module,{'initialize':'INITIALIZE_TIMEOUT','discovery':'DISCOVERY_TIMEOUT','execution':'EXECUTION_TIMEOUT'}[phase],2.0 if not cancel else 3)
@@ -213,7 +214,7 @@ async def test_managed_stage_timeout_or_cancel_closes_actual_transport(peers,dat
 @pytest.mark.asyncio
 @pytest.mark.parametrize('cancel', [False,True])
 async def test_short_cooldown_waits_and_cancellation_or_total_timeout_keeps_wire_quiet(peers,database,monkeypatch,cancel):
-    import forgepilot.mcp_manager as module
+    import forgepilot.mcp_tools.manager as module
     peer=await peers(); manager,registry,alias,connections=await managed_peer(peer,database)
     peer.mode='429'; peer.fail_on='tools/call'; peer.retry_after='1'
     try:
@@ -242,7 +243,7 @@ async def test_short_cooldown_waits_and_cancellation_or_total_timeout_keeps_wire
 
 @pytest.mark.asyncio
 async def test_cold_and_warm_calls_share_total_budget_and_safe_stage_logs(peers,database,monkeypatch,caplog):
-    import forgepilot.mcp_manager as module
+    import forgepilot.mcp_tools.manager as module
     peer=await peers(); service=MCPService(database); saved=await save_new(service,peer)
     connections=[]
     class Delayed:
@@ -404,7 +405,7 @@ async def test_business_error_keeps_session_without_recovery(peers,database):
 
 @pytest.mark.asyncio
 async def test_retry_after_long_cooldown_does_not_send_or_spend_reconnect(peers,database,monkeypatch):
-    import forgepilot.mcp_manager as module
+    import forgepilot.mcp_tools.manager as module
     clock=[100.0]; monkeypatch.setattr(module,'monotonic',lambda:clock[0])
     peer=await peers(); manager,registry,alias,connections=await managed_peer(peer,database)
     peer.mode='429'; peer.fail_on='tools/call'; peer.retry_after='10'
@@ -424,7 +425,7 @@ async def test_retry_after_long_cooldown_does_not_send_or_spend_reconnect(peers,
 @pytest.mark.parametrize('mode,code', [('500','mcp_transient'), ('404','mcp_session_expired'),
     ('429','mcp_capacity'), ('disconnect','mcp_disconnected')])
 async def test_transient_failure_only_reconnects_for_next_explicit_call(peers,database,mode,code,caplog):
-    caplog.set_level(logging.DEBUG,logger='forgepilot.mcp_manager')
+    caplog.set_level(logging.DEBUG,logger='forgepilot.mcp_tools.manager')
     peer=await peers(auth='bearer'); service=MCPService(database)
     saved=await save_new(service,peer); peer.records.clear()
     connections=[]
@@ -451,7 +452,7 @@ async def test_transient_failure_only_reconnects_for_next_explicit_call(peers,da
         assert all('mcp-session-id' not in r['headers'] for r in methods(peer,'initialize'))
         assert all(r['headers']['authorization']=='bearer '+SECRET for r in methods(peer,'tools/call'))
         assert manager.calls==2 and manager.sessions[saved['server_id']].reconnects==1
-        executions=[r for r in caplog.records if r.name=='forgepilot.mcp_manager' and r.phase=='execution']
+        executions=[r for r in caplog.records if r.name=='forgepilot.mcp_tools.manager' and r.phase=='execution']
         assert [(r.reconnects,r.error_code) for r in executions]==[(0,code),(1,None)]
         assert SECRET not in caplog.text and peer.endpoint not in caplog.text
     finally: await manager.close()
@@ -1242,7 +1243,7 @@ async def test_existing_legacy_id_is_preserved_without_parsing_or_reimport(peers
 
 @pytest.mark.asyncio
 async def test_legacy_task_constructor_also_shares_eight_call_budget(tmp_path,cpp_repo,rg_exe,git_exe):
-    from forgepilot.mcp_config import TOOL_NAME
+    from forgepilot.mcp_tools.config import TOOL_NAME
     model=LocalModel([reply(calls=[call(TOOL_NAME,'{"topic":"architecture"}',id=str(i)) for i in range(8)]),
                      reply(calls=[call(TOOL_NAME,'{"topic":"architecture"}',id='ninth')]),reply('done')])
     work=TaskService(model,rg_executable=rg_exe,git_executable=git_exe,trace=MemoryTrace(),mcp_config=stdio_config(tmp_path))

@@ -1,5 +1,5 @@
 #pragma once
-#include "JsonHttp.h"
+#include "network/McpApi.h"
 #include <QObject>
 #include <QSet>
 #include <QJsonArray>
@@ -8,8 +8,7 @@
 #include <optional>
 class BackendConnection;
 
-// Settings-only client. Draft properties contain no credentials; patches live only
-// for the editor lifetime. Page and editor generations independently fence replies.
+// Draft properties contain no credentials. Secret updates live only for the editor lifetime.
 class McpController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList missionChoices READ missionChoices NOTIFY missionChoicesChanged)
@@ -94,29 +93,21 @@ signals:
     void saved();
 private:
     using Response = JsonHttp::Response;
-    void missionRequest(const QString &path, std::function<void(const Response &)> callback);
-    void request(bool editor, const QByteArray &method, const QString &path,
-                 const QJsonObject &body, std::function<void(const Response &)> callback);
-    void abort(bool editor);
     void invalidate();
     void loadDetail(const QJsonObject &body);
     void failEditor(const Response &response);
-    void mutate(const QByteArray &method, const QString &path, const QJsonObject &body, const QString &notice);
+    bool canMutate() const;
+    McpApi::Callback beginMutation(const QString &notice);
     QString validation() const;
     static QString failure(const Response &response);
     static bool ok(const Response &response);
     struct PendingSave { QUrl backend; QString serverId; qint64 baseRevision; };
     std::optional<PendingSave> m_pending;
     bool m_resolving = false, m_hasDiscovered = false;
-    BackendConnection &m_connection;
-    QNetworkAccessManager m_network;
-    QSet<QNetworkReply *> m_pageReplies, m_editorReplies;
-    quint64 m_generation = 0, m_editorGeneration = 0;
+    McpApi m_api;
     bool m_open = false, m_loading = false, m_busy = false, m_disabled = true, m_statusKnown = false;
     bool m_editorOpen = false, m_editorLoading = false, m_uncertain = false, m_recoveryConflict = false;
     QVariantList m_missionChoices;
-    QSet<QNetworkReply *> m_missionReplies;
-    quint64 m_missionGeneration = 0;
     int m_missionPending = 0;
     bool m_missionLoading = false;
     QString m_missionError;

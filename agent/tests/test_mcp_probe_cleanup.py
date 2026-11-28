@@ -6,9 +6,9 @@ import pytest
 import pytest_asyncio
 
 from forgepilot.errors import ForgePilotError
-from forgepilot.mcp_config import create_mcp_connection
-from forgepilot.mcp_http import MCPHttpClient
-from forgepilot.mcp_service import MCPService
+from forgepilot.mcp_tools.connections import create_mcp_connection
+from forgepilot.mcp_tools.http import MCPHttpClient
+from forgepilot.mcp_tools.service import MCPService
 from forgepilot.sqlite_store import SqliteEventStore
 from test_mcp_http import peers
 from test_mcp_service import SECRET, assert_no_plaintext, candidate

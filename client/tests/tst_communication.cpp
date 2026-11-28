@@ -149,7 +149,8 @@ private slots:
             }
             else if(r.path.startsWith("/api/v1/rag/index/events?")) { stream=r; Source::stream(r,{},false); }
             else if(r.path=="/api/v1/rag/index/cancel") {
-                ++cancellations; QCOMPARE(r.body.value("repository_path").toString(),repository);
+                ++cancellations; QCOMPARE(r.method, "POST");
+                QCOMPARE(r.body.value("repository_path").toString(),repository);
                 Source::json(r,state("cancelled",false,2));
             } else Source::json(r,{{"error",QJsonObject{{"code","route_not_found"},{"message","missing"}}}},404);
         };

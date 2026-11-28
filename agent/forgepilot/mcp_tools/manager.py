@@ -5,14 +5,14 @@ from dataclasses import dataclass
 import logging
 from time import monotonic, perf_counter
 
-from .errors import ForgePilotError, MCPTransportError, MCPRequestError
-from .mcp_config import create_mcp_connection
-from .mcp_service import tool_fingerprint
-from .mcp_records import MAX_CALLS, plain_excerpt
-from .process import wait_for_cleanup
-from .security import Redactor
-from .tools.mcp_tools import MCPToolAdapter, tool_alias
-from .tools.registry import ToolResult
+from ..errors import ForgePilotError, MCPTransportError, MCPRequestError
+from ..process import wait_for_cleanup
+from ..security import Redactor
+from ..tools.mcp_tools import MCPToolAdapter
+from ..tools.registry import ToolResult
+from .catalog import tool_alias, tool_fingerprint
+from .connections import create_mcp_connection
+from .records import MAX_CALLS, plain_excerpt
 
 INITIALIZE_TIMEOUT = 15.0
 DISCOVERY_TIMEOUT = 20.0

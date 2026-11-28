@@ -1,24 +1,12 @@
 #include "RagController.h"
-#include "JsonHttp.h"
 #include "Protocol.h"
 #include <QJsonDocument>
-#include <QNetworkProxy>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
 
-namespace {
-void setRepositoryQuery(QUrl &url, const QString &repository)
-{
-    // The backend decodes an unescaped '+' in a query parameter as a space.
-    url.setQuery("repository_path=" + QString::fromLatin1(QUrl::toPercentEncoding(repository)),
-                 QUrl::StrictMode);
-}
-}
-
 RagController::RagController(QObject *parent) : QObject(parent)
 {
-    m_network.setProxy(QNetworkProxy::NoProxy);
     m_recover.setSingleShot(true);
     m_poll.setInterval(5000);
     connect(&m_recover, &QTimer::timeout, this, &RagController::refresh);
@@ -52,9 +40,7 @@ void RagController::reset()
 {
     ++m_generation;
     if (m_request) {
-        m_request->disconnect(this);
         m_request->abort();
-        m_request->deleteLater();
         m_request = nullptr;
     }
     stopEvents();
@@ -68,8 +54,8 @@ void RagController::reset()
 
 void RagController::setBaseUrl(const QUrl &url)
 {
-    if (url == m_base || !Protocol::validBaseUrl(url)) return;
-    m_base = url; reset();
+    if (url == baseUrl() || !Protocol::validBaseUrl(url)) return;
+    m_api.setBaseUrl(url); reset();
     startPolling();
 }
 
@@ -90,62 +76,65 @@ void RagController::startPolling()
 void RagController::refresh()
 {
     if (m_repository.isEmpty() || busy()) return;
-    send("GET", "/api/v1/rag/status");
+    track(m_api.status(m_repository, onStatus(true)));
 }
 
 void RagController::buildIndex()
 {
     if (m_repository.isEmpty() || busy() || m_running) return;
-    send("POST", "/api/v1/rag/index", {{"repository_path", m_repository}});
+    track(m_api.buildIndex(m_repository, onStatus()));
 }
 
 void RagController::cancelIndex()
 {
     if (m_repository.isEmpty() || busy() || !m_running) return;
-    send("POST", "/api/v1/rag/index/cancel", {{"repository_path", m_repository}});
+    track(m_api.cancelIndex(m_repository, onStatus()));
 }
 
 void RagController::deleteIndex()
 {
     if (m_repository.isEmpty() || busy() || m_running) return;
-    send("DELETE", "/api/v1/rag/index");
+    track(m_api.deleteIndex(m_repository, onStatus()));
 }
 
-void RagController::send(const QByteArray &method, const QString &path, const QJsonObject &body)
+void RagController::track(QNetworkReply *reply)
 {
-    QUrl url(m_base); url.setPath(path);
-    if (method != "POST") setRepositoryQuery(url, m_repository);
+    m_request = reply;
+    clearError();
+    emit changed();
+}
+
+RagApi::Callback RagController::onStatus(bool statusRead)
+{
     const auto generation = m_generation;
-    auto *reply = JsonHttp::send(m_network, this, method, url, body, 1024 * 1024,
-        [this, generation, method](QNetworkReply *completed, const JsonHttp::Response &response) {
-            if (generation != m_generation || completed != m_request) return;
-            m_request = nullptr;
-            const auto error = response.body.value("error").toObject();
-            if (response.exceededLimit || response.invalidJson || response.status < 200
-                    || response.status >= 300 || response.networkError != QNetworkReply::NoError) {
-                m_reachable = response.status > 0;
-                if (method == "GET") m_statusReadFailed = true;
-                const auto code = error.value("code").toString("network_error");
-                const auto message = error.value("message").toString("代码索引请求失败，请刷新后重试。");
-                setError(code + "：" + message);
-                if (generation != m_generation) return;
-                if (m_running || !m_reachable) scheduleRecovery();
-                emit changed();
-                return;
-            }
-            m_reachable = true;
-            if (!applyStatus(response.body)) {
-                if (generation != m_generation) return;
-                if (method == "GET") m_statusReadFailed = true;
-                emit changed();
-                return;
-            }
-            m_statusReadFailed = false;
-            if (m_running) openEvents();
-            else { m_recover.stop(); stopEvents(); }
+    return [this, generation, statusRead](QNetworkReply *completed, const JsonHttp::Response &response) {
+        if (generation != m_generation || completed != m_request) return;
+        m_request = nullptr;
+        const auto error = response.body.value("error").toObject();
+        if (response.exceededLimit || response.invalidJson || response.status < 200
+                || response.status >= 300 || response.networkError != QNetworkReply::NoError) {
+            m_reachable = response.status > 0;
+            if (statusRead) m_statusReadFailed = true;
+            const auto code = error.value("code").toString("network_error");
+            const auto message = error.value("message").toString("代码索引请求失败，请刷新后重试。");
+            setError(code + "：" + message);
+            if (generation != m_generation) return;
+            if (m_running || !m_reachable) scheduleRecovery();
             emit changed();
-        });
-    m_request = reply; clearError(); emit changed();
+            return;
+        }
+        m_reachable = true;
+        if (!applyStatus(response.body)) {
+            if (generation != m_generation) return;
+            if (statusRead) m_statusReadFailed = true;
+            emit changed();
+            return;
+        }
+        m_statusReadFailed = false;
+        if (m_running) openEvents();
+        else { m_recover.stop(); stopEvents(); }
+        emit changed();
+    };
 }
 
 bool RagController::applyStatus(const QJsonObject &body)
@@ -211,14 +200,8 @@ void RagController::openEvents()
 {
     if (!m_running || m_repository.isEmpty() || m_stream) return;
     m_parser.reset();
-    QUrl url(m_base); url.setPath("/api/v1/rag/index/events");
-    setRepositoryQuery(url, m_repository);
-    QNetworkRequest request(url); request.setRawHeader("Accept", "text/event-stream");
-    JsonHttp::authenticate(request);
-    if (!m_operationId.isEmpty() && m_revision > 0)
-        request.setRawHeader("Last-Event-ID", (m_operationId + ':' + QString::number(m_revision)).toUtf8());
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    auto *reply = m_network.get(request); reply->setReadBufferSize(128 * 1024); m_stream = reply;
+    auto *reply = m_api.openEvents(m_repository, m_operationId, m_revision);
+    m_stream = reply;
     const auto generation = m_generation;
     connect(reply, &QIODevice::readyRead, this, [this, reply, generation] { readEvents(reply, generation); });
     connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {

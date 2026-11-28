@@ -18,7 +18,7 @@ from .build import BUILD_TOOLS
 from .repair import MAX_REPAIR_ROUNDS, Reflection, classify_failure, excerpt, parse_reflection
 from .conversations import MEMORY_RULES, with_background
 from .llm import ModelClient, ToolSpec, context_size
-from .mcp_manager import MCPManager, MCP_RULES
+from .mcp_tools.manager import MCPManager, MCP_RULES
 from .rag import RetrievalQuery
 from .policy import LEGACY_ALIASES, Principal, Role
 from .path_identity import path_key

@@ -24,7 +24,8 @@ def _snapshot(server_id, *, read_only=True, secret_error=None, revision=3):
 def test_mission_mcp_requires_exact_user_selected_task_server():
     selected, other = str(uuid4()), str(uuid4())
     available = [_snapshot(selected), _snapshot(other)]
-    service = SimpleNamespace(snapshots=lambda mode: available if mode == "task" else [])
+    service = SimpleNamespace(snapshots=lambda mode, *, server_ids: [
+        item for item in available if mode == "task" and item.server_id in server_ids])
     host = MissionHost.__new__(MissionHost)
     host.mcp_disabled, host.mcp_service = False, service
 
@@ -52,7 +53,7 @@ def test_selected_mcp_snapshots_reach_custom_production_factory():
     captured = []
     host = MissionHost.__new__(MissionHost)
     host.mcp_disabled = False
-    host.mcp_service = SimpleNamespace(snapshots=lambda mode: (snapshot,))
+    host.mcp_service = SimpleNamespace(snapshots=lambda mode, *, server_ids: (snapshot,))
     host.store = object()
     host._services = {}
     host.factory = lambda events, *, mcp_snapshots=(): captured.append(mcp_snapshots) or SimpleNamespace()

@@ -18,10 +18,10 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
-from .errors import ForgePilotError, MCPTransportError, MCPRequestError
-from .mcp import MAX_MESSAGE, MAX_TRAFFIC, PROTOCOL_VERSION, collect_tools, decode
-from .security import Redactor
-from .process import wait_for_cleanup
+from ..errors import ForgePilotError, MCPTransportError, MCPRequestError
+from ..process import wait_for_cleanup
+from ..security import Redactor
+from .protocol import MAX_MESSAGE, MAX_TRAFFIC, PROTOCOL_VERSION, collect_tools, decode
 
 _private_session = ContextVar("forgepilot_mcp_http_private", default=False)
 _sse_newlines = re.compile(rb"[\r\n]")

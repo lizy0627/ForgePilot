@@ -65,7 +65,8 @@ class MissionHost(MissionCreation, MissionQueries, MissionControl, MissionDelive
             raise ForgePilotError("mcp_selection", "Select distinct MCP servers")
         if selected and self.mcp_disabled:
             raise ForgePilotError("policy_denied", "Work-mode MCP is disabled by application policy")
-        available = {item.server_id: item for item in self.mcp_service.snapshots("task")} if selected else {}
+        task_servers = self.mcp_service.snapshots("task", server_ids=selected) if selected else ()
+        available = {item.server_id: item for item in task_servers}
         if any(server_id not in available for server_id in selected):
             raise ForgePilotError("mcp_selection", "Selected MCP server is not enabled for tasks")
         snapshots = tuple(available[server_id] for server_id in selected)

@@ -16,7 +16,7 @@ from jsonschema._utils import equal
 from referencing import Registry
 from referencing.exceptions import NoSuchResource, Unresolvable
 
-from .errors import ForgePilotError
+from ..errors import ForgePilotError
 
 _budget = ContextVar("mcp_schema_budget", default=None)
 ANNOTATIONS = {"$schema", "$defs", "$ref", "$comment", "title", "description", "default", "examples",

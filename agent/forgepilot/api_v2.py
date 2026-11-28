@@ -12,7 +12,7 @@ from .api_v2_models import (
 )
 from .errors import ForgePilotError
 from .http_api.events import mission_events_response
-from .mcp import decode
+from .mcp_tools.protocol import decode
 from .missions import MissionService
 from .orchestration.models import NodeStatus
 from .skill_api_contract import SKILL_ERRORS

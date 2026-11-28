@@ -2,7 +2,7 @@
 
 #include "SseParser.h"
 #include <QJsonObject>
-#include <QNetworkAccessManager>
+#include "network/RagApi.h"
 #include <QPointer>
 #include <QTimer>
 
@@ -31,7 +31,7 @@ class RagController : public QObject {
 public:
     explicit RagController(QObject *parent = nullptr);
     ~RagController() override;
-    QUrl baseUrl() const { return m_base; }
+    QUrl baseUrl() const { return m_api.baseUrl(); }
     QString repositoryPath() const { return m_repository; }
     bool useForTasks() const { return m_useForTasks; }
     bool enabled() const { return m_enabled; }
@@ -64,7 +64,8 @@ signals:
     void errorChanged();
     void useForTasksChanged();
 private:
-    void send(const QByteArray &method, const QString &path, const QJsonObject &body = {});
+    void track(QNetworkReply *reply);
+    RagApi::Callback onStatus(bool statusRead = false);
     bool applyStatus(const QJsonObject &body);
     void openEvents();
     void readEvents(QNetworkReply *reply, quint64 generation);
@@ -73,8 +74,6 @@ private:
     void scheduleRecovery();
     void reset();
     void setError(const QString &message);
-    QNetworkAccessManager m_network;
-    QUrl m_base{"http://127.0.0.1:8765"};
     QString m_repository, m_repositoryId, m_operationId, m_status{"disabled"};
     QString m_lastIndexed, m_error, m_statusErrorCode;
     bool m_useForTasks = true;
@@ -87,4 +86,5 @@ private:
     QPointer<QNetworkReply> m_request, m_stream;
     SseParser m_parser;
     QTimer m_recover, m_poll;
+    RagApi m_api;
 };

@@ -31,6 +31,8 @@ target_sources(ForgePilotCommunication PRIVATE
     src/workbench/MissionProtocol.h src/workbench/MissionProtocol.cpp
     src/workbench/CreateMissionRequest.h src/workbench/CreateMissionRequest.cpp
     src/network/ChatApi.h src/network/ChatApi.cpp
+    src/network/McpApi.h src/network/McpApi.cpp
+    src/network/RagApi.h src/network/RagApi.cpp
     src/network/MissionApi.h src/network/MissionApi.cpp src/network/MissionRequest.h
     src/workbench/SkillDraftClient.h src/workbench/SkillDraftClient.cpp
     src/workbench/WorkbenchListModel.h src/workbench/WorkbenchListModel.cpp

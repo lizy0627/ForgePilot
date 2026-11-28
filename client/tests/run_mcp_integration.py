@@ -24,7 +24,8 @@ def run(root, output_root):
     sys.path.insert(0, str(root / "agent/tests"))
     from fixtures.mcp_http_peer import HttpPeer, TOOLS
     from test_mcp_api import serving
-    from forgepilot.mcp_config import create_mcp_connection, MCPHttpConfig, TAVILY_ENDPOINT
+    from forgepilot.mcp_tools.config import MCPHttpConfig, TAVILY_ENDPOINT
+    from forgepilot.mcp_tools.connections import create_mcp_connection
 
     output = output_root.resolve() / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8])
     output.mkdir(parents=True)

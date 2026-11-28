@@ -7,8 +7,8 @@ import pytest
 from test_mcp_http import peers
 from test_mcp_service import database, candidate, save_new
 from forgepilot.errors import ForgePilotError
-from forgepilot.mcp_config import create_mcp_connection
-from forgepilot.mcp_service import MCPService
+from forgepilot.mcp_tools.connections import create_mcp_connection
+from forgepilot.mcp_tools.service import MCPService
 
 
 class DiscoveryGate:

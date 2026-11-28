@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 
-from .errors import ForgePilotError
+from ..errors import ForgePilotError
 
 SERVER_NAME = "project_notes"
 REMOTE_TOOL = "project_info"
@@ -98,17 +98,6 @@ class MCPHttpConfig(BaseModel):
         if self.auth_type == "api_key":
             return {self.header_name: self.secret}
         return {}
-
-
-def create_mcp_connection(config):
-    """Construct one owned connection; callers share it across selected tools."""
-    if isinstance(config, MCPHttpConfig):
-        from .mcp_http import MCPHttpClient
-        return MCPHttpClient(config)
-    if isinstance(config, MCPConfig):
-        from .mcp import MCPClient
-        return MCPClient(config)
-    raise ForgePilotError("mcp_config", "Unsupported MCP connection configuration")
 
 
 def load_mcp_config(path):

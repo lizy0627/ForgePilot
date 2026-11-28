@@ -2,48 +2,27 @@
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from hashlib import sha256
 import json
 import re
 
-from .errors import ForgePilotError
-from .mcp_config import (MAX_SERVERS, MAX_ENABLED_SERVERS, MAX_ENABLED_TOOLS, MAX_DEFINITION_CHARS,
-    MAX_CATALOG_BYTES, MAX_RESPONSE_BYTES, PROBE_TIMEOUT, TAVILY_TOOL_SETS, MCPHTTPServer, SECRET_UPDATES,
-    checked_server_id, checked_revision, checked_server_settings, required_secrets, runtime_config,
-    create_mcp_connection, mcp_presets, credential_scope, sensitive_values)
-from .mcp_config import load_mcp_config
-from .mcp_store import MCPConfigStore
-from .tools.mcp_tools import inspect_tool, tool_alias
-from .windows_secrets import protect_secrets, unprotect_secrets
+from ..errors import ForgePilotError
+from ..windows_secrets import protect_secrets, unprotect_secrets
+from .catalog import bounded_json, build_catalog, canonical, digest, tool_alias
+from .config import (
+    MAX_CATALOG_BYTES, MAX_DEFINITION_CHARS, MAX_ENABLED_SERVERS, MAX_ENABLED_TOOLS,
+    MAX_RESPONSE_BYTES, MAX_SERVERS, PROBE_TIMEOUT, SECRET_UPDATES, TAVILY_TOOL_SETS,
+    MCPHTTPServer, MCPServerSettings, checked_revision, checked_server_id, checked_server_settings,
+    credential_scope, load_mcp_config, mcp_presets, required_secrets, runtime_config, sensitive_values,
+)
+from .connections import create_mcp_connection
+from .store import MCPConfigStore
 
 LEGACY_SERVER_ID = "97698466-5f95-59f2-a0e8-672f7d347ea1"
 LEGACY_MIGRATION = "legacy-mcp-config-v1"
 
 
-def canonical(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def digest(value):
-    return "sha256:" + sha256(canonical(value).encode("utf-8")).hexdigest()
-
-
-def tool_fingerprint(tool):
-    """Shared definition fingerprint for future runtime catalog comparison."""
-    return digest({"name": tool["name"], "description": tool.get("description", ""),
-        "title": tool.get("title"), "inputSchema": tool.get("inputSchema"), "outputSchema": tool.get("outputSchema"),
-        "execution": tool.get("execution", {}), "annotations": tool.get("annotations", {})})
-
-
 def _stamp():
     return datetime.now(timezone.utc).isoformat()
-
-
-def _bounded(value, limit=None):
-    limit = MAX_RESPONSE_BYTES if limit is None else limit
-    if len(canonical(value).encode("utf-8")) > limit:
-        raise ForgePilotError("mcp_limit", "MCP catalog/response exceeds its byte limit; reduce the catalog")
-    return value
 
 
 def _settings(row):
@@ -56,7 +35,7 @@ class MCPSnapshot:
     """Request-local immutable values; never serialize this internal object to UI."""
     server_id: str
     revision: int
-    config: object
+    config: MCPServerSettings
     catalog_json: str
     secrets: tuple[tuple[str, str], ...] = field(repr=False)
     secret_error: str | None = None
@@ -75,7 +54,7 @@ class MCPSnapshot:
 
 
 class MCPService:
-    """Business boundary for a future HTTP adapter; no background connections.
+    """Saved server settings and discovery for the HTTP settings adapter.
 
     candidate uses MCPServerSettings. The caller supplies a stable UUID and
     base_revision (0 only for creation); existing mutations require revision.
@@ -167,32 +146,6 @@ class MCPService:
             raise ForgePilotError("mcp_limit", "connection: at most 256 KiB; reduce the connection arguments")
         return config, secrets, old, redactor
 
-    def _catalog(self, raw_tools, redactor):
-        _bounded(raw_tools, MAX_CATALOG_BYTES)
-        if not isinstance(raw_tools, list) or len(raw_tools) > 128:
-            raise ForgePilotError("mcp_limit", "MCP discovery exceeds 128 tools")
-        entries, names = [], set()
-        for tool in raw_tools:
-            if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or tool["name"] in names:
-                raise ForgePilotError("mcp_catalog", "MCP catalog contains invalid or duplicate names")
-            names.add(tool["name"])
-            entry = inspect_tool(tool)
-            structural = {key: tool[key] for key in ("name", "inputSchema", "outputSchema", "execution", "annotations") if key in tool}
-            sensitive = redactor.data(structural) != structural
-            if sensitive:
-                entry.update(compatible=False, reason="mcp_schema_unsupported: Tool definition contains sensitive content",
-                             input_schema=None, output_schema=None)
-            entry["name"] = redactor.text(tool["name"])
-            entry["execution"] = redactor.data(entry["execution"])
-            entry["annotations"] = redactor.data(tool.get("annotations", {}))
-            entry["description"] = redactor.text(entry["description"])[:4096] if isinstance(entry["description"], str) else ""
-            entry["title"] = redactor.text(entry["title"])[:2048] if isinstance(entry["title"], str) else None
-            # Locally generated structure must never be substring-redacted.
-            entry["fingerprint"] = tool_fingerprint(tool)
-            entries.append(entry)
-        entries.sort(key=lambda entry: entry["name"])
-        return _bounded(entries, MAX_CATALOG_BYTES)
-
     async def _discover(self, config, secrets, redactor):
         client = None
         try:
@@ -200,7 +153,7 @@ class MCPService:
             client = self.connection_factory(connection)
             async with asyncio.timeout(self.probe_timeout):
                 await client.start()
-                tools = self._catalog(await client.list_tools(), redactor)
+                tools = build_catalog(await client.list_tools(), redactor)
             defaults = []
             if isinstance(config, MCPHTTPServer) and config.connection.preset_id == "tavily":
                 compatible = {tool["name"] for tool in tools if tool["compatible"]}
@@ -210,11 +163,11 @@ class MCPService:
                 defaults = list(matched)
             info = getattr(client, "server_info", {}) or {}
             server_info = {key: redactor.text(str(info.get(key, "")))[:2048] for key in ("name", "version")}
-            return _bounded({"tools": tools, "catalog_hash": digest(tools), "server_info": server_info,
+            return bounded_json({"tools": tools, "catalog_hash": digest(tools), "server_info": server_info,
                 "checked_at": _stamp(), "connection": config.connection.model_dump(mode="json"),
-                "default_selected_tools": defaults})
+                "default_selected_tools": defaults}, MAX_RESPONSE_BYTES)
         except TimeoutError:
-            from .mcp_http import MCPHttpClient
+            from .http import MCPHttpClient
             # Authentication may already be confirmed while its owner drains.
             if (isinstance(client, MCPHttpClient) and client.failure is not None
                     and client.failure.code == "mcp_auth"):
@@ -307,13 +260,8 @@ class MCPService:
         A successfully imported entry may later be deleted or edited by the user;
         its marker prevents an old launcher from silently resurrecting it.
         """
-        events = self.store.events
-        with events._transaction():
-            if events._db.execute('SELECT 1 FROM mcp_migrations WHERE name=?',(LEGACY_MIGRATION,)).fetchone():
-                return
-            if self.store.get(LEGACY_SERVER_ID) is not None:
-                events._db.execute('INSERT INTO mcp_migrations(name,completed_at) VALUES(?,?)',(LEGACY_MIGRATION,_stamp()))
-                return
+        if not self.store.needs_import(LEGACY_MIGRATION, LEGACY_SERVER_ID, _stamp()):
+            return
         config = load_mcp_config(path)
         if config is None: return
         candidate = {"name":"旧版项目资料", "transport":"stdio", "enabled":True, "modes":["chat","task"],
@@ -379,11 +327,11 @@ class MCPService:
     def _detail(self, row):
         config = _settings(row)
         catalog = json.loads(row["catalog_json"])
-        return _bounded({**self._summary(row), **config.model_dump(mode="json"), "tools": catalog,
-                         "catalog_hash": digest(catalog), "has_secret": bool(required_secrets(config))})
+        return bounded_json({**self._summary(row), **config.model_dump(mode="json"), "tools": catalog,
+                         "catalog_hash": digest(catalog), "has_secret": bool(required_secrets(config))}, MAX_RESPONSE_BYTES)
 
     def list_servers(self):
-        return _bounded({"items": [self._summary(row) for row in self.store.all()]})
+        return bounded_json({"items": [self._summary(row) for row in self.store.all()]}, MAX_RESPONSE_BYTES)
 
     def get(self, server_id):
         row = self.store.get(checked_server_id(server_id))
@@ -391,11 +339,14 @@ class MCPService:
             raise ForgePilotError("unknown_mcp_server", "MCP server does not exist")
         return self._detail(row)
 
-    def snapshots(self, mode):
+    def snapshots(self, mode: str, *, server_ids: tuple[str, ...] | None = None) -> tuple[MCPSnapshot, ...]:
+        """Freeze the selected server revisions, credentials and allowed definitions together."""
         if mode not in ("chat", "task"):
             raise ForgePilotError("mcp_config", "MCP snapshot mode must be chat or task")
         snapshots = []
         for row in self.store.all():
+            if server_ids is not None and row["server_id"] not in server_ids:
+                continue
             config = _settings(row)
             if not config.enabled or mode not in config.modes:
                 continue
@@ -406,6 +357,10 @@ class MCPService:
                     raise ForgePilotError("mcp_secret_unavailable", "Incomplete stored credentials")
             except ForgePilotError:
                 error = "mcp_secret_unavailable"
-            snapshots.append(MCPSnapshot(row["server_id"], row["revision"], config, row["catalog_json"],
+            catalog_json = row["catalog_json"]
+            if server_ids is not None:
+                catalog_json = canonical([entry for entry in json.loads(catalog_json)
+                                          if entry["name"] in config.selected_tools])
+            snapshots.append(MCPSnapshot(row["server_id"], row["revision"], config, catalog_json,
                                          tuple(sorted(secrets.items())), error))
         return tuple(snapshots)

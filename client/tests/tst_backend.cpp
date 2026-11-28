@@ -21,6 +21,7 @@
 #include <QNetworkProxy>
 #include <QUuid>
 #include <QTcpServer>
+#include <QTemporaryFile>
 #include <functional>
 
 namespace {
@@ -350,6 +351,20 @@ private slots:
         QVERIFY(rag.enabled()); QVERIFY(rag.available());
         rag.buildIndex(); QTRY_VERIFY_WITH_TIMEOUT(!rag.busy() && !rag.running(),15000);
         QCOMPARE(rag.status(),QString("ready")); QVERIFY(rag.fileCount()>0); QVERIFY(rag.chunkCount()>0);
+
+        QTemporaryFile pending(repository + "/pending-index-update-XXXXXX.cpp");
+        QVERIFY(pending.open());
+        QVERIFY(pending.write("int pending_index_update() { return 1; }\n") > 0);
+        pending.close();
+        rag.buildIndex();
+        QTRY_VERIFY_WITH_TIMEOUT(!rag.busy() && rag.running(), 10000);
+        rag.cancelIndex();
+        QTRY_VERIFY_WITH_TIMEOUT(!rag.busy() && !rag.running(), 10000);
+        QCOMPARE(rag.status(), QString("cancelled"));
+        rag.refresh();
+        QTRY_VERIFY(!rag.busy());
+        QCOMPARE(rag.status(), QString("cancelled"));
+
         rag.deleteIndex(); QTRY_VERIFY_WITH_TIMEOUT(!rag.busy(),10000);
         QCOMPARE(rag.status(),QString("empty")); QCOMPARE(rag.fileCount(),0); QCOMPARE(rag.chunkCount(),0);
         QVERIFY(QFileInfo::exists(repository+"/main.cpp"));

@@ -1,30 +1,26 @@
 """Thin FastAPI adapter for the existing task service and ordered session events."""
 
 from contextlib import AsyncExitStack, asynccontextmanager
-import asyncio
 import hmac
-import json
 import sqlite3
-from time import monotonic
 from urllib.parse import urlsplit
 from starlette.datastructures import Headers
 
-from fastapi import FastAPI, Header, Request, Query
+from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from .api_models import (ErrorResponse, RagIndexRequest, RagIndexStatusResponse, RagIndexDeleted,
-                         checked_rag_repository_path)
+from .api_models import ErrorResponse
 from .errors import ForgePilotError
 from .tasks import TaskHost
 from .conversations import ConversationHost
-from .mcp_api import MCPRequestGuard, register_mcp_routes
 from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes
 from .mission_host import MissionHost
 from .missions import MissionService
 from .http_api.conversations import register_conversation_routes
 from .http_api.events import MissionEventStream
+from .http_api.settings import MCPRequestGuard, register_settings_routes
 from .http_api.skills import register_skill_routes
 from .http_api.tasks import register_task_routes
 from .runtime_control import register_runtime_routes
@@ -126,13 +122,6 @@ ERROR_STATUS = {
     "rag_index_conflict": 409, "rag_index_state": 409,
     "rag_unavailable": 503, "rag_storage": 503, "rag_index_clear_failed": 500,
 }
-
-
-def _checked_rag_query_path(value: str) -> str:
-    try:
-        return checked_rag_repository_path(value)
-    except ValueError:
-        raise ForgePilotError("invalid_request", "Request does not match the v1 schema") from None
 
 
 def error_response(code, message, status, *, details=None, task_id=None):
@@ -256,77 +245,12 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
         return error_response("api_internal", "Request failed unexpectedly; inspect task status", 500)
 
     errors = {code: {"model": ErrorResponse} for code in (400, 403, 404, 409, 422, 500, 503)}
-    register_mcp_routes(app, host, {**errors, **{code: {"model": ErrorResponse} for code in (413, 415, 429, 499, 504)}})
+    register_settings_routes(app, host, errors, heartbeat_seconds=heartbeat_seconds)
     register_conversation_routes(app, conversations, errors, heartbeat_seconds=heartbeat_seconds,
                                  idle_seconds=conversation_stream_idle_seconds)
     register_mission_routes(app, MissionService(missions), mission_streams)
     register_skill_routes(app, skills)
     register_runtime_routes(app, host)
     register_task_routes(app, host, errors, heartbeat_seconds=heartbeat_seconds)
-
-    @app.post("/api/v1/rag/index", response_model=RagIndexStatusResponse,
-              status_code=202, responses=errors)
-    async def start_rag_index(body: RagIndexRequest):
-        return await host.run_rag("start", body.repository_path)
-
-    @app.get("/api/v1/rag/status", response_model=RagIndexStatusResponse, responses=errors)
-    async def rag_index_status(repository_path: str = Query(min_length=1, max_length=4096)):
-        return await host.run_rag("status", _checked_rag_query_path(repository_path))
-
-    @app.post("/api/v1/rag/index/cancel", response_model=RagIndexStatusResponse,
-              responses=errors)
-    async def cancel_rag_index(body: RagIndexRequest):
-        return await host.run_rag("cancel", body.repository_path)
-
-    @app.delete("/api/v1/rag/index", response_model=RagIndexDeleted, responses=errors)
-    async def delete_rag_index(repository_path: str = Query(min_length=1, max_length=4096)):
-        return await host.run_rag("clear", _checked_rag_query_path(repository_path))
-
-    @app.get("/api/v1/rag/index/events", responses={**errors,
-        200: {"description": "Repository-scoped code index progress SSE snapshots",
-              "content": {"text/event-stream": {"schema": {"type": "string"}}}},
-        204: {"description": "No active or newer index progress"}})
-    async def rag_index_events(request: Request,
-                               repository_path: str = Query(min_length=1, max_length=4096),
-                               last_event_id: str | None = Header(default=None)):
-        initial = await host.run_rag("status", _checked_rag_query_path(repository_path))
-        operation_id = initial.get("operation_id")
-        if operation_id is None:
-            return Response(status_code=204)
-        cursor = 0
-        if last_event_id:
-            prefix, separator, revision = last_event_id.partition(":")
-            if (separator != ":" or prefix != operation_id or not revision.isascii()
-                    or not revision.isdecimal()):
-                raise ForgePilotError("invalid_event_id", "Last-Event-ID format is invalid")
-            cursor = int(revision)
-            if cursor > initial["revision"]:
-                raise ForgePilotError("event_cursor_ahead", "Event cursor is ahead of index progress")
-        if not initial["running"] and cursor >= initial["revision"]:
-            return Response(status_code=204)
-
-        async def stream():
-            snapshot = initial
-            last_heartbeat = monotonic()
-            yield "retry: 1000\n\n"
-            while True:
-                revision = snapshot["revision"]
-                if revision > cursor_state[0]:
-                    event_id = f"{snapshot['operation_id']}:{revision}"
-                    payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
-                    yield f"id: {event_id}\nevent: rag_index_progress\ndata: {payload}\n\n"
-                    cursor_state[0] = revision
-                if not snapshot["running"] or await request.is_disconnected():
-                    return
-                await asyncio.sleep(min(0.25, heartbeat_seconds))
-                snapshot = await host.rag_snapshot(snapshot["repository_id"])
-                if monotonic() - last_heartbeat >= heartbeat_seconds:
-                    yield ": heartbeat\n\n"
-                    last_heartbeat = monotonic()
-
-        cursor_state = [cursor]
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={
-            "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
-        })
 
     return app

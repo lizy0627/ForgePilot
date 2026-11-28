@@ -12,9 +12,9 @@ if TYPE_CHECKING:
     from .code_intelligence import CodeIntelligenceConfig
     from .rag.integration import RagManager
     from .agents.delivery import DeliveryWorkflow
-    from .mcp import MCPClient
-    from .mcp_config import MCPConfig, MCPHttpConfig
-    from .mcp_http import MCPHttpClient
+    from .mcp_tools.stdio import MCPClient
+    from .mcp_tools.config import MCPConfig, MCPHttpConfig
+    from .mcp_tools.http import MCPHttpClient
     from .models.gateway import ModelGateway
     from .presets import BuildConfig
     from .security import Redactor
@@ -49,7 +49,7 @@ def build_mission_workflow(dependencies: MissionDependencies, *, oracle_source=N
     from .agents.delivery import DeliveryWorkflow
     from .agents.registry import AgentRegistry
     from .artifacts.models import DataPolicy
-    from .mcp_manager import MCPManager
+    from .mcp_tools.manager import MCPManager
     from .process import executable
     from .toolchain import ToolchainProfile
     from .validation import ProtectedOracle, ValidationService

@@ -21,10 +21,10 @@ from ..presets import BuildConfig
 from ..tools.build_tools import register_build_tools
 from ..code_intelligence import CodeIntelligence, CodeIntelligenceConfig
 from ..tools.symbol_tools import register_symbol_tools
-from ..mcp_config import MCPConfig
+from ..mcp_tools.config import MCPConfig
 from ..tools.mcp_tools import MCPToolAdapter
 from ..llm import ModelClient
-from ..mcp_manager import MCPManager
+from ..mcp_tools.manager import MCPManager
 from ..integrity import IntegrityMonitor, IntegrityTaskSpec
 
 

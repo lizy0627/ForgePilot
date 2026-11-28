@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from forgepilot.errors import ForgePilotError
-from forgepilot.mcp_http import MAX_MESSAGE, _LimitedStream
+from forgepilot.mcp_tools.http import MAX_MESSAGE, _LimitedStream
 
 
 class Chunks(httpx.AsyncByteStream):

@@ -5,7 +5,7 @@ transactions. Capacity is rechecked under the write lock to cover competing IDs.
 """
 import sqlite3
 
-from .errors import ForgePilotError
+from ..errors import ForgePilotError
 
 
 def create_mcp_schema(db):
@@ -50,6 +50,16 @@ class MCPConfigStore:
 
     def recheck(self, server_id, expected):
         self.check(self.get(server_id), expected)
+
+    def needs_import(self, migration, server_id, checked_at):
+        with self.events._transaction():
+            db = self.events._db
+            if db.execute("SELECT 1 FROM mcp_migrations WHERE name=?", (migration,)).fetchone():
+                return False
+            if self.get(server_id) is None:
+                return True
+            db.execute("INSERT INTO mcp_migrations(name,completed_at) VALUES(?,?)", (migration, checked_at))
+            return False
 
     def save(self, server_id, expected, values, *, checked_at, capacity, present, migration=None):
         fields = ("name", "transport", "enabled", "connection_json", "policy_json", "catalog_json", "secrets_dpapi")

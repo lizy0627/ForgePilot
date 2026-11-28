@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .context import TaskState
 from .planning import TaskPlan
-from .mcp_config import (MCPHTTPServer, MCPStdioServer, MCPHTTPSettings, MCPStdioSettings,
+from .mcp_tools.config import (MCPHTTPServer, MCPStdioServer, MCPHTTPSettings, MCPStdioSettings,
                          CredentialUpdates, Revision)
 
 

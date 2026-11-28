@@ -13,10 +13,12 @@ import pytest_asyncio
 
 from fixtures.mcp_http_peer import HttpPeer, INPUT, OUTPUT, SECRET
 from forgepilot.errors import ForgePilotError, MCPTransportError, MCPRequestError
-from forgepilot.mcp_config import MCPHttpConfig, create_mcp_connection
-from forgepilot.mcp_http import MCPHttpClient, _error
-from forgepilot.mcp_schema import checked_schema, validate
-from forgepilot.tools.mcp_tools import MCPToolAdapter, inspect_tool, tool_alias
+from forgepilot.mcp_tools.config import MCPHttpConfig
+from forgepilot.mcp_tools.connections import create_mcp_connection
+from forgepilot.mcp_tools.http import MCPHttpClient, _error
+from forgepilot.mcp_tools.schema import checked_schema, validate
+from forgepilot.tools.mcp_tools import MCPToolAdapter
+from forgepilot.mcp_tools.catalog import inspect_tool, tool_alias
 from forgepilot.tools.registry import ToolRegistry
 
 
@@ -140,7 +142,7 @@ async def test_http_cancel_after_rpc_error_keeps_current_request_id(peers, cance
 
 @pytest.mark.asyncio
 async def test_sdk_local_timeout_after_rpc_error_is_fatal_not_a_business_error(peers, monkeypatch):
-    import forgepilot.mcp_http as module
+    import forgepilot.mcp_tools.http as module
     original = module.ClientSession
     class ShortReadSession(original):
         async def send_request(self, request, result_type, **kwargs):

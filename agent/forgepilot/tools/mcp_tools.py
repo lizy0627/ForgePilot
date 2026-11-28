@@ -7,54 +7,18 @@ owns the shared connection and closes it after all tools have finished.
 import asyncio
 from copy import deepcopy
 import json
-from hashlib import sha256
 from uuid import UUID
 
 from ..errors import ForgePilotError, MCPRequestError
-from ..mcp_records import search_sources
-from ..mcp import MCPClient
-from ..mcp_config import REMOTE_TOOL, SERVER_NAME, TOOL_NAME, sensitive_values
-from ..mcp_schema import checked_schema, validate
+from ..mcp_tools.catalog import inspect_tool, tool_alias
+from ..mcp_tools.config import REMOTE_TOOL, SERVER_NAME, TOOL_NAME, sensitive_values
+from ..mcp_tools.records import search_sources
+from ..mcp_tools.schema import checked_schema, validate
+from ..mcp_tools.stdio import MCPClient
 from ..security import Redactor
-from ..policy import FORBIDDEN_TOOLS
 from .registry import Tool, ToolResult
 
 TOPICS = {"overview", "architecture", "workflow"}
-
-
-def tool_alias(server_id, remote_tool_name):
-    return "mcp_" + UUID(str(server_id)).hex + "__" + sha256(remote_tool_name.encode("utf-8")).hexdigest()[:16]
-
-
-def inspect_tool(tool):
-    """Return compatibility and a fixed, safe reason without failing other tools."""
-    entry = {"name": tool.get("name"), "title": tool.get("title"),
-             "description": tool.get("description", ""), "compatible": False, "reason": None,
-             "input_schema": None, "output_schema": None, "execution": tool.get("execution", {}),
-             "annotations": tool.get("annotations", {})}
-    try:
-        if (not isinstance(entry["name"], str) or not 1 <= len(entry["name"]) <= 128
-                or not isinstance(entry["description"], str) or len(entry["description"]) > 4096
-                or (entry["title"] is not None and not isinstance(entry["title"], str))):
-            raise ForgePilotError("mcp_schema_unsupported", "Invalid tool name/title/description")
-        execution, annotations = entry["execution"], tool.get("annotations", {})
-        if (not isinstance(execution, dict) or not isinstance(execution.get("taskSupport", "forbidden"), str)
-                or execution.get("taskSupport", "forbidden")
-                not in {"forbidden", "optional"}):
-            raise ForgePilotError("mcp_schema_unsupported", "Required task execution is unsupported")
-        if not isinstance(annotations, dict) or ("readOnlyHint" in annotations and type(annotations["readOnlyHint"]) is not bool):
-            raise ForgePilotError("mcp_schema_unsupported", "Invalid read-only annotation")
-        if (entry["name"].casefold() in FORBIDDEN_TOOLS
-                or annotations.get("readOnlyHint") is not True
-                or annotations.get("destructiveHint", False) is not False):
-            raise ForgePilotError("mcp_read_only", "Tool must explicitly declare read-only, non-destructive effects")
-        entry["input_schema"] = checked_schema(tool.get("inputSchema"))
-        if "outputSchema" in tool:
-            entry["output_schema"] = checked_schema(tool["outputSchema"])
-        entry["compatible"] = True
-    except ForgePilotError as exc:
-        entry["reason"] = str(exc).replace("mcp_schema:", "mcp_schema_unsupported:", 1)
-    return deepcopy(entry)
 
 
 def bounded_output(value, limit=16_384):

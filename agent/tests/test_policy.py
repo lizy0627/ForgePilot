@@ -10,7 +10,7 @@ from forgepilot.policy import (
 )
 from forgepilot.tools.registry import FunctionTool, ToolRegistry
 from forgepilot.tools.repository_tools import Arguments
-from forgepilot.tools.mcp_tools import inspect_tool
+from forgepilot.mcp_tools.catalog import inspect_tool
 
 
 @pytest.mark.parametrize("role", list(Role))

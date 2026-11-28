@@ -19,7 +19,7 @@ from .security import Redactor
 from .trace import TraceEvent
 from .mission_events import safe_event_data
 from .conversations import ConversationStore, MemoryStore
-from .mcp_store import create_mcp_schema
+from .mcp_tools.store import create_mcp_schema
 from .rag.store import create_rag_schema, create_rag_run_schema, recover_rag_runs
 from .adapters.sqlite.mission_store import (
     MissionRepository, create_graph_checkpoint_schema, create_graph_orchestrator_schema, create_mission_schema,

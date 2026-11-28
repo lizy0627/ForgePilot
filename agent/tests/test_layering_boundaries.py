@@ -56,7 +56,7 @@ SQLITE_IMPLEMENTATIONS = {
     "forgepilot.adapters.sqlite.graph_store", "forgepilot.adapters.sqlite.mission_store",
     "forgepilot.orchestration.store", "forgepilot.mission_store",
 }
-NETWORK_IMPLEMENTATIONS = {"forgepilot.models.openai", "forgepilot.mcp", "forgepilot.mcp_http"}
+NETWORK_IMPLEMENTATIONS = {"forgepilot.models.openai", "forgepilot.mcp", "forgepilot.mcp_tools.stdio", "forgepilot.mcp_tools.http"}
 DATABASE_PRIVATE = {"_db", "_lock", "_transaction", "_graph_execution_lock", "_graph_active_tasks"}
 
 # Only exception classification; no connection or SQL access is permitted.
@@ -107,10 +107,9 @@ PRIVATE_IMPORTS = {
 }
 
 # Exact edges in existing lazy import cycles. All other cycle edges fail.
-# MCP transport factory, model configuration validation, guarded file access,
+# Model configuration validation, guarded file access,
 # SQLite repository collaboration, and delivery/reviewer success predicate.
 LAZY_CYCLE_EDGES = {
-    ("mcp", "mcp_config"), ("mcp_config", "mcp"), ("mcp_config", "mcp_http"), ("mcp_http", "mcp"),
     ("models.profiles", "models.routing"), ("models.routing", "models.profiles"),
     ("file_access", "repository"), ("repository", "file_access"),
     ("adapters.sqlite.mission_store", "orchestration.analysis_review"),

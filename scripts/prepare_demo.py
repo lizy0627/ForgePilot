@@ -66,7 +66,7 @@ async def verify(args, repo, output):
 
 
 async def components(args, repo, output):
-    from forgepilot.mcp_config import MCPConfig, TOOL_NAME
+    from forgepilot.mcp_tools.config import MCPConfig, TOOL_NAME
     from forgepilot.tools import ToolRegistry
     from forgepilot.tools.mcp_tools import MCPToolAdapter
     repository = await Repository.open(str(repo), rg_executable=args.rg, git_executable=args.git)

@@ -49,6 +49,9 @@ class FakeEmbeddingProvider:
         return [value / length for value in vector]
 
     async def embed_documents(self, texts):
+        # The settings lifecycle test cancels this update through the production API.
+        if any("Path: pending-index-update-" in text for text in texts):
+            await asyncio.sleep(30)
         return [self._vector(text) for text in texts]
 
     async def embed_query(self, text):

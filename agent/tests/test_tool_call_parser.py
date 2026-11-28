@@ -8,7 +8,7 @@ from forgepilot.errors import ForgePilotError
 from forgepilot.models.tool_call_parser import (
     execute_tool_calls, parse_arguments, preflight_tool_calls, validate_tool_calls,
 )
-from forgepilot.mcp_manager import MCPManager
+from forgepilot.mcp_tools.manager import MCPManager
 from forgepilot.policy import Principal, Role
 from forgepilot.repository import Repository
 from forgepilot.security import Redactor

@@ -22,8 +22,8 @@ from live_functional_smoke import (ROOT, CallLimit, CountedProvider, save, Model
     ModelConfiguration, OpenAICompatibleClient, SqliteEventStore, TaskService, ChatService,
     ForgePilotError, create_app)
 from forgepilot.conversations import ReadOnlyRegistry
-from forgepilot.mcp_manager import MCPManager
-from forgepilot.mcp_service import MCPService
+from forgepilot.mcp_tools.manager import MCPManager
+from forgepilot.mcp_tools.service import MCPService
 from forgepilot.rag import (RagConfig, RagManager, RagFileStore, RagIndexCoordinator,
     RagRuntimeSettings, OpenAICompatibleEmbeddingProvider, RetrievalQuery)
 from forgepilot.repository import Repository

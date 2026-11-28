@@ -9,7 +9,7 @@ from conftest import drop_skill_schema
 from test_mcp_http import peers
 from test_mcp_service import database, candidate, save_new, SECRET, REPLACEMENT
 from forgepilot.errors import ForgePilotError
-from forgepilot.mcp_service import MCPService
+from forgepilot.mcp_tools.service import MCPService
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION
 from forgepilot.windows_secrets import protect_secrets, unprotect_secrets

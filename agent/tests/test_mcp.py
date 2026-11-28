@@ -15,8 +15,8 @@ from forgepilot.context import TaskContext
 from forgepilot.errors import ForgePilotError
 from forgepilot.llm import OpenAICompatibleClient
 from forgepilot.mcp import MCPClient
-from forgepilot.mcp_config import MCPConfig, TOOL_NAME, load_mcp_config
-from forgepilot.mcp_schema import checked_schema, validate
+from forgepilot.mcp_tools.config import MCPConfig, TOOL_NAME, load_mcp_config
+from forgepilot.mcp_tools.schema import checked_schema, validate
 from forgepilot.repository import Repository
 from forgepilot.runtime import AgentRuntime
 from forgepilot.security import Redactor

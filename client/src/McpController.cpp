@@ -64,12 +64,10 @@ const QMap<QString,QString> &errorMessages()
 }
 }
 
-McpController::McpController(BackendConnection &connection) : m_connection(connection)
+McpController::McpController(BackendConnection &connection) : m_api(connection)
 {
     connect(&connection, &BackendConnection::baseUrlChanged, this, [this] {
-        ++m_missionGeneration;
-        const auto replies = m_missionReplies; m_missionReplies.clear();
-        for (auto *reply : replies) reply->abort();
+        m_api.abort(McpApi::Scope::MissionChoices);
         m_missionChoices.clear(); m_missionPending = 0; m_missionLoading = false; m_missionError.clear(); emit missionChoicesChanged();
         const bool reopen = m_open;
         const bool pendingSave = m_pending.has_value();
@@ -99,44 +97,12 @@ QString McpController::failure(const Response &r)
     if (r.status==404) return "服务或 MCP 管理接口不存在，请检查后端版本。";
     return "请求未完成，请检查后端与 MCP 服务连接后重试。";
 }
-void McpController::request(bool editor, const QByteArray &method, const QString &path,
-                            const QJsonObject &body, std::function<void(const Response &)> callback)
-{
-    const auto generation=m_generation, editGeneration=m_editorGeneration;
-    const auto url = m_connection.baseUrl().resolved(QUrl("/api/v1/mcp" + path));
-    auto *reply=JsonHttp::send(m_network,this,method,url,body,512*1024,
-        [=,this](QNetworkReply *reply,const Response &response) {
-            m_pageReplies.remove(reply); m_editorReplies.remove(reply);
-            if(generation!=m_generation || (editor && editGeneration!=m_editorGeneration)) return;
-            callback(response);
-        });
-    (editor?m_editorReplies:m_pageReplies).insert(reply);
-}
-void McpController::abort(bool editor)
-{
-    auto &replies=editor?m_editorReplies:m_pageReplies;
-    const auto copy=replies; replies.clear();
-    for(auto *reply:copy) reply->abort();
-}
-void McpController::missionRequest(const QString &path, std::function<void(const Response &)> callback)
-{
-    const auto generation = m_missionGeneration;
-    const auto url = m_connection.baseUrl().resolved(QUrl("/api/v1/mcp" + path));
-    auto *reply = JsonHttp::send(m_network, this, "GET", url, {}, 512 * 1024,
-        [=, this](QNetworkReply *reply, const Response &response) {
-            m_missionReplies.remove(reply);
-            if (generation == m_missionGeneration) callback(response);
-        });
-    m_missionReplies.insert(reply);
-}
 void McpController::refreshMissionChoices()
 {
-    ++m_missionGeneration;
-    const auto replies = m_missionReplies; m_missionReplies.clear();
-    for (auto *reply : replies) reply->abort();
+    m_api.abort(McpApi::Scope::MissionChoices);
     m_missionChoices.clear(); m_missionError.clear(); m_missionLoading = true;
     emit missionChoicesChanged();
-    missionRequest("/servers", [this](const Response &response) {
+    m_api.listServers(McpApi::Scope::MissionChoices, [this](const Response &response) {
         if (!ok(response) || !response.body.value("items").isArray() || !response.body.value("disabled").isBool()) {
             m_missionLoading = false; m_missionError = failure(response); emit missionChoicesChanged(); return;
         }
@@ -154,7 +120,7 @@ void McpController::refreshMissionChoices()
         if (!m_missionPending) { m_missionLoading = false; emit missionChoicesChanged(); return; }
         for (const auto &value : servers) {
             const auto server = value.toObject();
-            missionRequest("/servers/" + server.value("server_id").toString(), [this, server](const Response &detail) {
+            m_api.getServer(McpApi::Scope::MissionChoices, server.value("server_id").toString(), [this, server](const Response &detail) {
                 if (!ok(detail)) m_missionError = failure(detail);
                 else {
                     const auto body = detail.body;
@@ -185,7 +151,7 @@ void McpController::open() { if(m_open) return; m_open=true; refresh(); }
 void McpController::close()
 {
     if(!canCloseEditor()) return;
-    ++m_generation; m_open=false; closeEditor(); abort(false);
+    m_api.abort(McpApi::Scope::Settings); m_open=false; closeEditor();
     m_loading=false; m_busy=false; m_disabled=true; m_statusKnown=false;
     m_items.clear(); m_preset={}; m_error.clear(); m_notice.clear(); emit changed();
 }
@@ -193,7 +159,7 @@ void McpController::refresh()
 {
     if(!m_open || m_loading || m_busy) return;
     m_loading=true; m_error.clear(); emit changed();
-    request(false,"GET","/servers",{},[this](const Response &r) {
+    m_api.listServers(McpApi::Scope::Settings, [this](const Response &r) {
         const bool valid=ok(r) && r.body.value("items").isArray() && r.body.value("disabled").isBool();
         if(!valid) {
             m_loading=false; m_disabled=true; m_statusKnown=false;
@@ -202,7 +168,7 @@ void McpController::refresh()
         }
         m_items=r.body.value("items").toArray().toVariantList(); m_disabled=r.body.value("disabled").toBool(true);
         m_statusKnown=true;
-        request(false,"GET","/presets",{},[this](const Response &r) {
+        m_api.listPresets([this](const Response &r) {
             m_loading=false;
             if(ok(r)) { const auto items=r.body.value("items").toArray(); m_preset=items.isEmpty()?QJsonObject{}:items.first().toObject(); }
             else m_error=failure(r);
@@ -213,7 +179,7 @@ void McpController::refresh()
 void McpController::closeEditor()
 {
     if(!canCloseEditor()) return;
-    ++m_editorGeneration; m_editorOpen=false; abort(true); m_editorLoading=false;
+    m_api.abort(McpApi::Scope::Editor); m_editorOpen=false; m_editorLoading=false;
     m_secrets={}; m_draft={}; m_original={}; m_tools={}; m_id.clear(); m_hash.clear(); m_revision=0;
     m_state="editing"; m_editorError.clear(); m_editorNotice.clear(); m_uncertain=false; m_recoveryConflict=false; m_hasDiscovered=false;
     emit clearSensitiveInputs(); emit editorChanged();
@@ -228,7 +194,7 @@ void McpController::edit(const QString &id)
         {"modes",QJsonArray{"chat","task"}},{"effect","read"},{"selected_tools",QJsonArray{}},{"enabled",true}};
     if(id.isEmpty()) { if(m_preset.isEmpty()) setKind(1); emit editorChanged(); return; }
     m_editorLoading=true; emit editorChanged();
-    request(true,"GET","/servers/"+m_id,{},[this](const Response &r) {
+    m_api.getServer(McpApi::Scope::Editor, m_id, [this](const Response &r) {
         m_editorLoading=false;
         if(ok(r)) loadDetail(r.body); else { m_editorError=failure(r); m_state="load_failed"; }
         emit editorChanged();
@@ -414,7 +380,7 @@ void McpController::probe()
     m_editorError=validation(); if(!m_editorError.isEmpty()) { emit editorChanged(); return; }
     auto body=m_draft; body["server_id"]=m_id; body["base_revision"]=m_revision; body["secret_updates"]=m_secrets;
     m_state="probing"; m_tools={}; m_hash.clear(); m_editorNotice.clear(); emit editorChanged();
-    request(true,"POST","/probe",body,[this](const Response &r) {
+    m_api.probe(body, [this](const Response &r) {
         if(!ok(r)) { failEditor(r); return; }
         m_tools=r.body.value("tools").toArray(); m_hash=r.body.value("catalog_hash").toString(); m_draft["connection"]=r.body.value("connection");
         const auto prior=m_draft.value("selected_tools").toArray();
@@ -429,9 +395,9 @@ void McpController::save()
 {
     if(!canSave()) return;
     auto body=m_draft; body["base_revision"]=m_revision; body["catalog_hash"]=m_hash; body["secret_updates"]=m_secrets;
-    m_pending=PendingSave{m_connection.baseUrl(),m_id,m_revision};
+    m_pending=PendingSave{m_api.baseUrl(),m_id,m_revision};
     m_state="saving"; m_editorError.clear(); emit editorChanged();
-    request(true,"PUT","/servers/"+m_id,body,[this](const Response &r) {
+    m_api.save(m_id, body, [this](const Response &r) {
         if(ok(r) && r.body.value("server_id")==m_id && r.body.value("revision").toInteger()>0) {
             m_pending.reset(); m_state="saved"; m_secrets={}; emit clearSensitiveInputs(); emit editorChanged();
             m_notice=r.body.value("enabled").toBool()?"配置已保存并启用。":"配置已保存，保持停用。"; emit saved(); refresh(); return;
@@ -444,10 +410,10 @@ void McpController::save()
 }
 void McpController::resolveSave()
 {
-    if(editorBusy() || m_resolving || !m_pending || m_pending->backend!=m_connection.baseUrl()) return;
+    if(editorBusy() || m_resolving || !m_pending || m_pending->backend!=m_api.baseUrl()) return;
     const auto pending=*m_pending;
     m_resolving=true; m_editorError.clear(); emit editorChanged();
-    request(false,"GET","/servers/"+pending.serverId,{},[this,pending](const Response &r) {
+    m_api.getServer(McpApi::Scope::Settings, pending.serverId, [this,pending](const Response &r) {
         m_resolving=false;
         if(ok(r) && r.body.value("server_id")==pending.serverId && r.body.value("revision").toInteger()>0) {
             m_pending.reset(); m_uncertain=false;
@@ -475,19 +441,36 @@ QString McpController::toolReason(const QString &reason) const
     if(reason.startsWith("mcp_schema_unsupported")) return "工具参数结构暂不支持（mcp_schema_unsupported）";
     return "工具定义暂不兼容，请检查服务说明。";
 }
-void McpController::mutate(const QByteArray &method,const QString &path,const QJsonObject &body,const QString &notice)
+bool McpController::canMutate() const
 {
-    if(!m_open || !m_statusKnown || m_busy || m_loading) return;
+    return m_open && m_statusKnown && !m_busy && !m_loading;
+}
+
+McpApi::Callback McpController::beginMutation(const QString &notice)
+{
     m_busy=true; m_error.clear(); m_notice.clear(); emit changed();
-    request(false,method,path,body,[=,this](const Response &r) {
+    return [this, notice](const Response &r) {
         m_busy=false;
         if(ok(r)) m_notice=notice; else m_error=failure(r);
         const auto error=m_error; refresh(); m_error=error; emit changed();
-    });
+    };
 }
-void McpController::test(const QString &id,qint64 revision)
-{ if(!m_disabled && Protocol::validTaskId(id)) mutate("POST","/servers/"+id+"/test",{{"revision",revision}},"最近连接检查成功；仅验证握手与工具发现。"); }
-void McpController::setEnabled(const QString &id,qint64 revision,bool enabled)
-{ if((!enabled || !m_disabled) && Protocol::validTaskId(id)) mutate("PATCH","/servers/"+id,{{"revision",revision},{"enabled",enabled}},enabled?"已启用，对新请求生效。":"已停用，对新请求生效。"); }
-void McpController::remove(const QString &id,qint64 revision)
-{ if(Protocol::validTaskId(id)) mutate("DELETE","/servers/"+id+"?revision="+QString::number(revision),{},"配置及凭证已删除，历史记录保留。"); }
+
+void McpController::test(const QString &id, qint64 revision)
+{
+    if (canMutate() && !m_disabled && Protocol::validTaskId(id))
+        m_api.test(id, revision, beginMutation("最近连接检查成功；仅验证握手与工具发现。"));
+}
+
+void McpController::setEnabled(const QString &id, qint64 revision, bool enabled)
+{
+    if (canMutate() && (!enabled || !m_disabled) && Protocol::validTaskId(id))
+        m_api.setEnabled(id, revision, enabled,
+                         beginMutation(enabled ? "已启用，对新请求生效。" : "已停用，对新请求生效。"));
+}
+
+void McpController::remove(const QString &id, qint64 revision)
+{
+    if (canMutate() && Protocol::validTaskId(id))
+        m_api.remove(id, revision, beginMutation("配置及凭证已删除，历史记录保留。"));
+}

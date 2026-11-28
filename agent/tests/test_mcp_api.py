@@ -18,11 +18,11 @@ import uvicorn
 from test_mcp_http import peers
 from test_mcp_service import candidate, SECRET, REPLACEMENT, MODEL_SECRET, assert_no_plaintext, probe_only
 from forgepilot.api import create_app
-from forgepilot.mcp_config import create_mcp_connection
+from forgepilot.mcp_tools.connections import create_mcp_connection
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
 from test_mcp import PEER, closed
-import forgepilot.mcp_service as service_module
+import forgepilot.mcp_tools.service as service_module
 
 PREFIX = "/api/v1/mcp"
 

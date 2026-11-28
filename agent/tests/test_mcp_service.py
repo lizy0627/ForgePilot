@@ -17,8 +17,9 @@ from fixtures.mcp_http_peer import SECRET, TOOLS
 from test_mcp_http import peers
 from test_mcp import PEER
 from forgepilot.errors import ForgePilotError
-from forgepilot.mcp_config import checked_server_settings, mcp_presets, TAVILY_ENDPOINT, TAVILY_TOOLS, create_mcp_connection
-from forgepilot.mcp_service import MCPService
+from forgepilot.mcp_tools.config import checked_server_settings, mcp_presets, TAVILY_ENDPOINT, TAVILY_TOOLS
+from forgepilot.mcp_tools.connections import create_mcp_connection
+from forgepilot.mcp_tools.service import MCPService
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.windows_secrets import unprotect_secrets
@@ -65,7 +66,7 @@ async def test_scope_change_requires_explicit_key_before_any_network(peers, data
 
 
 def test_scope_normalization_preserves_exact_path():
-    from forgepilot.mcp_config import credential_scope
+    from forgepilot.mcp_tools.config import credential_scope
     def scope(url, header="X-Key"):
         return credential_scope(checked_server_settings({"name": "scope", "transport": "streamable_http",
             "connection": {"endpoint": url, "auth_type": "api_key", "header_name": header}}))
@@ -83,10 +84,9 @@ def test_public_env_subset_and_windows_uniqueness(public):
 
 @pytest.mark.asyncio
 async def test_public_env_real_discovery_persistence_snapshot_call_and_removal(database, tmp_path):
-    from forgepilot.mcp_manager import MCPManager
+    from forgepilot.mcp_tools.manager import MCPManager
     from forgepilot.tools.registry import ToolRegistry
-    from forgepilot.tools.mcp_tools import tool_alias
-    from forgepilot.mcp_service import tool_fingerprint
+    from forgepilot.mcp_tools.catalog import tool_alias
     service = MCPService(database)
     config = {"name": "ordinary flags", "transport": "stdio", "selected_tools": ["search"], "connection": {
         "command": sys.executable, "cwd": str(tmp_path), "args": ["-I", "-u", str(PEER), "generic_public", str(tmp_path / "wire.jsonl")],
@@ -120,17 +120,16 @@ async def test_public_env_real_discovery_persistence_snapshot_call_and_removal(d
     assert_no_plaintext(database, SECRET)
 
 
-def test_catalog_structure_short_secrets_and_sensitive_contracts(database):
-    service = MCPService(database)
+def test_catalog_structure_short_secrets_and_sensitive_contracts():
     tool = deepcopy(TOOLS[0])
-    from forgepilot.mcp_service import tool_fingerprint
-    entry = service._catalog([tool], Redactor(("1", "true")))[0]
+    from forgepilot.mcp_tools.catalog import build_catalog, tool_fingerprint
+    entry = build_catalog([tool], Redactor(("1", "true")))[0]
     assert entry["fingerprint"] == tool_fingerprint(tool) and entry["compatible"] is True
     for field in ("name", "inputSchema", "outputSchema", "execution", "annotations"):
         bad = deepcopy(tool)
         if field == "name": bad[field] = "tool-" + SECRET
         else: bad[field] = {**bad.get(field, {}), "description": SECRET}
-        entry = service._catalog([bad], Redactor((SECRET,)))[0]
+        entry = build_catalog([bad], Redactor((SECRET,)))[0]
         assert entry["compatible"] is False and entry["input_schema"] is None and entry["output_schema"] is None
         assert SECRET not in json.dumps(entry)
         assert entry["fingerprint"] == tool_fingerprint(bad)
@@ -391,6 +390,28 @@ async def test_stdio_environment_credentials_are_removed_and_default_cwd_is_visi
     assert unprotect_secrets(service.store.get(sid)["secrets_dpapi"]) == {}
     log = (tmp_path / "wire.jsonl").read_text(encoding="utf-8")
     assert "tools/call" not in log and SECRET not in log and REPLACEMENT not in log
+
+
+@pytest.mark.asyncio
+async def test_mission_snapshot_reads_only_selected_credentials_and_definitions(peers, database, monkeypatch):
+    peer = await peers(auth="bearer")
+    service = MCPService(database)
+    selected = await save_new(service, peer)
+    await save_new(service, peer)
+    server_id = selected["server_id"]
+    expected_blob = service.store.get(server_id)["secrets_dpapi"]
+    reads = []
+
+    def unprotect(blob):
+        reads.append(blob)
+        return unprotect_secrets(blob)
+
+    monkeypatch.setattr(service, "unprotect", unprotect)
+    snapshot, = service.snapshots("task", server_ids=(server_id,))
+    assert reads == [expected_blob]
+    assert snapshot.server_id == server_id and snapshot.revision == selected["revision"]
+    assert [entry["name"] for entry in snapshot.catalog] == selected["selected_tools"]
+    assert len(service.get(server_id)["tools"]) > len(snapshot.catalog)
 
 
 @pytest.mark.asyncio

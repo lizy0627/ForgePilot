@@ -6,7 +6,8 @@ from uuid import uuid4
 import pytest
 
 from forgepilot.errors import ForgePilotError, MCPRequestError
-from forgepilot.mcp_config import MCPConfig, create_mcp_connection
+from forgepilot.mcp_tools.config import MCPConfig
+from forgepilot.mcp_tools.connections import create_mcp_connection
 from forgepilot.tools.mcp_tools import MCPToolAdapter
 from forgepilot.tools.registry import ToolRegistry
 from test_mcp import EXAMPLE, PEER, closed, wire, config
@@ -77,7 +78,7 @@ async def test_stdio_cancel_after_rpc_error_keeps_current_request_id(tmp_path, c
 
 @pytest.mark.asyncio
 async def test_legacy_adapter_public_flags_do_not_corrupt_schema_or_output(tmp_path):
-    from forgepilot.mcp_config import TOOL_NAME
+    from forgepilot.mcp_tools.config import TOOL_NAME
     config = MCPConfig(command=sys.executable, args=("-I", "-u", str(EXAMPLE)), cwd=str(tmp_path),
         env=(("DEBUG", "true"), ("PYTHONUNBUFFERED", "1")), public_env_names=("DEBUG", "PYTHONUNBUFFERED"))
     adapter = MCPToolAdapter(config)

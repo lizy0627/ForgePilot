@@ -7,9 +7,11 @@ import pytest
 from test_mcp_http import peers
 from test_mcp_service import database, candidate, save_new, probe_only, SECRET, TOOLS
 from forgepilot.errors import ForgePilotError
-from forgepilot.mcp_config import create_mcp_connection, mcp_presets, TAVILY_TOOLS
-from forgepilot.mcp_service import MCPService
-import forgepilot.mcp_service as service_module
+from forgepilot.mcp_tools.catalog import canonical
+from forgepilot.mcp_tools.config import mcp_presets, TAVILY_TOOLS
+from forgepilot.mcp_tools.connections import create_mcp_connection
+from forgepilot.mcp_tools.service import MCPService
+import forgepilot.mcp_tools.service as service_module
 
 
 def tools_named(count, *, description="small"):
@@ -95,7 +97,7 @@ async def test_detail_response_limit_failure_rolls_back_before_commit(peers, dat
     probe = await service.probe(candidate(peer))
     # Use a smaller test budget positioned between the real discovery envelope
     # and the larger saved-detail envelope (revision, selection, timestamps).
-    monkeypatch.setattr(service_module, "MAX_RESPONSE_BYTES", len(service_module.canonical(probe).encode()) + 1)
+    monkeypatch.setattr(service_module, "MAX_RESPONSE_BYTES", len(canonical(probe).encode()) + 1)
     with pytest.raises(ForgePilotError, match="mcp_limit"):
         await service.save(saved["server_id"], candidate(peer, name="must roll back"),
                            base_revision=1, catalog_hash=probe["catalog_hash"])

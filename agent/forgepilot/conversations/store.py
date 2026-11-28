@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from ..errors import ForgePilotError
 from ..history_cursor import encode_cursor, decode_cursor
-from ..mcp_records import bounded_records
+from ..mcp_tools.records import bounded_records
 
 HISTORY_CHARS = 32_000
 HISTORY_MESSAGES = 40

@@ -17,7 +17,7 @@ from ..tools import ToolRegistry, ToolResult, register_repository_tools
 from .context import MEMORY_RULES, SUMMARY_SYSTEM, with_background
 from ..llm import (AssistantMessage, ContentDelta, ModelClient, StreamFinished,
                   ToolCallDelta, context_size)
-from ..mcp_manager import MCPManager, MCP_RULES
+from ..mcp_tools.manager import MCPManager, MCP_RULES
 from ..stream_metrics import StreamMetrics
 from ..tools.mcp_tools import bounded_output
 from ..policy import LEGACY_ALIASES

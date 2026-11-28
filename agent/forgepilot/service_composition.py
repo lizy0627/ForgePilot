@@ -13,9 +13,9 @@ from .security import Redactor
 from .settings import model_gateway_from_args
 
 if TYPE_CHECKING:
-    from .mcp import MCPClient
-    from .mcp_config import MCPConfig, MCPHttpConfig
-    from .mcp_http import MCPHttpClient
+    from .mcp_tools.stdio import MCPClient
+    from .mcp_tools.config import MCPConfig, MCPHttpConfig
+    from .mcp_tools.http import MCPHttpClient
     from .sqlite_store import SqliteEventStore
 
 

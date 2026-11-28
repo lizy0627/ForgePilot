@@ -19,7 +19,8 @@ from forgepilot.conversation_stream import ConversationStreamBroker
 from forgepilot.conversation_host import STOP_SUFFIX,FAILURE_SUFFIX
 from forgepilot.errors import ForgePilotError
 from forgepilot.llm import ContentDelta,StreamFinished,ToolCallDelta,context_size
-from forgepilot.tools.mcp_tools import MCPToolAdapter,tool_alias
+from forgepilot.tools.mcp_tools import MCPToolAdapter
+from forgepilot.mcp_tools.catalog import tool_alias
 from forgepilot.security import Redactor
 import forgepilot.repository as repository_module
 from forgepilot.sqlite_store import SqliteEventStore

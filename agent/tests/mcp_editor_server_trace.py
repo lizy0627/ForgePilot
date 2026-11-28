@@ -7,6 +7,8 @@ after the server/worker have joined. No deadlines or cancellation are changed.
 
 import asyncio
 
+from forgepilot.mcp_tools import service as mcp_service
+
 
 def _error_fields(exc):
     # Exception messages can contain endpoints, headers or response fragments.
@@ -73,7 +75,7 @@ def install_server_trace(trace, monkeypatch, app):
 
         monkeypatch.setattr(target, name, observed)
 
-    observe_sync(service, "_catalog", "catalog.validate")
+    observe_sync(mcp_service, "build_catalog", "catalog.validate")
     observe_sync(service.store, "recheck", "cas.recheck")
     observe_sync(service.store, "save", "cas.save")
     original_factory = service.connection_factory
