@@ -1,5 +1,8 @@
-param([string]$ArtifactRoot = 'D:/FPDemo/artifacts')
+param([string]$ArtifactRoot = $env:FORGEPILOT_ARTIFACT_ROOT)
 $ErrorActionPreference = 'Stop'
+if (-not $ArtifactRoot) {
+    $ArtifactRoot = Join-Path $PSScriptRoot '../../.fp'
+}
 $root = [IO.Path]::GetFullPath($ArtifactRoot)
 if (-not [IO.Path]::IsPathRooted($root) -or $root.Length -gt 80) {
     throw 'ArtifactRoot must be a short absolute path'
