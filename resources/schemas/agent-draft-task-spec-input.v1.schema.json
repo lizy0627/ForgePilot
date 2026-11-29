@@ -17,6 +17,33 @@
       "title": "DataPolicy",
       "type": "object"
     },
+    "ProjectContext": {
+      "additionalProperties": false,
+      "properties": {
+        "base_commit": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Base Commit",
+          "type": "string"
+        },
+        "initial_file_count": {
+          "const": 0,
+          "title": "Initial File Count",
+          "type": "integer"
+        },
+        "mode": {
+          "const": "bootstrap",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "base_commit",
+        "initial_file_count"
+      ],
+      "title": "ProjectContext",
+      "type": "object"
+    },
     "RepositorySpec": {
       "additionalProperties": false,
       "properties": {
@@ -54,6 +81,17 @@
       "minLength": 1,
       "title": "Language",
       "type": "string"
+    },
+    "project_context": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectContext"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "repository": {
       "$ref": "#/$defs/RepositorySpec"

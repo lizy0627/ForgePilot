@@ -18,6 +18,7 @@ from ..tools.registry import ToolRegistry
 from ..tools.repository_tools import register_repository_tools
 from ..tools.retrieval_tools import register_retrieval_tool
 from ..tools.symbol_tools import register_symbol_tools
+from .project_context import is_bootstrap
 
 
 ANALYST_ROLES = frozenset({"root_cause_analyst", "impact_test_analyst", "generalist"})
@@ -38,7 +39,8 @@ class ExternalEvidenceReceipt:
                 "end_line": self.end_line, "symbol": self.symbol}
 
 
-def validate_evidence(bundle: EvidenceBundle, repository, *, external_receipts=()) -> None:
+def validate_evidence(bundle: EvidenceBundle, repository, *, external_receipts=(),
+                      project_context=None) -> None:
     """Recheck current local bytes and external receipts at publication/approval.
 
     Local files are opened through Repository's pinned boundary checks, including
@@ -46,6 +48,8 @@ def validate_evidence(bundle: EvidenceBundle, repository, *, external_receipts=(
     Truncated files cannot supply a complete-file hash and are rejected.
     """
     bundle = EvidenceBundle.model_validate(bundle)
+    if not bundle.items and not is_bootstrap(project_context):
+        raise ForgePilotError("evidence_required", "Analysis requires at least one valid file evidence item")
     receipts = tuple(external_receipts)
     snapshots = {}
     for item in bundle.items:
@@ -140,8 +144,9 @@ class AnalysisToolRegistry(ToolRegistry):
         self._external_receipts.append(receipt)
         return result.model_copy(update={"output": output})
 
-    def validate_evidence(self, bundle):
-        validate_evidence(bundle, self.repository, external_receipts=self.external_receipts)
+    def validate_evidence(self, bundle, *, project_context=None):
+        validate_evidence(bundle, self.repository, external_receipts=self.external_receipts,
+                          project_context=project_context)
 
 
 def build_analysis_registry(repository, *, role="root_cause_analyst", retrieval=None,

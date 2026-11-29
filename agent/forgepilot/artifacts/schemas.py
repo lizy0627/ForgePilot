@@ -5,11 +5,17 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+import sys
 
 from ..agents.definitions import AgentDefinition
 from .models import ARTIFACT_ADAPTER, ENVELOPE_MODELS, SCHEMA_VERSION
 
-SCHEMA_DIRECTORY = Path(__file__).resolve().parents[3] / "resources" / "schemas"
+def schema_resource_directory() -> Path:
+    root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]
+    return root / "resources" / "schemas"
+
+
+SCHEMA_DIRECTORY = schema_resource_directory()
 
 
 def _decorate(schema: dict, schema_id: str) -> dict:
@@ -29,7 +35,7 @@ def generated_schemas() -> dict[str, dict]:
         filename = f"artifact-{artifact_type.lower()}.v1.schema.json"
         result[filename] = _decorate(
             model.model_json_schema(), f"https://forgepilot.local/schemas/{filename}")
-    result.update(contract_schemas())
+    result.update(contract_schemas(include_bootstrap=True))
     return result
 
 

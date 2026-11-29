@@ -88,6 +88,7 @@ try {
         '--collect-submodules', 'forgepilot', '--collect-submodules', 'uvicorn',
         '--add-data', ((Join-Path $root 'agent\forgepilot\protocol_examples.v1.json') + ':forgepilot'),
         '--add-data', ($skillData + ':resources/skills'),
+        '--add-data', ((Join-Path $root 'resources\schemas') + ':resources/schemas'),
         '--collect-submodules', 'qdrant_client',
         '--distpath', (Join-Path $buildRoot 'dist'),
         '--workpath', (Join-Path $buildRoot 'work'),

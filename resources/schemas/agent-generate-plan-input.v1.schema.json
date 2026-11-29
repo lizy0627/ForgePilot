@@ -90,7 +90,6 @@
             "$ref": "#/$defs/EvidenceItem"
           },
           "maxItems": 256,
-          "minItems": 1,
           "title": "Items",
           "type": "array"
         },
@@ -296,6 +295,33 @@
         "reason"
       ],
       "title": "EvidenceItem",
+      "type": "object"
+    },
+    "ProjectContext": {
+      "additionalProperties": false,
+      "properties": {
+        "base_commit": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Base Commit",
+          "type": "string"
+        },
+        "initial_file_count": {
+          "const": 0,
+          "title": "Initial File Count",
+          "type": "integer"
+        },
+        "mode": {
+          "const": "bootstrap",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "base_commit",
+        "initial_file_count"
+      ],
+      "title": "ProjectContext",
       "type": "object"
     },
     "RepositorySpec": {
@@ -577,6 +603,17 @@
   "properties": {
     "evidence": {
       "$ref": "#/$defs/EvidenceBundleArtifact"
+    },
+    "project_context": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectContext"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "task_spec": {
       "$ref": "#/$defs/TaskSpecArtifact"

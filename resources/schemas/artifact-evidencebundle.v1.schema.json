@@ -8,7 +8,6 @@
             "$ref": "#/$defs/EvidenceItem"
           },
           "maxItems": 256,
-          "minItems": 1,
           "title": "Items",
           "type": "array"
         },

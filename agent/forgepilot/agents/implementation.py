@@ -29,7 +29,7 @@ from ..models.accounting import ModelBudget
 from ..orchestration.analysis_review import AnalysisReviewStore, scope_content
 from ..orchestration.graph import validate_graph
 from ..orchestration.models import GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus, NodeType, FailureKind
-from ..orchestration.node_handlers import HandlerRegistry
+from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
 from ..orchestration.runner import GraphRunner
 from ..orchestration.storage import GraphStorage
 from ..orchestration.execution import coordinator_for_storage
@@ -186,7 +186,36 @@ class ImplementationService:
             raise ForgePilotError("graph_definition", "Persisted implementation definition or limits changed")
         return expected
 
+    def _freeze_analysis_request(self, task_id, request, *, inspect_workspace=False):
+        """Detect initialization once, after workspace creation and selected baseline application.
+
+        Existing graphs always retain their frozen request, including legacy
+        requests without context. Rebuilding a graph must not inspect whether a
+        writer has since populated the repository. Only admission opts into
+        inspection; pure graph construction does not require a workspace.
+        """
+        from .analysis import AnalysisRequest
+        request = AnalysisRequest.model_validate(request)
+        try:
+            run = self.events.missions.get_graph_run(task_id)
+        except ForgePilotError as exc:
+            if exc.code != "unknown_graph":
+                raise
+            if not inspect_workspace:
+                return request
+            from .project_context import ProjectContext
+            snapshot = self.workspace.inspect_task(task_id)
+            project_context = (ProjectContext(mode="bootstrap", base_commit=snapshot.head_commit,
+                                              initial_file_count=0) if not snapshot.file_hashes else None)
+            return request.model_copy(update={"project_context": project_context})
+        from ..orchestration.models import _plain_json
+        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+        draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
+        frozen = AnalysisRequest.model_validate(_plain_json(draft.settings["request"])) if draft else None
+        return request.model_copy(update={"project_context": frozen.project_context if frozen else None})
+
     def build_analysis_graph(self, task_id, request, *, locked_task_spec=None):
+        request = self._freeze_analysis_request(task_id, request)
         analysis = self._analysis_for(task_id).graph(request, locked_task_spec=locked_task_spec)
         graph_id = "task-analysis-implementation-locked.v1" if locked_task_spec is not None else "task-analysis-implementation.v1"
         return GraphDefinition(graph_id, 1, (
@@ -200,6 +229,7 @@ class ImplementationService:
         This composes the existing read-only analysis workflow at graph creation;
         approval runs only Implementer afterward and ends at its checkpoint.
         """
+        request = self._freeze_analysis_request(task_id, request, inspect_workspace=True)
         graph = self.build_analysis_graph(task_id, request, locked_task_spec=locked_task_spec)
         self._create_run(task_id, graph, ())
         return await self._run_worker(task_id, self.runner.run, task_id, graph)
@@ -319,6 +349,13 @@ class ImplementationService:
                 or gate.status is not NodeStatus.AWAITING_HUMAN
                 or self.runner.store.recovery_required(review.task_id)):
             raise ForgePilotError("invalid_state", "Execution approval gate is not awaiting review")
+        if any(node.node_id == "join_evidence" for node in snapshot.nodes):
+            self._analysis_for(review.task_id)._validate_review_evidence(review.task_id)
+        else:
+            for artifact_id in gate.result.output_artifact_ids:
+                artifact = self.events.artifacts.get(artifact_id)
+                if isinstance(artifact.content, EvidenceBundle):
+                    self._verify_evidence(review.task_id, artifact.content)
 
     def _save_approval(self, review, approved_by, kind, *, audit_event=None):
         return self.events.missions.save_approval(approval_id=str(uuid4()), task_id=review.task_id,
@@ -391,8 +428,21 @@ class ImplementationService:
                 await analysis._drain(task_id)
             self._active.discard(task_id)
 
+    def _verify_evidence(self, task_id, bundle):
+        if any(node.node_id == "draft_task_spec" for node in self.runner.store.snapshot(task_id).nodes):
+            self._analysis_for(task_id)._verify_evidence(task_id, bundle)
+        else:
+            validate_evidence(bundle, self.repository_for(task_id))
+
     def _gate(self, context):
-        spec, plan, _ = self._package(context.task_id, context.input_artifact_ids)
+        spec, plan, evidence = self._package(context.task_id, context.input_artifact_ids)
+        try:
+            for artifact in evidence:
+                self._verify_evidence(context.task_id, artifact.content)
+        except ForgePilotError as exc:
+            kind = (FailureKind.MODEL_CONTRACT_VIOLATION if exc.code == "evidence_required"
+                    else FailureKind.REPOSITORY_CONFLICT)
+            raise NodeExecutionError(kind, exc.code) from None
         self.reviews.bind(context.task_id, spec, plan)
         return NodeResult(NodeStatus.AWAITING_HUMAN, output_artifact_ids=context.input_artifact_ids,
                           decision_summary="Approve frozen TaskSpec, ExecutionPlan and Scope")
@@ -489,6 +539,8 @@ class ImplementationService:
         # Validate only repository evidence; external claims remain untrusted
         # context and cannot authorize any tool or path.
         for artifact in evidence if context.node.node_id == "implementer" else ():
+            if not artifact.content.items:
+                self._verify_evidence(context.task_id, artifact.content)
             local = tuple(item for item in artifact.content.items if item.source in {"local_repository", "rag"})
             if local:
                 validate_evidence(EvidenceBundle(items=local, summary=artifact.content.summary), repository)

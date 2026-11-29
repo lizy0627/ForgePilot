@@ -144,7 +144,7 @@ class EvidenceItem(ArtifactModel):
 
 
 class EvidenceBundle(ArtifactModel):
-    items: tuple[EvidenceItem, ...] = Field(min_length=1, max_length=256)
+    items: tuple[EvidenceItem, ...] = Field(max_length=256)
     summary: Text
 
     _arrays = field_validator("items", mode="before")(_tuple)

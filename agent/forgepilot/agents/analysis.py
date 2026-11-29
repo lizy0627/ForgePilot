@@ -33,6 +33,7 @@ from .registry import AgentRegistry
 from .prompts import get_prompt
 from .contracts import output_schema, validate_task_spec, validate_evidence_bundle, validate_execution_plan
 from .analysis_tools import build_analysis_registry, validate_evidence
+from .project_context import ProjectContext, is_bootstrap
 
 
 class AnalysisRequest(ArtifactModel):
@@ -40,6 +41,7 @@ class AnalysisRequest(ArtifactModel):
     repository: RepositorySpec
     data_policy: DataPolicy = DataPolicy()
     language: str = Field(default="zh-CN", min_length=1, max_length=32)
+    project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 STAGES = {
@@ -55,6 +57,32 @@ SKILL_STAGE_ROLES: dict[SkillStage, AgentRole] = {
     "root_cause_analysis": "root_cause_analyst",
     "impact_test_analysis": "impact_test_analyst",
 }
+
+
+def _bootstrap_guidance(stage):
+    guidance = (
+        "The host has frozen project_context.mode=bootstrap against the actual empty Git baseline. "
+        "There are no existing project files, source symbols, Qt signal/slot connections or old tests to inspect. "
+        "Use the requirement, trusted repository/toolchain and task context to propose initialization. "
+        "Do not invent file citations or request read/search tools. Planned paths are proposals, not evidence. "
+        "Keep unknown dependencies or host capabilities explicit as assumptions and risks. "
+    )
+    if stage == "draft_task_spec":
+        return guidance + (
+            "Describe the requested new project behavior, minimal allowed implementation/build/test paths, "
+            "and observable build and test acceptance criteria. Do not assume a Qt demo or existing code."
+        )
+    if stage in {"generate_plan", "generalist_plan"}:
+        return guidance + (
+            "Use both independent analyst summaries in the joined EvidenceBundle to plan concrete new files, "
+            "dependencies, build setup, tests and acceptance verification within the frozen TaskSpec scope."
+        )
+    focus = (
+        "Analyze the minimal project structure, entry point, core implementation organization and dependencies."
+        if stage == "root_cause_analysis" else
+        "Analyze build configuration, the testing strategy and concrete acceptance verification methods."
+    )
+    return guidance + focus + " Return items=[] and put the complete concise design recommendations in a nonempty summary."
 
 
 def validate_skill_routes(workflow, skills, data_policy):
@@ -323,10 +351,27 @@ class AnalysisService:
             raise ForgePilotError("artifact_scope", "Analysis inputs belong to another task")
         return [item for item in artifacts if isinstance(item.content, content_type)]
 
+    def _project_context(self, task_id):
+        """Only the host-frozen request can select the analysis mode."""
+        try:
+            run = self.events.missions.get_graph_run(task_id)
+        except ForgePilotError as exc:
+            if exc.code != "unknown_graph":
+                raise
+            return None
+        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+        draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
+        if draft is None:
+            return None
+        request = AnalysisRequest.model_validate(_plain_json(draft.settings["request"]))
+        return request.project_context
+
     async def _agent(self, context):
         stage = context.node.node_id
         definition = self.agents.get(context.node.agent_id or STAGES[stage][0])
-        schema = output_schema(stage)
+        project_context = self._project_context(context.task_id)
+        bootstrap = is_bootstrap(project_context)
+        schema = output_schema(stage, project_context=project_context)
         spec_artifact = None
         if stage == "draft_task_spec":
             request = AnalysisRequest.model_validate(_plain_json(context.node.settings["request"]))
@@ -351,6 +396,8 @@ class AnalysisService:
                 self._verify_evidence(context.task_id, evidence[0].content)
                 payload["evidence"] = evidence[0].model_dump(mode="json")
                 schema["properties"]["task_spec_artifact_id"] = {"const": spec_artifact.artifact_id}
+        if bootstrap:
+            payload["project_context"] = project_context.model_dump(mode="json")
         self._check_data_route(definition, data_policy)
         stage_skills = ()
         if "skill_manifest_sha256" in context.node.settings:
@@ -374,6 +421,8 @@ class AnalysisService:
             redactor=self.gateway.redactor)
         messages = [{"role": "system", "content": get_prompt(definition.agent_id, stage)},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+        if bootstrap:
+            messages.insert(1, {"role": "system", "content": _bootstrap_guidance(stage)})
         if stage in {"generate_plan", "generalist_plan"}:
             criteria = spec_artifact.content.acceptance_criteria
             messages.append({"role": "user", "content": (
@@ -391,7 +440,7 @@ class AnalysisService:
         # A generalist never receives writer tools during analysis, nor the
         # analyst-only extras during planning. The same reviewed stage tools
         # are available to the corresponding multi-Agent nodes.
-        capabilities = (() if stage == "draft_task_spec" else
+        capabilities = (() if bootstrap or stage == "draft_task_spec" else
                         self.agents.get("root-cause-analyst.v1").capabilities
                         if stage == "generalist_analysis" else
                         self.agents.get("orchestrator.v1").capabilities
@@ -484,9 +533,9 @@ class AnalysisService:
                 raise ForgePilotError("policy_denied", "Model changed trusted task policy")
             self._validate_test_policy(content)
         elif isinstance(content, EvidenceBundle):
-            validate_evidence_bundle(content)
+            validate_evidence_bundle(content, project_context=project_context)
             try:
-                registry.validate_evidence(content)
+                registry.validate_evidence(content, project_context=project_context)
             except ForgePilotError as exc:
                 # A syntactically valid bundle can still cite a missing file,
                 # stale hash, or invalid line span. Give the Analyst one chance
@@ -508,8 +557,8 @@ class AnalysisService:
                 if response.message.tool_calls:
                     raise ForgePilotError("policy_denied", "Evidence correction cannot request tools")
                 content = EvidenceBundle.model_validate_json(response.message.content)
-                validate_evidence_bundle(content)
-                registry.validate_evidence(content)
+                validate_evidence_bundle(content, project_context=project_context)
+                registry.validate_evidence(content, project_context=project_context)
             self._receipts[key] = registry.external_receipts
         artifact = create_artifact(task_id=context.task_id, producer=definition.agent_id,
             producer_node=stage, parent_artifact_ids=context.input_artifact_ids, content=content)
@@ -550,7 +599,8 @@ class AnalysisService:
     def _verify_evidence(self, task_id, bundle):
         receipts = tuple(receipt for (task, _), values in self._receipts.items()
                          if task == task_id for receipt in values)
-        validate_evidence(bundle, self.repository, external_receipts=receipts)
+        validate_evidence(bundle, self.repository, external_receipts=receipts,
+                          project_context=self._project_context(task_id))
 
     def _join(self, context):
         bundles = self._inputs(context, EvidenceBundle)
@@ -567,7 +617,10 @@ class AnalysisService:
             summary = ("Verified single-Agent analysis evidence joined; original provenance retained in parent artifact."
                        if self.single_agent else
                        "Root Cause and Impact/Test evidence joined; original provenance retained in parent artifacts.")
+            if is_bootstrap(self._project_context(context.task_id)):
+                summary = "\n\n".join(f"{bundle.producer_node}: {bundle.content.summary}" for bundle in bundles)
             merged = EvidenceBundle(items=tuple(items), summary=summary)
+            self._verify_evidence(context.task_id, merged)
             artifact = create_artifact(task_id=context.task_id, producer="orchestrator.v1",
                 producer_node="join_evidence", parent_artifact_ids=tuple(a.artifact_id for a in bundles), content=merged)
             with self.events.missions.consistent_view():

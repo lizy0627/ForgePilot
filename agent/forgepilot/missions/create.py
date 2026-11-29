@@ -287,6 +287,10 @@ class MissionCreation:
                 base_ref=record["base_ref"] if locked_task_spec is None else fields["base_ref"], toolchain_profile=profile),
                 data_policy=tool_selection.data_policy,
                 language=fields.get("language", "zh-CN"))
+            from ..agents.implementation import ImplementationService
+            if isinstance(workflow, ImplementationService):
+                request = await asyncio.to_thread(workflow._freeze_analysis_request, task_id, request,
+                                                  inspect_workspace=True)
             if locked_task_spec is None:
                 definition = await asyncio.to_thread(workflow.build_analysis_graph, task_id, request)
             else:

@@ -17,6 +17,7 @@ from ..artifacts.models import (
     TaskSpecArtifact, TestPolicy, Text,
 )
 from ..artifacts.validation import ArtifactRelationshipError, validate_plan_coverage
+from .project_context import ProjectContext, is_bootstrap
 
 
 class AnalysisCriterion(AcceptanceCriterion):
@@ -77,20 +78,27 @@ class AnalysisEvidenceBundle(EvidenceBundle):
     summary: Annotated[str, Field(min_length=1, max_length=2_048)]
 
 
+class BootstrapEvidenceBundle(AnalysisEvidenceBundle):
+    items: tuple[AnalysisEvidenceItem, ...] = Field(max_length=128)
+
+
 class DraftTaskSpecInput(ArtifactModel):
     request: Text
     repository: RepositorySpec
     data_policy: DataPolicy
     language: Annotated[str, Field(min_length=1, max_length=128)] = "en"
+    project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AnalystInput(ArtifactModel):
     task_spec: TaskSpecArtifact
+    project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GeneratePlanInput(ArtifactModel):
     task_spec: TaskSpecArtifact
     evidence: EvidenceBundleArtifact
+    project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 _INPUTS = {
@@ -126,11 +134,15 @@ def input_schema(stage: str) -> dict:
         raise ValueError("Unknown analysis stage") from None
 
 
-def output_schema(stage: str, *, task_spec: TaskSpec | None = None) -> dict:
+def output_schema(stage: str, *, task_spec: TaskSpec | None = None,
+                  project_context: ProjectContext | dict | None = None) -> dict:
     try:
-        schema = _schema(_OUTPUTS[stage], stage, "output")
+        model = _OUTPUTS[stage]
     except KeyError:
         raise ValueError("Unknown analysis stage") from None
+    bootstrap = is_bootstrap(project_context) and model is AnalysisEvidenceBundle
+    schema = _schema(BootstrapEvidenceBundle if bootstrap else model,
+                     f"{stage}_bootstrap" if bootstrap else stage, "output")
     if stage == "draft_task_spec":
         # Express required verification modes in JSON Schema so format repair
         # happens inside the same bounded gateway budget.
@@ -172,9 +184,11 @@ def validate_task_spec(spec: TaskSpec | dict) -> TaskSpec:
     return TaskSpec.model_validate(checked.model_dump(mode="json"))
 
 
-def validate_evidence_bundle(bundle: EvidenceBundle | dict) -> EvidenceBundle:
+def validate_evidence_bundle(bundle: EvidenceBundle | dict, *,
+                             project_context: ProjectContext | dict | None = None) -> EvidenceBundle:
     payload = bundle.model_dump(mode="json") if isinstance(bundle, EvidenceBundle) else bundle
-    checked = AnalysisEvidenceBundle.model_validate(payload)
+    contract = BootstrapEvidenceBundle if is_bootstrap(project_context) else AnalysisEvidenceBundle
+    checked = contract.model_validate(payload)
     return EvidenceBundle.model_validate(checked.model_dump(mode="json"))
 
 
@@ -189,16 +203,25 @@ def validate_execution_plan(spec: TaskSpec, plan: ExecutionPlan | dict) -> Execu
     return checked
 
 
-def contract_schemas(*, include_generalist=False) -> dict[str, dict]:
-    return {
+def contract_schemas(*, include_generalist=False, include_bootstrap=False) -> dict[str, dict]:
+    result = {
         f"agent-{stage.replace('_', '-')}-{direction}.v1.schema.json": factory(stage)
         for stage in _INPUTS if include_generalist or not stage.startswith("generalist_")
         for direction, factory in (("input", input_schema), ("output", output_schema))
     }
+    if include_bootstrap:
+        context = ProjectContext(mode="bootstrap", base_commit="0" * 40, initial_file_count=0)
+        result.update({
+            f"agent-{stage.replace('_', '-')}-bootstrap-output.v1.schema.json": output_schema(
+                stage, project_context=context)
+            for stage, model in _OUTPUTS.items() if model is AnalysisEvidenceBundle
+            and (include_generalist or not stage.startswith("generalist_"))
+        })
+    return result
 
 
 __all__ = [
-    "AnalysisTaskSpec", "AnalysisEvidenceBundle", "AnalysisEvidenceItem", "DraftTaskSpecInput",
+    "AnalysisTaskSpec", "AnalysisEvidenceBundle", "BootstrapEvidenceBundle", "AnalysisEvidenceItem", "DraftTaskSpecInput",
     "AnalystInput", "GeneratePlanInput", "contract_schemas", "input_schema", "output_schema",
     "validate_task_spec", "validate_evidence_bundle", "validate_execution_plan",
 ]
