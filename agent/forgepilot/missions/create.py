@@ -106,9 +106,12 @@ class MissionCreation:
         except BaseException as creation_error:
             try:
                 expected = await asyncio.to_thread(workspace.inspect_task, task_id)
-            except FileNotFoundError:
+                await asyncio.to_thread(workspace.cleanup, task_id, approved=True, expected=expected)
+            except (FileNotFoundError, ForgePilotError):
+                # Creation may fail before a state file exists or while the
+                # worktree is still "creating". Preserve the original cause;
+                # failed safety checks must never force cleanup of that tree.
                 raise creation_error
-            await asyncio.to_thread(workspace.cleanup, task_id, approved=True, expected=expected)
             raise
 
     async def discard_preview(self, token):

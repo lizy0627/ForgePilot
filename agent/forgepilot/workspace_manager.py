@@ -291,7 +291,9 @@ class WorkspaceManager(DeliveryMixin):
                         # read-tree seeds the index without checkout stat data.
                         # Refresh only this task index so apply --index can prove
                         # its worktree preimage, without staging user changes.
-                        task_git.run(["add", "--refresh", "--", "."])
+                        # An empty committed tree has no paths matching ".".
+                        if tree_files:
+                            task_git.run(["add", "--refresh", "--", "."])
             self.guard.check()
             state["worktree_identity"] = _identity(destination)
             state["marker_hash"] = sha256(Guard(destination).read_marker()).hexdigest()
