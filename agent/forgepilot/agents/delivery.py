@@ -199,9 +199,16 @@ class DeliveryWorkflow(ImplementationService):
             if not self._granted(context.task_id, spec, plan, "execution"):
                 raise ForgePilotError("approval_stale", "Baseline capture requires the frozen execution approval")
             checkpoint = self.runner.recovery.writer_preflight(context.task_id)
+            # Initialization is host-owned admission state in the frozen graph,
+            # never inferred from a missing CMakeLists.txt or the current tree.
+            graph = self.load_frozen_graph(context.task_id)
+            draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
+            project_context = (_plain_json(draft.settings["request"]).get("project_context")
+                               if draft is not None else None)
             approved_tests = (spec.content.test_policy.modifiable_existing_test_patterns
                 if self._granted(context.task_id, spec, plan, "existing_tests") else ())
             self._await(self.validator.capture(context.task_id, spec.content,
+                project_context=project_context,
                 approved_test_files=approved_tests, approval_checkpoint=checkpoint,
                 is_cancelled=lambda: self._cancelled(context),
                 require_oracle=self._requires_oracle(context.task_id, spec, plan)))

@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 
 from .artifacts.canonical import content_sha256
 from .artifacts.models import ChangeSet, CommandResult, TaskSpec, ValidationReport
+from .agents.project_context import ProjectContext
 from .build import BuildPipeline
 from .build_process import BuildCancelled, build_environment, run_build_process
 from .errors import ForgePilotError
@@ -284,6 +285,7 @@ class ValidationService:
                  "oracle_manifest": monitor._validation_oracle,
                  "oracle_required": getattr(monitor, "_validation_oracle_required", True),
                  "approval_checkpoint_hash": getattr(monitor, "_validation_approval_checkpoint", None),
+                 "project_context_sha256": getattr(monitor, "_validation_project_context", None),
                  "files": {path: base64.b64encode(data).decode("ascii")
                            for path, data in monitor._baseline.items()}}
         selection = self._build_selection(task_id, record, Path(record["worktree_path"]))
@@ -319,6 +321,7 @@ class ValidationService:
             monitor._validation_oracle = raw.get("oracle_manifest")
             monitor._validation_oracle_required = raw.get("oracle_required", True)
             monitor._validation_approval_checkpoint = raw.get("approval_checkpoint_hash")
+            monitor._validation_project_context = raw.get("project_context_sha256")
             if type(monitor._validation_oracle_required) is not bool:
                 raise ValueError()
             if not monitor._validation_oracle_required and monitor._validation_oracle is not None:
@@ -331,9 +334,16 @@ class ValidationService:
             raise ForgePilotError("validation_policy", "Validation approval baseline is invalid") from None
 
     async def capture(self, task_id, spec, *, approved_test_files=(), plan_version=1,
-                      is_cancelled=lambda: False, require_oracle=True, approval_checkpoint=None):
+                      is_cancelled=lambda: False, require_oracle=True, approval_checkpoint=None,
+                      project_context=None):
         """Capture before writes; an existing baseline is never replaced by edits."""
         spec = TaskSpec.model_validate(spec)
+        try:
+            project_context = (ProjectContext.model_validate(project_context)
+                               if project_context is not None else None)
+        except (ValueError, TypeError):
+            raise ForgePilotError("validation_policy", "Frozen project context is invalid") from None
+        context_hash = content_sha256(project_context) if project_context is not None else None
         if spec.repository.toolchain_profile != self.profile.profile_id:
             raise ForgePilotError("validation_policy", "Configured ToolchainProfile differs from the frozen TaskSpec")
         if type(require_oracle) is not bool:
@@ -357,10 +367,22 @@ class ValidationService:
                     raise ForgePilotError("validation_policy", "Stored baseline differs from the approved checkpoint")
                 if monitor._validation_oracle_required != oracle_required:
                     raise ForgePilotError("validation_policy", "Protected Oracle requirement differs from approval baseline")
+                if monitor._validation_project_context != context_hash:
+                    raise ForgePilotError("validation_policy", "Frozen project context differs from approval baseline")
                 monitor.capture(plan_version, approved_test_files=approved_test_files)
                 self._save_baseline(task_id, record, spec, monitor)
                 self._monitors[task_id] = monitor
                 return monitor.report()
+            if project_context is not None:
+                # Approval creates its own checkpoint commit. The frozen context
+                # names the selected source baseline, not that later empty commit.
+                if (approval_checkpoint is None
+                        or approval_checkpoint.checkpoint_type != "plan_approved"
+                        or approval_checkpoint.task_id != task_id
+                        or approval_checkpoint.workspace_id != record["workspace_id"]
+                        or project_context.base_commit != record["base_ref"]
+                        or approval_checkpoint.file_hashes or expected.file_hashes):
+                    raise ForgePilotError("validation_policy", "Bootstrap requires its approved empty source baseline")
             if self.integrity_task_spec is not None and (
                     self.integrity_task_spec.task_type != spec.task_type or
                     self.integrity_task_spec.test_files_to_modify !=
@@ -372,6 +394,7 @@ class ValidationService:
             monitor._validation_oracle = None
             monitor._validation_oracle_required = oracle_required
             monitor._validation_approval_checkpoint = checkpoint_hash
+            monitor._validation_project_context = context_hash
             if oracle_required:
                 oracle_root = Path(self.oracle.source_dir)
                 if (not oracle_root.is_absolute() or path_within(oracle_root, root)
@@ -384,13 +407,16 @@ class ValidationService:
             selection = self._build_selection(task_id, record, root)
             values = self._values(root, build)
             try:
-                for phase in ("cmake_configure", "ctest_inventory"):
-                    result = await self._run(self._command(phase, values, selection=selection), is_cancelled)
-                    if result.status == "cancelled":
-                        raise asyncio.CancelledError()
-                    if result.status != "succeeded":
-                        raise ForgePilotError("validation_infrastructure", "Execution baseline CMake/CTest inventory could not be captured")
-                monitor.bind_ctest(BuildPipeline._inventory_names(result.stdout))
+                if project_context is not None:
+                    monitor.bind_ctest(())
+                else:
+                    for phase in ("cmake_configure", "ctest_inventory"):
+                        result = await self._run(self._command(phase, values, selection=selection), is_cancelled)
+                        if result.status == "cancelled":
+                            raise asyncio.CancelledError()
+                        if result.status != "succeeded":
+                            raise ForgePilotError("validation_infrastructure", "Execution baseline CMake/CTest inventory could not be captured")
+                    monitor.bind_ctest(BuildPipeline._inventory_names(result.stdout))
             except ForgePilotError as exc:
                 if exc.code == "command_denied":
                     raise ForgePilotError("validation_infrastructure", "Configured validation tool is unavailable") from None
