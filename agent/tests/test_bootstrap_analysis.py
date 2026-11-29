@@ -12,13 +12,12 @@ from conftest import reply
 from forgepilot.agents.analysis import AnalysisRequest
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.errors import ForgePilotError
-from forgepilot.missions import MissionService
+from forgepilot.api import create_app
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
 from forgepilot.orchestration.graph import validate_graph
 from forgepilot.orchestration.models import GraphDefinition, NodeStatus, _plain_json
 from forgepilot.sqlite_store import SqliteEventStore
-from forgepilot.task_host import TaskHost
 from forgepilot.workspace_manager import WorkspaceManager
 from test_mission_service import create, decision, settled
 from test_workspace_manager import git
@@ -103,15 +102,13 @@ async def mission_host(tmp_path, git_exe):
     validator = SimpleNamespace(workspace=manager, profile=SimpleNamespace(profile_id="cmake-ctest-v1"))
     def factory(events):
         return DeliveryWorkflow(events, manager, gateway, validator=validator)
-    tasks = TaskHost(lambda _: None, store=events)
-    missions = MissionService(tasks, factory)
-    await tasks.start()
+    app = create_app(lambda _: None, store=events, mission_factory=factory, git_executable=git_exe)
     try:
-        yield SimpleNamespace(manager=manager, events=events, provider=provider, gateway=gateway,
-                              validator=validator, factory=factory, tasks=tasks, missions=missions)
+        async with app.router.lifespan_context(app):
+            yield SimpleNamespace(manager=manager, events=events, provider=provider, gateway=gateway,
+                                  validator=validator, factory=factory,
+                                  tasks=app.state.task_host, missions=app.state.mission_host)
     finally:
-        await missions.close()
-        await tasks.close()
         await gateway.aclose()
 
 

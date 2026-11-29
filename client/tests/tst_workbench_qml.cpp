@@ -250,6 +250,45 @@ private slots:
     {
         configureClientUi(*qobject_cast<QGuiApplication *>(QCoreApplication::instance()));
     }
+    void emptyEvidencePreservesAnalysis_data()
+    {
+        QTest::addColumn<bool>("bootstrap");
+        QTest::newRow("bootstrap") << true;
+        QTest::newRow("legacy") << false;
+    }
+    void emptyEvidencePreservesAnalysis()
+    {
+        QFETCH(bool, bootstrap);
+        Fixture f;
+        if (bootstrap) f.snapshots[MissionA]["project_context"] = QJsonObject{
+            {"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}};
+        else f.snapshots[MissionA].remove("project_context");
+        auto items = f.artifacts.value("items").toArray();
+        const QString summary = "项目结构建议\n来源一：创建 CMake 项目\n来源二：注册加法测试";
+        for (int i = 0; i < items.size(); ++i) {
+            auto artifact = items[i].toObject();
+            if (artifact.value("artifact_type") != "EvidenceBundle") continue;
+            artifact["content"] = QJsonObject{{"summary", summary}, {"items", QJsonArray{}}};
+            items[i] = artifact;
+        }
+        f.artifacts["items"] = items;
+        Ui ui(f, 1400, 900);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionA); QTRY_VERIFY(ui.missions.synchronized());
+        auto *notice = ui.find("missionInitializationNotice"); QVERIFY(notice);
+        QCOMPARE(notice->isVisible(), bootstrap);
+        ui.find("workbenchDetailTabs")->setProperty("currentIndex", 1);
+        QTRY_VERIFY(ui.find("missionEmptyEvidenceNotice"));
+        auto *empty = ui.find("missionEmptyEvidenceNotice"); QVERIFY(empty);
+        QVERIFY(empty->isVisible());
+        QCOMPARE(empty->property("text").toString(), bootstrap
+            ? QString("当前基线为空，无既有代码证据。以下为项目结构与测试方案分析。")
+            : QString("分析证据为空，请检查分析结果与执行状态。"));
+        auto *analysis = ui.find("missionEvidenceSummary"); QVERIFY(analysis);
+        QCOMPARE(analysis->property("text").toString(), summary);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
     void chatDraftsStayWithTheirBackend()
     {
         Fixture first, second;

@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import json
 
+from ..agents.project_context import ProjectContext
 from ..agents.workflow_graphs import (LEGACY_DELIVERY_GRAPH_IDS, MULTI_AGENT_DELIVERY_IDS,
                                      ORDINARY_ANALYSIS_DELIVERY_IDS)
 from ..mission_events import safe_event_data
@@ -38,6 +39,12 @@ class MissionQueries:
         result.update(review=review, last_event_id=f"{task_id}:{sequence}" if sequence else None,
                       recovery_required=bool(run["recovery_required"]))
         result.update(source_baseline=metadata.get("source_baseline"), build_selection=metadata.get("build_selection"))
+        # Display the original host decision, including after restart or writes.
+        # Historical graphs without this context retain the ordinary workflow.
+        definition = json.loads(run["definition_json"])
+        draft = next((node for node in definition["nodes"] if node["node_id"] == "draft_task_spec"), None)
+        context = draft.get("settings", {}).get("request", {}).get("project_context") if draft else None
+        result["project_context"] = ProjectContext.model_validate(context).model_dump(mode="json") if context else None
         result.update(use_rag=metadata.get("use_rag", False), mcp_server_ids=metadata.get("mcp_server_ids", []),
                       tool_context=tool_context)
         return safe_event_data(self.store.redactor, result)

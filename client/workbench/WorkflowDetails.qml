@@ -68,6 +68,7 @@ Item {
             add("假设与风险", "风险级别：" + text(data.risk_level) + "\n假设：\n" + list(data.assumptions) + "\n风险：\n" + list(data.risks));
             break;
         case "EvidenceBundle":
+            if (data.items && !data.items.length) add("证据状态", W.emptyEvidenceText(root.mission.snapshot));
             add("分析结论", data.summary);
             break;
         case "ExecutionPlan":
@@ -239,7 +240,7 @@ Item {
                 ReadableBlock {
                     objectName: "workflowNodeError"
                     Layout.fillWidth: true; visible: !!root.result.error_summary
-                    heading: "执行问题"; value: (root.result.failure_kind ? "类型：" + root.result.failure_kind + "\n" : "") + (root.result.error_summary || "")
+                    heading: "执行问题"; value: W.nodeFailure(root.result)
                 }
                 Label {
                     visible: !!root.nodeId && !root.artifacts.length && !root.approvalNode && !root.deliveryNode && !root.pausedNode

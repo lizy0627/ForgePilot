@@ -54,6 +54,24 @@ void raw(const Request &r, const QByteArray &bytes, int status = 200) {
 class MissionApiTests : public QObject {
     Q_OBJECT
 private slots:
+    void initializationContextRemainsOptionalAndValidated() {
+        auto body = mission();
+        body.remove("project_context");
+        QVERIFY(MissionProtocol::validMission(body));
+        body["project_context"] = QJsonValue::Null;
+        QVERIFY(MissionProtocol::validMission(body));
+        const QJsonObject context{{"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}};
+        body["project_context"] = context;
+        QVERIFY(MissionProtocol::validMission(body));
+        for (const auto &invalid : {QJsonObject{{"mode", "bootstrap"}},
+                QJsonObject{{"mode", "bootstrap"}, {"base_commit", "HEAD"}, {"initial_file_count", 0}},
+                QJsonObject{{"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", false}},
+                QJsonObject{{"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 1}},
+                QJsonObject{{"mode", "existing"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}}}) {
+            body["project_context"] = invalid;
+            QVERIFY(!MissionProtocol::validMission(body));
+        }
+    }
     void createMissionContract_data() {
         QTest::addColumn<QJsonObject>("body");
         QTest::addColumn<bool>("valid");

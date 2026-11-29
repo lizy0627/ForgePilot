@@ -246,6 +246,11 @@ Item {
                     ToolTip.visible: truncated && titleHover.hovered; ToolTip.text: text
                     HoverHandler { id: titleHover }
                 }
+                Label {
+                    objectName: "missionInitializationNotice"; visible: W.isBootstrap(root.mission.snapshot)
+                    text: "空仓库：将创建新项目"; color: Theme.accent; Layout.fillWidth: true
+                    wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                }
             }
             Item { visible: !root.demandCollapsed; Layout.fillWidth: true }
             Controls.ActionButton {

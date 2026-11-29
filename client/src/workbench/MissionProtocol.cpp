@@ -76,6 +76,15 @@ bool only(const QJsonObject &o, const QSet<QString> &fields) {
 bool optional(const QJsonObject &o, const QString &name, bool (*check)(const QJsonValue &)) {
     return !o.contains(name) || check(o.value(name));
 }
+bool projectContext(const QJsonValue &value) {
+    if (value.isNull()) return true;
+    if (!value.isObject()) return false;
+    const auto context = value.toObject();
+    static const QRegularExpression hash("^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
+    return only(context, {"mode", "base_commit", "initial_file_count"})
+        && context.value("mode") == "bootstrap" && hash.match(context.value("base_commit").toString()).hasMatch()
+        && integer(context.value("initial_file_count")) && context.value("initial_file_count").toInteger() == 0;
+}
 bool skillIdentity(const QJsonObject &skill) {
     static const QRegularExpression idPattern(QRegularExpression::anchoredPattern("[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}"));
     return idPattern.match(skill.value("skill_id").toString()).hasMatch()
@@ -404,7 +413,8 @@ bool MissionProtocol::validMission(const QJsonObject &o) {
     for (const auto &key : {"repository_path", "request", "task_type", "orchestration_mode", "base_ref", "toolchain_profile"})
         if (!text(o.value(key))) return false;
     if (!optional(o, "use_rag", [](const QJsonValue &v) { return v.isBool(); })
-        || !optional(o, "mcp_server_ids", serverIds) || !optional(o, "tool_context", toolContext)) return false;
+        || !optional(o, "mcp_server_ids", serverIds) || !optional(o, "tool_context", toolContext)
+        || !optional(o, "project_context", projectContext)) return false;
     return o.value("last_event_id").isNull() || (o.value("last_event_id").isString() && Protocol::sequence(o.value("last_event_id").toString(), id) > 0);
 }
 bool MissionProtocol::validMissionPage(const QJsonObject &o) {

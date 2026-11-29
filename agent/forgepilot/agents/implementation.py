@@ -22,7 +22,7 @@ from ..artifacts.models import ArtifactModel, TaskSpec, ExecutionPlan, EvidenceB
 from ..artifacts.store import ArtifactStorageError
 from ..artifacts.validation import create_artifact, validate_plan_coverage
 from ..delivery_store import DeliveryRepository
-from ..errors import ForgePilotError
+from ..errors import ForgePilotError, node_failure_reason
 from ..mission_observability import model_call, tool_call, validate_tool
 from ..mission_tools import MissionToolDependencies
 from ..models.accounting import ModelBudget
@@ -40,6 +40,7 @@ from ..workspace_manager import WorkspaceManager
 from .analysis_tools import validate_evidence
 from .implementation_tools import ImplementationTools
 from .prompts import get_prompt
+from .project_context import is_bootstrap
 from .registry import AgentRegistry
 from .workflow_graphs import analysis_with_approval, execution_approval
 
@@ -467,19 +468,20 @@ class ImplementationService:
         except ArtifactStorageError:
             raise
         except ForgePilotError as exc:
-            return self._error_result(context, exc.code)
+            return self._error_result(context, exc.code, reason=node_failure_reason(exc, action="实现"))
         except (ValueError, TypeError):
-            return self._error_result(context, "implementation_contract")
+            return self._error_result(context, "implementation_contract", reason=node_failure_reason(
+                ForgePilotError("implementation_contract", "Invalid implementation output"), action="实现"))
 
     def _metrics(self, context):
         budget = self._budgets.get((context.task_id, context.node.node_id))
         return NodeMetrics() if budget is None else NodeMetrics(model_calls=budget.model_calls,
             tool_calls=budget.tool_calls, total_tokens=budget.input_tokens + budget.output_tokens)
 
-    def _error_result(self, context, code):
+    def _error_result(self, context, code, *, reason=None):
         human = code in _NEEDS_HUMAN
         return NodeResult(NodeStatus.AWAITING_HUMAN if human else NodeStatus.FAILED,
-            decision_summary=code, error_summary=code, metrics=self._metrics(context),
+            decision_summary=reason or code, error_summary=code, metrics=self._metrics(context),
             failure_kind=None if human else FailureKind.TOOL_POLICY_VIOLATION)
 
     def _cancelled(self, context):
@@ -573,10 +575,42 @@ class ImplementationService:
                                             if step.owner in {"implementer", "implementer.v1"} for path in step.expected_files}),
                    "approved_existing_tests": list(approved_tests)}
         payload.update(self._extra_agent_payload(context))
+        project_context = (self._analysis_for(context.task_id)._project_context(context.task_id)
+            if any(node.node_id == "draft_task_spec"
+                   for node in self.runner.store.snapshot(context.task_id).nodes) else None)
+        bootstrap = is_bootstrap(project_context)
+        if bootstrap:
+            payload["project_context"] = project_context.model_dump(mode="json")
+            payload["existing_planned_paths"] = [path for path in payload["allowed_paths"]
+                if repository._path(path, allow_missing=True).is_file()]
         prompt_stage = ("generalist_repair" if context.node.node_id.startswith("repair_")
                         else "generalist_implementer") if definition.role == "generalist" else definition.role
         messages = [{"role": "system", "content": get_prompt(definition.agent_id, prompt_stage)},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+        if bootstrap:
+            messages.insert(1, {"role": "system", "content": (
+                "The host-frozen project_context.mode=bootstrap means this task creates a new project "
+                "from an originally empty Git baseline. Planned files were proposals, not existing sources. "
+                "The host supplies existing_planned_paths for files present at the start of this execution. "
+                "For each approved path absent from existing_planned_paths and not yet created in this execution, "
+                "use repository_create_file "
+                "directly; do not read a nonexistent file or directory first. This supersedes the generic "
+                "start-by-reading instruction for those new files only. Files created earlier in this "
+                "task or during previous implementation/repair turns may already exist; read their current "
+                "bytes and use the returned hashes before patching them. The current tree need not remain "
+                "empty. Preserve all scope, plan-step, test-policy and approval checks. "
+                "For EVERY write choose an Implementer-owned plan_step_id whose expected_files contains "
+                "that exact path. acceptance_criteria_ids must be a nonempty subset of that step's "
+                "file_criteria entry for this path, if present, otherwise of that step's "
+                "acceptance_criteria_ids. Never append other TaskSpec criteria by semantic relevance, "
+                "and never use a validation-only step with no expected_files to authorize a write. "
+                "Use minimal unconditional CMake target declarations, enable_testing() and add_test(); "
+                "do not add if/elseif/else, loops, functions, macros or optional testing switches, including "
+                "if(MSVC) and if(BUILD_TESTING), because the existing test-integrity guard rejects new "
+                "CMake control flow. Compiler defaults suffice for this initial project. "
+                "Tests must use explicit failing exit codes, not only assert() which NDEBUG may disable. "
+                "Create the approved build configuration and real tests; the host will run build and CTest."
+            )})
         client = self.gateway.for_agent(definition, budget=budget)
         with registry.as_capabilities(definition.capabilities):
             tools = registry.get_specs()
@@ -604,7 +638,12 @@ class ImplementationService:
                         raise ForgePilotError("llm_budget", "Implementation tool time budget exhausted") from None
                     if not result.success:
                         code = (result.error or "implementation_tool_failed").split(":", 1)[0]
-                        raise ForgePilotError(code, "Controlled implementation tool was blocked")
+                        # Only fixed formatter allowlists can expose a specific
+                        # reason; raw tool messages never enter the NodeResult.
+                        detail = ((result.error or "").partition(":")[2].strip()
+                            if code in {"validation_integrity", "mapping_invalid"}
+                            else "Controlled implementation tool was blocked")
+                        raise ForgePilotError(code, detail)
                     messages.append({"role": "tool", "tool_call_id": call.id,
                         "content": json.dumps({"content_is_untrusted": True, "output": result.output}, ensure_ascii=False)})
         outcome = ImplementationOutcome.model_validate_json(response.message.content)

@@ -14,9 +14,9 @@ from ..artifacts.canonical import content_sha256
 from ..artifacts.models import (ChangeSet, DeliveryBundle, EvidenceBundle, ExecutionPlan,
                                 ReviewReport, TaskSpec, ValidationReport)
 from ..artifacts.validation import create_artifact, validate_review_coverage
-from ..errors import ForgePilotError
+from ..errors import ForgePilotError, node_failure_reason
 from ..models.accounting import ModelBudget
-from ..orchestration.models import (EdgeCondition, EdgeDefinition, FailureKind, GraphDefinition,
+from ..orchestration.models import (EdgeCondition, EdgeDefinition, FailureKind, GraphDefinition, NodeMetrics,
                                     NodeDefinition, NodeResult, NodeStatus, NodeType, _plain_json)
 from ..repair import MAX_REPAIR_ROUNDS
 from ..validation_evidence import validation_passed
@@ -296,17 +296,18 @@ class DeliveryWorkflow(ImplementationService):
             paused[0].node_id, expected_revision=snapshot.revision)
 
     @staticmethod
-    def _service_error(exc):
+    def _service_error(exc, *, metrics=None, action="验证"):
         infrastructure = exc.code == "validation_infrastructure"
         return NodeResult(NodeStatus.RETRYABLE if infrastructure else NodeStatus.FAILED,
             failure_kind=FailureKind.BUILD_CONFIGURATION if infrastructure else FailureKind.TOOL_POLICY_VIOLATION,
-            error_summary=exc.code, decision_summary=exc.code)
+            error_summary=exc.code, decision_summary=node_failure_reason(exc, action=action),
+            metrics=metrics or NodeMetrics())
 
-    def _error_result(self, context, code):
+    def _error_result(self, context, code, *, reason=None):
         # Denied automatic writes are policy failures; a model cannot route
         # itself through a permission pause to evade the fixed scope.
         return NodeResult(NodeStatus.FAILED, failure_kind=FailureKind.TOOL_POLICY_VIOLATION,
-                          error_summary=code, decision_summary=code, metrics=self._metrics(context))
+                          error_summary=code, decision_summary=reason or code, metrics=self._metrics(context))
 
     def _save(self, context, content, producer, parents=None):
         artifact = create_artifact(task_id=context.task_id, producer=producer,
@@ -452,9 +453,10 @@ class DeliveryWorkflow(ImplementationService):
         except (FutureCancelledError, asyncio.CancelledError):
             return NodeResult(NodeStatus.CANCELLED)
         except ForgePilotError as exc:
-            return self._service_error(exc)
+            return self._service_error(exc, metrics=self._metrics(context), action="评审")
         except (ValueError, TypeError):
-            return self._service_error(ForgePilotError("review_contract", "Invalid independent review"))
+            return self._service_error(ForgePilotError("review_contract", "Invalid independent review"),
+                                       metrics=self._metrics(context), action="评审")
 
     def _delivery_handler(self, context):
         spec, plan, _ = self._package(context.task_id, context.input_artifact_ids)

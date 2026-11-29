@@ -101,6 +101,13 @@ async def calculator_mission(tmp_path, git_exe, rg_exe, *, files=None, repair=()
 
     def restore_after_writes(call_number):
         nonlocal validator
+        messages = providers["implementation"].seen[-1][0]
+        payload = json.loads(next(message["content"] for message in messages if message["role"] == "user"))
+        assert payload["project_context"] == {"mode": "bootstrap", "base_commit": original_head,
+                                              "initial_file_count": 0}
+        assert payload["existing_planned_paths"] == []
+        assert any("do not read a nonexistent file or directory first" in message["content"]
+                   for message in messages if message["role"] == "system")
         if call_number == len(FILES) + 1:
             assert all((Path(manager.record(task_id)["worktree_path"]) / name).is_file() for name in FILES)
             # Lose all in-memory monitor state after the approved empty tree has
@@ -112,6 +119,17 @@ async def calculator_mission(tmp_path, git_exe, rg_exe, *, files=None, repair=()
             restored.append(validator)
 
     providers["implementation"].hook = restore_after_writes
+
+    def check_repair_context(_):
+        messages = providers["repair"].seen[-1][0]
+        payload = json.loads(next(message["content"] for message in messages if message["role"] == "user"))
+        assert payload["project_context"] == {"mode": "bootstrap", "base_commit": original_head,
+                                              "initial_file_count": 0}
+        assert set(payload["existing_planned_paths"]) == set(FILES)
+        assert any("The current tree need not remain" in message["content"]
+                   for message in messages if message["role"] == "system")
+
+    providers["repair"].hook = check_repair_context
 
     def factory(store):
         workflow = DeliveryWorkflow(store, manager, gateway, validator=validator)

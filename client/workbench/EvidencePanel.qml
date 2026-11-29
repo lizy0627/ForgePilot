@@ -3,14 +3,27 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../panels" as Controls
 import "../panels/Theme.js" as Theme
+import "WorkbenchUi.js" as W
 
 Controls.Panel {
     id: root
     required property var mission
+    readonly property var analysis: W.artifact(mission.artifacts, "EvidenceBundle")
+    readonly property bool hasAnalysis: !!analysis.artifactId
     title: "证据"
     subtitle: mission.evidence.count + " 条"
     objectName: "evidencePanel"
-    StateNotice { mission: root.mission; hasData: root.mission.evidence.count > 0; emptyText: "尚无证据。"; Layout.fillWidth: true }
+    StateNotice { mission: root.mission; hasData: root.hasAnalysis; emptyText: "尚无证据。"; Layout.fillWidth: true }
+    Label {
+        objectName: "missionEmptyEvidenceNotice"; visible: root.hasAnalysis && root.mission.evidence.count === 0
+        text: W.emptyEvidenceText(root.mission.snapshot)
+        color: W.isBootstrap(root.mission.snapshot) ? Theme.secondary : Theme.warning
+        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+    }
+    Controls.LongText {
+        objectName: "missionEvidenceSummary"; visible: root.hasAnalysis
+        Layout.fillWidth: true; title: "分析结论"; text: (root.analysis.content || {}).summary || ""; monospace: false
+    }
     Repeater { model: root.mission.evidence
         delegate: ColumnLayout {
             required property var record

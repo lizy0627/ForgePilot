@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 
+from .agents.project_context import ProjectContext
 from .skill_models import (
     FROZEN_SKILL_SELECTION_LIMIT, MISSION_SKILL_SELECTION_LIMIT, SelectedSkill, SkillDraft,
     SkillDraftContent, SkillIdentity, SkillStage,
@@ -338,6 +339,7 @@ class MissionResponse(BaseModel):
     recovery_required: bool
     source_baseline: dict[str, Any] | None = None
     build_selection: dict[str, Any] | None = None
+    project_context: ProjectContext | None = None
     use_rag: bool = False
     mcp_server_ids: list[str] = Field(default_factory=list)
     tool_context: dict[str, Any] = Field(default_factory=dict)

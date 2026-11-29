@@ -31,6 +31,23 @@ function artifactById(model, id) {
     return {};
 }
 function lines(list) { return list && list.length ? list.join("、") : "无"; }
+function isBootstrap(snapshot) {
+    var context = snapshot && snapshot.project_context;
+    return !!context && context.mode === "bootstrap" && context.initial_file_count === 0
+        && typeof context.base_commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(context.base_commit);
+}
+function emptyEvidenceText(snapshot) {
+    return isBootstrap(snapshot) ? "当前基线为空，无既有代码证据。以下为项目结构与测试方案分析。"
+        : "分析证据为空，请检查分析结果与执行状态。";
+}
+function nodeFailure(result) {
+    var code = result.error_summary || "", reason = result.decision_summary || "";
+    if (!reason || reason === code) reason = "执行失败，请结合错误码检查任务状态与执行记录。";
+    var metrics = result.metrics || {};
+    return reason + "\n错误码：" + code + (result.failure_kind ? "\n类型：" + result.failure_kind : "")
+        + "\n模型调用：" + (metrics.model_calls || 0) + " · 工具调用：" + (metrics.tool_calls || 0)
+        + " · 耗时：" + (metrics.duration_ms || 0) + " ms";
+}
 function state(mission, hasData) {
     if (!mission || !mission.taskId) return "empty";
     if (mission.error && !mission.synchronized) return "error";

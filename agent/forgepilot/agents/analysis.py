@@ -15,7 +15,7 @@ from pydantic import Field
 from ..artifacts.models import ArtifactModel, DataPolicy, EvidenceBundle, ExecutionPlan, RepositorySpec, TaskSpec
 from ..artifacts.store import ArtifactStorageError
 from ..artifacts.validation import create_artifact
-from ..errors import ForgePilotError
+from ..errors import ForgePilotError, node_failure_reason
 from ..mission_observability import model_call, tool_call, validate_tool
 from ..models.accounting import ModelBudget
 from ..models.errors import category_of
@@ -66,6 +66,10 @@ def _bootstrap_guidance(stage):
         "Use the requirement, trusted repository/toolchain and task context to propose initialization. "
         "Do not invent file citations or request read/search tools. Planned paths are proposals, not evidence. "
         "Keep unknown dependencies or host capabilities explicit as assumptions and risks. "
+        "Use minimal unconditional CMake targets and test registration: enable_testing() and add_test(). "
+        "The integrity policy rejects new CMake control flow, including if(MSVC), if(BUILD_TESTING), "
+        "loops, functions and macros. Use compiler defaults without optional warning branches or test gates. "
+        "Tests must report failure through a nonzero exit code, including Release builds. "
     )
     if stage == "draft_task_spec":
         return guidance + (
@@ -76,13 +80,22 @@ def _bootstrap_guidance(stage):
         return guidance + (
             "Use both independent analyst summaries in the joined EvidenceBundle to plan concrete new files, "
             "dependencies, build setup, tests and acceptance verification within the frozen TaskSpec scope."
+            " Every step creating test files or test build configuration must set adds_tests=true. "
+            "List every file to create as an exact expected_files path; no planned file exists yet."
         )
     focus = (
         "Analyze the minimal project structure, entry point, core implementation organization and dependencies."
         if stage == "root_cause_analysis" else
         "Analyze build configuration, the testing strategy and concrete acceptance verification methods."
     )
-    return guidance + focus + " Return items=[] and put the complete concise design recommendations in a nonempty summary."
+    return guidance + focus + (
+        ' Return exactly one JSON object with only these top-level keys: {"items": [], "summary": "..."}. '
+        "Keep summary a nonempty string containing concise design recommendations, targeting at most 1200 "
+        "characters to stay safely within the strict 2048-character schema limit. "
+        "Do not add Markdown fences, extra keys, citations or proposed files as evidence items. "
+        "For this empty baseline, the initialization instructions replace the ordinary instructions "
+        "to inspect existing files and return cited evidence items."
+    )
 
 
 def validate_skill_routes(workflow, skills, data_policy):
@@ -322,17 +335,18 @@ class AnalysisService:
                     else FailureKind.MODEL_RATE_LIMIT if category == "rate_limit"
                     else FailureKind.TOOL_POLICY_VIOLATION if category in {"policy", "permission", "authentication"}
                     else FailureKind.MODEL_CONTRACT_VIOLATION)
-            return self._failed(context, kind, exc.code, before)
+            return self._failed(context, kind, exc, before)
         except (ValueError, TypeError):
             return self._failed(context, FailureKind.MODEL_CONTRACT_VIOLATION,
-                                "Agent output violates the analysis contract", before)
+                                ForgePilotError("analysis_contract", "Invalid analysis output"), before)
 
-    def _failed(self, context, kind, summary, before):
+    def _failed(self, context, kind, error, before):
         budget = self._budgets.get((context.task_id, context.node.node_id))
         metrics = NodeMetrics() if budget is None else NodeMetrics(
             model_calls=budget.model_calls-before[0], tool_calls=budget.tool_calls-before[1],
             total_tokens=budget.input_tokens+budget.output_tokens-before[2])
-        return NodeResult(NodeStatus.FAILED, failure_kind=kind, error_summary=summary, metrics=metrics)
+        return NodeResult(NodeStatus.FAILED, failure_kind=kind, error_summary=error.code,
+                          decision_summary=node_failure_reason(error), metrics=metrics)
 
     def _budget_for(self, context, definition):
         key = (context.task_id, context.node.node_id)
@@ -495,7 +509,7 @@ class AnalysisService:
                                 "error_code": code, "available": False,
                                 "next_step": "Use the task repository read/search tools for this optional source."})})
                             continue
-                        raise ForgePilotError("analysis_tool_failed", "Read-only analysis tool failed")
+                        raise ForgePilotError("analysis_tool_failed", code)
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": result.output})
         if stage in {"generate_plan", "generalist_plan"}:
             def checked_plan(message):

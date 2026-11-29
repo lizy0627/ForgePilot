@@ -407,6 +407,59 @@ struct Ui {
 class WorkflowQmlTests : public QObject {
     Q_OBJECT
 private slots:
+    void initializationAnalysisAndFailureDetails_data()
+    {
+        QTest::addColumn<bool>("bootstrap");
+        QTest::newRow("bootstrap") << true;
+        QTest::newRow("legacy") << false;
+    }
+    void initializationAnalysisAndFailureDetails()
+    {
+        QFETCH(bool, bootstrap);
+        Fixture fixture;
+        if (bootstrap) fixture.mission["project_context"] = QJsonObject{
+            {"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}};
+        else fixture.mission.remove("project_context");
+        const QString summary = "项目结构建议\n来源一：创建 CMake 项目\n来源二：注册加法测试";
+        auto items = fixture.artifacts.value("items").toArray();
+        for (int i = 0; i < items.size(); ++i) {
+            auto artifact = items[i].toObject();
+            if (artifact.value("artifact_type") != "EvidenceBundle") continue;
+            artifact["content"] = QJsonObject{{"summary", summary}, {"items", QJsonArray{}}};
+            items[i] = artifact;
+        }
+        fixture.artifacts["items"] = items;
+        fixture.setPhase("running", "generate_plan");
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
+        auto *notice = ui.find("missionInitializationNotice"); QVERIFY(notice);
+        QCOMPARE(notice->isVisible(), bootstrap);
+        QVERIFY(ui.expandStage("analysis")); QVERIFY(ui.chooseNode("root_cause_analysis"));
+        QTRY_VERIFY(showsText(ui.find("workflowDetails"), summary));
+        QVERIFY(showsText(ui.find("workflowDetails"), bootstrap
+            ? "当前基线为空，无既有代码证据。以下为项目结构与测试方案分析。"
+            : "分析证据为空，请检查分析结果与执行状态。"));
+        auto failed = nodeResult({});
+        failed["status"] = "failed"; failed["failure_kind"] = "model_contract_violation";
+        failed["error_summary"] = "llm_budget";
+        failed["decision_summary"] = "模型调用次数已耗尽，分析尚未生成合格结果。";
+        failed["metrics"] = QJsonObject{{"duration_ms", 123}, {"model_calls", 4}, {"tool_calls", 2}, {"total_tokens", 30}};
+        for (int i = 0; i < fixture.nodes.size(); ++i) {
+            auto node = fixture.nodes[i].toObject();
+            if (node.value("node_id") != "root_cause_analysis") continue;
+            node["status"] = "failed"; node["result"] = failed; fixture.nodes[i] = node;
+        }
+        fixture.mission["status"] = "failed"; fixture.mission["current_revision"] = 9;
+        ui.missions.refresh(); QTRY_COMPARE(ui.missions.revision(), 9); QTRY_VERIFY(ui.missions.synchronized());
+        QTRY_VERIFY(ui.find("workflowNodeError") && ui.find("workflowNodeError")->isVisible());
+        const auto error = ui.find("workflowNodeError")->property("value").toString();
+        QVERIFY(error.contains("模型调用次数已耗尽")); QVERIFY(error.contains("错误码：llm_budget"));
+        QVERIFY(error.contains("模型调用：4")); QVERIFY(error.contains("工具调用：2"));
+        QVERIFY(error.contains("耗时：123 ms")); QVERIFY(!error.contains("Token 不足"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
     void initTestCase()
     {
         // The offscreen Windows platform does not discover the system font folder.
