@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -36,13 +37,33 @@ from .workspace_safety import Guard, manifest, validate_relative, _exists
 
 _INFRASTRUCTURE = re.compile(
     r"command not found|not recognized as an internal|unable to find executable|"
-    r"could not find.*(?:compiler|ninja|cmake|package)|no cmake_cxx_compiler|"
+    r"could not find.*(?:compiler|ninja|cmake|package|sdk)|no cmake_\w+_compiler|"
+    r"\bsdk\b[^\n]*(?:missing|not found|not installed)|"
     r"could not load cache|ninja: error: loading|createprocess failed|"
     r"cannot find (?:the file|the compiler)|fatal error lnk1104|"
     r"fatal error c1083:.*(?:windows\.h|stdlib\.h|stddef\.h|iostream)|"
     r"no space left|disk full|not enough space|access is denied|permission denied|"
     r"path.*(?:too long|exceed.*(?:260|maximum))|msb3491|msb3101|"
     r"compiler.*(?:not found|not able)|forgepilot-worker: configured executable", re.I)
+
+_CMAKE_ERROR = re.compile(
+    r"^CMake Error at (?P<file>[^\r\n]+?):[0-9]+(?: \([^()\r\n]*\))?:\r?\n"
+    r"(?P<body>[ \t]+[^\r\n]*(?:(?:\r?\n)+[ \t]+[^\r\n]*)*)", re.M)
+_CMAKE_LANGUAGE_ERROR = re.compile(
+    r"Parse error\b|Syntax error in cmake code\b|Unknown CMake command\b|"
+    r"Flow control statements are not properly nested\b|"
+    r"\w+ called with incorrect number of arguments\b", re.I)
+
+
+def _changed_cmake_diagnostic(stderr, source_dir, changed_files):
+    """Match the primary error location, never a filename elsewhere in the log."""
+    paths = {path_key(str(path)) for path in changed_files
+             if same_path(path.name, "CMakeLists.txt") or path.suffix.lower() == ".cmake"}
+    for match in _CMAKE_ERROR.finditer(stderr):
+        location = os.path.normpath(source_dir / match["file"])
+        if path_key(location) in paths and _CMAKE_LANGUAGE_ERROR.match(match["body"].lstrip()):
+            return match.group().strip()
+    return None
 
 
 def _now():
@@ -60,15 +81,15 @@ class _Failure(Exception):
         self.category, self.summary = category, summary
 
 
-def classify_command(result, phase):
-    """Only observed build/test failures may spend the repair budget."""
+def classify_command(result, phase, *, configure_diagnostic=None):
+    """Configure needs an attributed project diagnostic before it can enter Repair."""
     if result.status == "succeeded":
         return "none"
     if result.status == "cancelled":
         return "cancelled"
     if (result.status != "failed" or result.returncode in {None, 125}
             or result.returncode < 0 or result.returncode > 2_147_483_647
-            or phase == "cmake_configure"
+            or (phase == "cmake_configure" and not configure_diagnostic)
             or _INFRASTRUCTURE.search(result.stdout + "\n" + result.stderr)):
         return "infrastructure_failure"
     return "code_failure"
@@ -286,6 +307,7 @@ class ValidationService:
                  "oracle_manifest": monitor._validation_oracle,
                  "oracle_required": getattr(monitor, "_validation_oracle_required", True),
                  "approval_checkpoint_hash": getattr(monitor, "_validation_approval_checkpoint", None),
+                 "configure_command_sha256": getattr(monitor, "_validation_configure_command", None),
                  "project_context_sha256": getattr(monitor, "_validation_project_context", None),
                  "files": {path: base64.b64encode(data).decode("ascii")
                            for path, data in monitor._baseline.items()}}
@@ -322,6 +344,7 @@ class ValidationService:
             monitor._validation_oracle = raw.get("oracle_manifest")
             monitor._validation_oracle_required = raw.get("oracle_required", True)
             monitor._validation_approval_checkpoint = raw.get("approval_checkpoint_hash")
+            monitor._validation_configure_command = raw.get("configure_command_sha256")
             monitor._validation_project_context = raw.get("project_context_sha256")
             if type(monitor._validation_oracle_required) is not bool:
                 raise ValueError()
@@ -413,11 +436,14 @@ class ValidationService:
                     monitor.bind_ctest(())
                 else:
                     for phase in ("cmake_configure", "ctest_inventory"):
-                        result = await self._run(self._command(phase, values, selection=selection), is_cancelled)
+                        command = self._command(phase, values, selection=selection)
+                        result = await self._run(command, is_cancelled)
                         if result.status == "cancelled":
                             raise asyncio.CancelledError()
                         if result.status != "succeeded":
                             raise ForgePilotError("validation_infrastructure", "Execution baseline CMake/CTest inventory could not be captured")
+                        if phase == "cmake_configure":
+                            monitor._validation_configure_command = content_sha256(command.review())
                     monitor.bind_ctest(BuildPipeline._inventory_names(result.stdout))
             except ForgePilotError as exc:
                 if exc.code == "command_denied":
@@ -527,7 +553,26 @@ class ValidationService:
                 result = exc.result
             kind = "protected_test" if hidden else {"cmake_configure": "configure", "cmake_build": "build",
                 "run_tests": "test", "ctest_inventory": "integrity"}[phase]
-            output = ("Protected Oracle " + ("passed" if result.status == "succeeded" else "failed; hidden diagnostics withheld")) if hidden else self.redactor.data(result.stdout + "\n" + result.stderr)[:8192]
+            diagnostic = None
+            if not hidden and phase == "cmake_configure" and result.status == "failed":
+                fingerprint = monitor._validation_configure_command
+                # Older Mission baselines already bind the configure inputs and
+                # executable hashes via their verified frozen build selection.
+                if fingerprint is None:
+                    same_configure = (selection is not None and monitor._ctest_bound
+                                      and monitor._validation_project_context is None)
+                else:
+                    same_configure = fingerprint == content_sha256(command.review())
+                if same_configure:
+                    diagnostic = _changed_cmake_diagnostic(result.stderr, command.cwd,
+                        (root / item.path for item in changes.files if item.change_type != "deleted"))
+            category = classify_command(result, phase, configure_diagnostic=diagnostic)
+            if hidden:
+                output = "Protected Oracle " + ("passed" if result.status == "succeeded"
+                    else "failed; hidden diagnostics withheld")
+            else:
+                output = diagnostic if diagnostic and category == "code_failure" else result.stdout + "\n" + result.stderr
+                output = self.redactor.data(output)[:8192]
             command_summary = "Protected Oracle " + phase if hidden else json.dumps(
                 {"shell": False, **command.review()}, ensure_ascii=False)[:512]
             code = result.returncode if result.returncode is not None else 1
@@ -545,7 +590,12 @@ class ValidationService:
                     logs.append(artifact_id)
             if result.status == "cancelled":
                 raise asyncio.CancelledError()
-            category = classify_command(result, phase)
+            if phase == "cmake_configure" and category == "code_failure":
+                # Confirm the diagnostic points into the actual approved diff
+                # before allowing the failure to enter Repair.
+                state["diff_scope"] = "failed"
+                self._scope(task_id, spec, changes, expected, monitor)
+                state["diff_scope"] = "passed"
             if category != "none":
                 raise _Failure(category, ("Protected Oracle failed; hidden diagnostics withheld" if hidden else
                     f"{phase} failed ({result.status})"))

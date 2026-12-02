@@ -400,7 +400,6 @@ class DeliveryWorkflow(ImplementationService):
         validation = self._node_artifact(context.task_id, f"validation_{round_number - 1}", ValidationReport)
         changes = self._changes_parent(validation)
         report = validation.content
-        failures = report.summary
         source = "validation"
         spec, plan, _ = self._package(context.task_id, context.input_artifact_ids)
         if validation_passed(report, require_oracle=self._requires_oracle(context.task_id, spec, plan)):
@@ -411,7 +410,13 @@ class DeliveryWorkflow(ImplementationService):
                 "blocking_issues": [item.model_dump(mode="json") for item in review.content.blocking_issues],
                 "unmet_criteria": [item.model_dump(mode="json") for item in review.content.acceptance_criteria if item.status != "met"]}, ensure_ascii=False)[:8192]
             source = "reviewer"
-        elif report.failure_classification != "code_failure":
+        elif report.failure_classification == "code_failure":
+            # Public configure output carries the CMake file, line and diagnosis.
+            # The report summary only describes the stage that stopped.
+            failures = next((command.output_summary for command in report.commands
+                             if command.kind == "configure" and command.exit_code and command.output_summary),
+                            report.summary)
+        else:
             raise ForgePilotError("repair_policy", "Only deterministic code failures can trigger Repair")
         return {"previous_change_set": changes.content.model_dump(mode="json"),
                 "validation_report": report.model_dump(mode="json"),

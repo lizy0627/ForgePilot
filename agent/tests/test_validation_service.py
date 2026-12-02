@@ -3,6 +3,7 @@ from hashlib import sha256
 import asyncio
 import ctypes
 from ctypes import wintypes
+import json
 from pathlib import Path
 import shutil
 from uuid import uuid4
@@ -14,8 +15,11 @@ from forgepilot.artifacts.models import ChangeSet, ChangedFile, TaskSpec, TestPo
 from forgepilot.agents.delivery import validation_passed
 from forgepilot.artifacts import create_artifact
 from forgepilot.build_process import CommandResult
+from forgepilot.presets import BuildConfig, Presets
 from forgepilot.sqlite_store import SqliteEventStore
-from forgepilot.validation import PIPELINE_STAGES, ProtectedOracle, ValidationService, classify_command
+from forgepilot.validation import (
+    PIPELINE_STAGES, ProtectedOracle, ValidationService, _changed_cmake_diagnostic, classify_command,
+)
 from forgepilot.toolchain import ToolchainProfile
 from forgepilot.workspace_manager import WorkspaceManager
 from test_workspace_manager import git
@@ -39,6 +43,33 @@ from test_build_process import alive
 def test_failure_classification_is_deterministic(phase, status, code, diagnostic, expected):
     result = CommandResult([], ".", code, diagnostic, "", 1, status)
     assert classify_command(result, phase) == expected
+
+
+@pytest.mark.parametrize("status,code,other_output,expected", [
+    ("failed", 1, "", "code_failure"),
+    ("failed", 1, "The Windows SDK was not found.", "infrastructure_failure"),
+    ("failed", 1, "No CMAKE_C_COMPILER could be found.", "infrastructure_failure"),
+    ("failed", 125, "", "infrastructure_failure"),
+    ("timed_out", 1, "", "infrastructure_failure"),
+    ("output_limit", 1, "", "infrastructure_failure"),
+    ("cancelled", 1, "", "cancelled"),
+])
+def test_configure_error_classification_preserves_process_failures(tmp_path, status, code, other_output, expected):
+    diagnostic = 'CMake Error at cmake/script.cmake:8 (typo):\r\n  Unknown CMake command "typo".'
+    result = CommandResult([], ".", code, other_output, diagnostic, 1, status)
+    matched = _changed_cmake_diagnostic(result.stderr, tmp_path, [tmp_path / "cmake/script.cmake"])
+    assert matched == diagnostic
+    assert classify_command(result, "cmake_configure", configure_diagnostic=matched) == expected
+
+
+@pytest.mark.parametrize("stderr", [
+    "CMake Error at vendor/CMakeLists.txt:5:\n  Parse error. Expected a command name.",
+    "CMake Error at CMakeLists.txt:6 (find_package):\n  Could not find Qt6.",
+    "CMake Error at cmake/unchanged.cmake:8:\n  Parse error. Expected a command name.\n"
+    "Call Stack (most recent call first):\n  CMakeLists.txt:4 (include)",
+])
+def test_configure_diagnostic_requires_language_error_at_changed_file(tmp_path, stderr):
+    assert _changed_cmake_diagnostic(stderr, tmp_path, [tmp_path / "CMakeLists.txt"]) is None
 
 
 @pytest.fixture
@@ -364,3 +395,45 @@ async def test_cancellation_while_configuring_kills_owned_process_tree(validator
     assert report.status == "cancelled" and report.failure_classification == "cancelled"
     assert all(not alive(pid) for pid in pids)
     assert all(job.handle is None for job in jobs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("baseline,expected", [
+    ("different_configure_command", "infrastructure_failure"),
+    ("legacy_without_build_selection", "infrastructure_failure"),
+    ("legacy_with_build_selection", "code_failure"),
+])
+async def test_configure_repair_requires_matching_successful_baseline(validator_case, baseline, expected):
+    _, task, root, validator, spec, _, _ = validator_case
+    if baseline == "legacy_with_build_selection":
+        config = BuildConfig(validator.profile.cmake, validator.profile.ctest,
+            generator=validator.generator, make_program=validator.make_program)
+        validator.bind_build_selection(task, Presets(root, {}).resolve_mission(config))
+    await validator.capture(task, spec)
+    if baseline == "different_configure_command":
+        validator.configuration = "Release"
+    else:
+        path = task + "/integrity.json"
+        saved = json.loads(validator.guard.read(path))
+        del saved["configure_command_sha256"]
+        validator.guard.write(path, json.dumps(saved).encode())
+
+    cmake = (root / "CMakeLists.txt").read_text() + "broken token\n"
+    changes = edit(validator_case, "CMakeLists.txt", cmake)
+    report = await validator.validate(task, spec, changes)
+    configure = next(command for command in report.commands if command.kind == "configure")
+    assert configure.exit_code != 0 and "Parse error" in configure.output_summary
+    assert report.failure_classification == expected
+
+
+@pytest.mark.asyncio
+async def test_configure_error_cannot_hide_unapproved_changes(validator_case):
+    _, task, root, validator, spec, _, _ = validator_case
+    spec = spec.model_copy(update={"allowed_scope": spec.allowed_scope.model_copy(
+        update={"path_patterns": ("source.cpp",)})})
+    await validator.capture(task, spec)
+    cmake = (root / "CMakeLists.txt").read_text() + "broken token\n"
+    changes = edit(validator_case, "CMakeLists.txt", cmake)
+    report = await validator.validate(task, spec, changes)
+    assert report.failure_classification == "policy_failure"
+    assert report.diff_scope == "failed"
