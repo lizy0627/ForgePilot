@@ -1051,6 +1051,10 @@ print(json.dumps(result))
         QVERIFY(modelFlag >= 0);
         Source general, reviewer;
         general.handle = [](const Request &request) {
+            if (request.body.value("stream").toBool()) {
+                Source::stream(request, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+                return;
+            }
             const QJsonObject reply{{"message", QJsonObject{{"role", "assistant"}, {"content", "OK"}}},
                                     {"finish_reason", "stop"}};
             Source::json(request, {{"choices", QJsonArray{reply}}});
@@ -1094,8 +1098,19 @@ print(json.dumps(result))
         QCOMPARE(runtime.errors().size(), 1);
         const auto error = runtime.errors().first().toMap();
         QCOMPARE(error.value("purpose").toString(), "review");
-        auto *errorLabel = ui.find({}, "text", QStringLiteral("审查：") + error.value("message").toString());
+        auto *errorLabel = ui.find("runtimeCheck_text_review");
         QVERIFY(errorLabel && errorLabel->isVisible());
+        QVERIFY(errorLabel->property("text").toString().contains(error.value("message").toString()));
+        QVERIFY(ui.click("runtimeStreamCheck")); QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 15000);
+        QVERIFY(ui.click("runtimeToolsCheck")); QTRY_VERIFY_WITH_TIMEOUT(!runtime.busy(), 15000);
+        QCOMPARE(general.requests.size(), 3); QCOMPARE(reviewer.requests.size(), 3);
+        for (const auto &capability : {"text", "stream", "tools"}) {
+            auto *label = ui.find("runtimeCheck_" + QString(capability) + "_chat");
+            QVERIFY(label && label->isVisible());
+            const auto text = label->property("text").toString();
+            QVERIFY2(text.contains("主模型 same-name"), qPrintable(text));
+            QVERIFY2(text.contains(QString(capability) == "tools" ? "失败" : "通过"), qPrintable(text));
+        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void mcpEditorOffersScopesSupportedByTransport()

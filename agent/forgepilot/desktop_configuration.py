@@ -17,8 +17,10 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from .errors import ForgePilotError
+from .models.contracts import ContentDelta, StreamFinished, ToolSpec
 from .models.gateway import ModelGateway
 from .models.profiles import ModelConfiguration, ModelProfile, ModelRoute, SecretResolver
+from .models.tool_call_parser import parse_arguments
 from .security import Redactor
 from .settings import checked_model_id, resolve_models, resolve_task_model
 from .windows_secrets import protect_launcher_key, unprotect_launcher_key
@@ -138,7 +140,36 @@ def _check_credentials(configuration, key):
     return SecretResolver(environment=environment)
 
 
-async def _check_selected_models(data, key, *, model_file=None, transport=None, gateway_factory=ModelGateway):
+async def _probe_model(client, capability):
+    messages = [{"role": "user", "content": "Reply with only OK."}]
+    if capability == "text":
+        await client.chat(messages)
+    elif capability == "stream":
+        received_text = finished = False
+        async for event in client.stream_chat(messages):
+            if isinstance(event, ContentDelta) and event.text.strip():
+                received_text = True
+            if isinstance(event, StreamFinished):
+                finished = event.finish_reason == "stop"
+        if not (received_text and finished):
+            raise ForgePilotError("llm_protocol", "流式检查未收到完整的文本回答。")
+    else:
+        # Read-only name accepted by role-specific routes. No registry or executor
+        # is attached to the probe, and the path is entirely synthetic.
+        tool = ToolSpec(name="repository_list_files", description="Synthetic model connection check.",
+                        input_schema={"type": "object", "properties": {"path": {"type": "string"}},
+                                      "required": ["path"], "additionalProperties": False})
+        path = "forgepilot-probe"
+        prompt = f'Call {tool.name} exactly once with path "{path}".'
+        reply = await client.chat([{"role": "user", "content": prompt}], [tool])
+        calls = reply.message.tool_calls or []
+        if (len(calls) != 1 or calls[0].function.name != tool.name
+                or parse_arguments(calls[0].function.arguments) != {"path": path}):
+            raise ForgePilotError("llm_tool_schema", "模型未返回约定的工具名称和参数。")
+
+
+async def _check_selected_models(data, key, *, capability="text", model_file=None, transport=None,
+                                 gateway_factory=ModelGateway):
     """Check each desktop purpose with the same primary and fallback as runtime."""
     routes = [("chat", None), ("task", None), ("summary", None)]
     if model_file or data.get("review_model"):
@@ -160,21 +191,26 @@ async def _check_selected_models(data, key, *, model_file=None, transport=None, 
         groups = {}
         for purpose, role in routes:
             client = gateway.for_route(purpose, role=role)
-            target = tuple((profile.base_url, profile.model, profile.api_key_ref)
+            target = tuple(profile.model_dump_json(exclude={"profile_id", "family"})
                            for profile in (client.route.primary, client.route.fallback) if profile)
-            if target not in groups:
-                groups[target] = (client, [])
-            labels = groups[target][1]
-            # Mission roles using the task connection are already covered by its check.
-            if purpose not in labels and (role in (None, "reviewer") or "task" not in labels):
-                labels.append(purpose)
+            _, purposes = groups.setdefault(target, (client, {}))
+            roles = purposes.setdefault(purpose, [])
+            if role and role not in roles:
+                roles.append(role)
         results = []
-        for client, grouped_purposes in groups.values():
-            result = {"purposes": grouped_purposes, "ok": True}
-            try:
-                await client.chat([{"role": "user", "content": "Reply with only OK."}])
-            except ForgePilotError as exc:
-                result.update(ok=False, code=exc.code, message=gateway.redactor.text(str(exc)))
+        for client, purposes in groups.values():
+            result = {"purpose": client.use_case, "purposes": list(purposes),
+                      "capability": capability, "ok": True}
+            result["roles"] = {purpose: roles for purpose, roles in purposes.items() if roles}
+            attempts = []
+            with gateway.accounting.scoped_sink(attempts.append):
+                try:
+                    await _probe_model(client, capability)
+                except ForgePilotError as exc:
+                    result.update(ok=False, code=exc.code, message=gateway.redactor.text(str(exc)))
+            if attempts:
+                last = attempts[-1]
+                result.update(model=last["model"], source="fallback" if last["fallback_count"] else "primary")
             results.append(result)
         return results
 
@@ -729,6 +765,9 @@ def save_configuration(config, request):
 
 
 async def check_configuration(config, request, *, transport=None):
+    capability = request.get("capability", "text")
+    if capability not in ("text", "stream", "tools"):
+        raise ConfigurationError("invalid_request", "未知模型检查类型。")
     if any(not isinstance(request.get(name, ""), str) for name in ("api_key", "embedding_api_key")):
         raise ConfigurationError("credential_invalid", "请输入有效密钥。")
     fields = _checked_fields(request.get("fields"))
@@ -738,31 +777,31 @@ async def check_configuration(config, request, *, transport=None):
     key = request.get("api_key") or read_configured_key(config, data)
     if not isinstance(key, str) or not key:
         raise ConfigurationError("credential_required", "请填写或保存 API Key。")
-    errors, checks = [], []
+    errors = []
     saved = _fields_from_config(data, config)
     use_saved = data and _uses_saved_models(fields, saved)
-    results = await _check_selected_models({**fields, "server_args": data.get("server_args", [])}, key,
-        model_file=_saved_model_config(data) if use_saved else None, transport=transport)
-    for result in results:
-        if result["ok"]:
-            checks.extend({"purpose": purpose, "ok": True} for purpose in result["purposes"])
-        else:
-            errors.extend({"purpose": purpose, "code": result["code"], "message": result["message"]}
-                          for purpose in result["purposes"])
-    if fields["embedding_enabled"]:
+    checks = await _check_selected_models({**fields, "server_args": data.get("server_args", [])}, key,
+        capability=capability, model_file=_saved_model_config(data) if use_saved else None, transport=transport)
+    for result in checks:
+        if not result["ok"]:
+            errors.extend({"purpose": purpose, "capability": capability, "code": result["code"],
+                           "message": result["message"]} for purpose in result["purposes"])
+    if capability == "text" and fields["embedding_enabled"]:
         from .rag.embedding import OpenAICompatibleEmbeddingProvider
         embedding_key = request.get("embedding_api_key") or read_configured_key(config, data, embedding=True) or key
         try:
             async with OpenAICompatibleEmbeddingProvider(fields["embedding_base_url"], embedding_key,
                     fields["embedding_model"], timeout=30, transport=transport) as provider:
                 await provider.embed_query("Connection check")
-            checks.append({"purpose": "embedding", "ok": True})
+            checks.append({"purpose": "embedding", "purposes": ["embedding"], "capability": "embedding",
+                           "model": Redactor((embedding_key, key)).text(fields["embedding_model"]), "ok": True})
         except ForgePilotError as exc:
             errors.append({"purpose": "embedding", "code": exc.code, "message": Redactor((embedding_key,)).text(str(exc))})
         except Exception:
             errors.append({"purpose": "embedding", "code": "connection_failed", "message": "Embedding 连接或响应无效。"})
-    return {"ok": not errors, "checks": checks, "errors": errors,
-            "notice": "所有已选用途连接检测通过。" if not errors else "连接检测未通过，请查看对应用途。"}
+    label = {"text": "普通文本连接", "stream": "流式回答", "tools": "工具调用"}[capability]
+    notice = f"本次{label}检查通过。" if not errors else f"本次{label}检查未通过，请查看对应用途。"
+    return {"ok": not errors, "checks": checks, "errors": errors, "notice": notice}
 
 
 async def handle_request(config, request, *, restart=None, status=None, transport=None):
@@ -770,7 +809,7 @@ async def handle_request(config, request, *, restart=None, status=None, transpor
     config = Path(config)
     try:
         if (not isinstance(request, dict) or not set(request) <= {
-                "action", "fields", "api_key", "embedding_api_key", "config_revision"}):
+                "action", "capability", "fields", "api_key", "embedding_api_key", "config_revision"}):
             raise ConfigurationError("invalid_request", "配置请求格式无效。")
         action = request.get("action")
         if action == "load":

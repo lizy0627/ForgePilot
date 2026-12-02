@@ -23,6 +23,7 @@ class RuntimeConfigController : public QObject {
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QString savedAt READ savedAt NOTIFY changed)
     Q_PROPERTY(QVariantList errors READ errors NOTIFY changed)
+    Q_PROPERTY(QVariantList checks READ checks NOTIFY changed)
     Q_PROPERTY(QVariantList warnings READ warnings NOTIFY changed)
 public:
     explicit RuntimeConfigController(QObject *parent = nullptr);
@@ -42,10 +43,12 @@ public:
     QString message() const { return m_message; }
     QString savedAt() const { return m_savedAt; }
     QVariantList errors() const { return m_errors; }
+    QVariantList checks() const { return m_checks; }
     QVariantList warnings() const { return m_warnings; }
     Q_INVOKABLE void load();
     Q_INVOKABLE void save(const QVariantMap &fields, const QString &apiKey = {}, const QString &embeddingKey = {});
-    Q_INVOKABLE void check(const QVariantMap &fields, const QString &apiKey = {}, const QString &embeddingKey = {});
+    Q_INVOKABLE void check(const QVariantMap &fields, const QString &apiKey = {}, const QString &embeddingKey = {},
+                           const QString &capability = QStringLiteral("text"));
     Q_INVOKABLE void restart();
     Q_INVOKABLE void cancel();
 signals:
@@ -55,7 +58,8 @@ signals:
     void operationFinished(const QString &action, bool ok);
     void restartAccepted();
 private:
-    void request(const QString &action, const QVariantMap &fields = {}, const QString &apiKey = {}, const QString &embeddingKey = {});
+    void request(const QString &action, const QVariantMap &fields = {}, const QString &apiKey = {},
+                 const QString &embeddingKey = {}, const QString &capability = {});
     void complete(const QString &action, const QJsonObject &response);
     void fail(const QString &action, const QString &message);
     ConfigHelper m_helper;
@@ -64,6 +68,8 @@ private:
     QJsonValue m_configRevision;
     QVariantMap m_fields;
     QVariantList m_errors, m_warnings;
+    QVariantList m_checks;
+    QByteArray m_checkContext;
     bool m_loaded = false, m_configured = false, m_hasApiKey = false, m_hasEmbeddingKey = false;
     bool m_restartRequired = false, m_restartAllowed = false;
     int m_activeCount = -1;

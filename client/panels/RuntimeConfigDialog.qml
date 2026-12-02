@@ -41,10 +41,26 @@ AppDialog {
         if (controller) draft = Object.assign({}, controller.fields)
     }
     function clearSecrets() { apiKey.text = ""; embeddingKey.text = "" }
-    function submit(action) {
+    function purposeName(purpose) {
+        return ({chat: "聊天", task: "任务", review: "审查", summary: "摘要", orchestration: "编排",
+                 analysis: "分析", implementation: "实现", repair: "修复", embedding: "Embedding",
+                 configuration: "配置"})[purpose] || purpose
+    }
+    function checkText(row) {
+        const kind = ({text: "普通文本", stream: "流式回答", tools: "工具调用", embedding: "Embedding"})[row.capability]
+        const roleNames = {root_cause_analyst: "根因", impact_test_analyst: "影响与测试", generalist: "通用"}
+        const purposes = (row.purposes || [row.purpose]).map(purpose => {
+            const roles = ((row.roles || {})[purpose] || []).filter(role => roleNames[role])
+            return purposeName(purpose) + (roles.length ? "（" + roles.map(role => roleNames[role]).join("、") + "）" : "")
+        }).join("、")
+        const source = ({primary: "主模型 ", fallback: "回退模型 "})[row.source] || ""
+        const model = row.model ? " · " + source + row.model : ""
+        return kind + " · " + purposes + model + " · " + (row.ok ? "通过" : "失败：" + (row.message || row.code))
+    }
+    function submit(action, capability) {
         if (!controller || controller.busy) return
         if (action === "save") controller.save(draft, apiKey.text, embeddingKey.text)
-        else controller.check(draft, apiKey.text, embeddingKey.text)
+        else controller.check(draft, apiKey.text, embeddingKey.text, capability)
         clearSecrets()
     }
     onOpened: {
@@ -225,6 +241,14 @@ AppDialog {
                 }
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            enabled: !!root.controller && !root.controller.busy && root.controller.available
+            Label { text: "连接检查"; color: Theme.secondary }
+            ActionButton { objectName: "runtimeConfigCheck"; text: "普通文本"; onClicked: root.submit("check", "text") }
+            ActionButton { objectName: "runtimeStreamCheck"; text: "流式回答"; onClicked: root.submit("check", "stream") }
+            ActionButton { objectName: "runtimeToolsCheck"; text: "工具调用"; onClicked: root.submit("check", "tools") }
+        }
         AppScrollView {
             id: feedback
             Layout.fillWidth: true
@@ -242,13 +266,23 @@ AppDialog {
                     color: root.controller && root.controller.errors.length ? Theme.danger : Theme.secondary
                 }
                 Repeater {
-                    model: root.controller ? root.controller.errors : []
+                    model: root.controller ? root.controller.checks : []
+                    delegate: Label {
+                        required property var modelData
+                        objectName: "runtimeCheck_" + modelData.capability + "_" + modelData.purpose
+                        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                        text: root.checkText(modelData)
+                        color: modelData.ok ? Theme.success : Theme.danger
+                    }
+                }
+                Repeater {
+                    model: root.controller ? root.controller.errors.filter(error =>
+                        !root.controller.checks.some(row => !row.ok && row.capability === error.capability
+                            && (row.purposes || [row.purpose]).indexOf(error.purpose) >= 0)) : []
                     delegate: Label {
                         required property var modelData
                         Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; color: Theme.danger
-                        text: ({chat: "聊天", task: "任务", review: "审查", summary: "摘要", orchestration: "编排",
-                                analysis: "分析", implementation: "实现", repair: "修复", embedding: "Embedding",
-                                configuration: "配置"}[modelData.purpose] || "配置") + "：" + (modelData.message || modelData.code || "操作失败")
+                        text: root.purposeName(modelData.purpose) + "：" + (modelData.message || modelData.code || "操作失败")
                     }
                 }
                 Repeater {
@@ -276,11 +310,6 @@ AppDialog {
                 enabled: !!root.controller && !root.controller.busy; onClicked: root.controller.load()
             }
             Item { Layout.fillWidth: true }
-            ActionButton {
-                objectName: "runtimeConfigCheck"; text: "检查连接"
-                enabled: !!root.controller && !root.controller.busy && root.controller.available
-                onClicked: root.submit("check")
-            }
             ActionButton {
                 objectName: "runtimeConfigSave"; text: "保存配置"; highlighted: true
                 enabled: !!root.controller && !root.controller.busy && root.controller.available

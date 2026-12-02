@@ -1,6 +1,8 @@
 #include "RuntimeConfigController.h"
 
+#include <QCryptographicHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
 
@@ -34,8 +36,9 @@ void RuntimeConfigController::configureHelper(const QString &configPath)
 void RuntimeConfigController::load() { request("load"); }
 void RuntimeConfigController::save(const QVariantMap &fields, const QString &key, const QString &embeddingKey)
 { request("save", fields, key, embeddingKey); }
-void RuntimeConfigController::check(const QVariantMap &fields, const QString &key, const QString &embeddingKey)
-{ request("check", fields, key, embeddingKey); }
+void RuntimeConfigController::check(const QVariantMap &fields, const QString &key, const QString &embeddingKey,
+                                    const QString &capability)
+{ request("check", fields, key, embeddingKey, capability); }
 void RuntimeConfigController::restart() { request("restart"); }
 
 void RuntimeConfigController::cancel()
@@ -44,7 +47,7 @@ void RuntimeConfigController::cancel()
 }
 
 void RuntimeConfigController::request(const QString &action, const QVariantMap &fields,
-                                      const QString &apiKey, const QString &embeddingKey)
+                                      const QString &apiKey, const QString &embeddingKey, const QString &capability)
 {
     if (busy()) return;
     if (!available()) configureHelper(m_configPath);
@@ -55,6 +58,21 @@ void RuntimeConfigController::request(const QString &action, const QVariantMap &
         body["fields"] = QJsonObject::fromVariantMap(fields);
         body["api_key"] = apiKey;
         body["embedding_api_key"] = embeddingKey;
+    }
+    // Compare the draft, revision and credentials without retaining the supplied keys.
+    if (action == "check") {
+        const auto context = QCryptographicHash::hash(QJsonDocument(body).toJson(QJsonDocument::Compact),
+                                                       QCryptographicHash::Sha256);
+        if (context != m_checkContext) m_checks.clear();
+        m_checkContext = context;
+        m_checks.removeIf([&capability](const QVariant &row) {
+            const auto kind = row.toMap().value("capability").toString();
+            return kind == capability || (capability == "text" && kind == "embedding");
+        });
+        body["capability"] = capability;
+    } else {
+        m_checks.clear();
+        m_checkContext.clear();
     }
     QPointer<RuntimeConfigController> guard(this);
     const auto message = m_helper.request(body, m_configPath);
@@ -97,6 +115,7 @@ void RuntimeConfigController::complete(const QString &action, const QJsonObject 
     if (response.value("active_count").isDouble()) m_activeCount = response.value("active_count").toInt(-1);
     m_message = response.value("notice").toString(); m_errors = response.value("errors").toArray().toVariantList();
     m_warnings = response.value("warnings").toArray().toVariantList();
+    if (action == "check") m_checks.append(response.value("checks").toArray().toVariantList());
     if (action == "load" || action == "save") m_loaded = true;
     const auto ok = response.value("ok").toBool();
     QPointer<RuntimeConfigController> guard(this);

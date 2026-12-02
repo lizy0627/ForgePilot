@@ -630,7 +630,8 @@ def test_saved_route_check_reports_only_independent_reviewer(tmp_path, entry, mo
                 assert not result["ok"]
                 assert [error["purpose"] for error in result["errors"]] == ["review"]
                 assert "HTTP 403" in result["errors"][0]["message"]
-                assert {check["purpose"] for check in result["checks"]} >= {"chat", "task", "summary"}
+                assert {purpose for check in result["checks"] if check["ok"]
+                        for purpose in check["purposes"]} == {"chat", "task", "summary"}
             else:
                 result = subprocess.run(["cmd.exe", "/d", "/c", str(ROOT / entry)], env=env, capture_output=True,
                                         stdin=subprocess.DEVNULL, timeout=45, creationflags=subprocess.CREATE_NO_WINDOW)

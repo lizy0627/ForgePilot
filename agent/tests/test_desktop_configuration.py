@@ -199,7 +199,10 @@ async def test_check_draft_uses_mock_transport_and_reports_exact_purpose_without
     result = await core.handle_request(config, {"action": "check",
         "fields": fields(task_model="draft-task", base_url="http://draft.invalid/v1"),
         "api_key": draft_key, "config_revision": state["config_revision"]}, transport=httpx.MockTransport(transport))
-    assert not result["ok"] and [item["purpose"] for item in result["errors"]] == ["task"]
+    assert not result["ok"]
+    assert [item["purpose"] for item in result["errors"]] == ["task", "orchestration", "analysis", "implementation", "repair"]
+    task = next(check for check in result["checks"] if check["purpose"] == "task")
+    assert task["roles"]["analysis"] == ["root_cause_analyst", "impact_test_analyst"]
     assert requests == ["chat-model", "draft-task", "summary-model", "review-model"]
     assert "HTTP 403" in result["errors"][0]["message"] and KEY not in json.dumps(result)
     assert draft_key not in json.dumps(result)
@@ -208,16 +211,96 @@ async def test_check_draft_uses_mock_transport_and_reports_exact_purpose_without
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool_reply,expected", [
+    ("text", False), ("wrong-name", False), ("wrong-arguments", False), ("valid", True)])
+async def test_capability_checks_use_independent_synthetic_requests(tmp_path, tool_reply, expected):
+    config = tmp_path / "config.json"
+    state = await core.handle_request(config, {"action": "load"})
+    draft = fields(chat_model="shared", task_model="shared", summary_model="shared",
+                   review_model="", task_model_family="", review_model_family="")
+    requests = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if payload["stream"]:
+            assert "tools" not in payload
+            chunk = {"choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+        message = {"role": "assistant", "content": "OK"}
+        finish = "stop"
+        if "tools" in payload and tool_reply != "text":
+            name = payload["tools"][0]["function"]["name"]
+            if tool_reply == "wrong-name":
+                name = "list_files"  # Even an accepted runtime alias differs from the requested literal.
+            arguments = {"path": "another-synthetic-path" if tool_reply == "wrong-arguments" else "forgepilot-probe"}
+            message = {"role": "assistant", "tool_calls": [{"id": "probe", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+            finish = "tool_calls"
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": finish}]})
+
+    for capability in ("text", "stream", "tools"):
+        result = await core.handle_request(config, {"action": "check", "capability": capability, "api_key": KEY,
+            "fields": draft, "config_revision": state["config_revision"]}, transport=httpx.MockTransport(respond))
+        assert result["ok"] is (expected or capability != "tools")
+        assert {"text": "普通文本", "stream": "流式回答", "tools": "工具调用"}[capability] in result["notice"]
+        row, = result["checks"]
+        assert row["capability"] == capability and row["ok"] == result["ok"]
+        assert row["purposes"] == ["chat", "task", "summary"]
+        assert row["source"] == "primary" and row["model"] == "shared"
+        if not expected and capability == "tools":
+            assert row["code"] == "llm_tool_schema" and row["message"]
+    assert len(requests) == 3
+    assert [request["stream"] for request in requests] == [False, True, False]
+    assert ["tools" in request for request in requests] == [False, False, True]
+    assert all(len(request["messages"]) == 1 for request in requests)
+    assert not config.exists()
+
+
+@pytest.mark.asyncio
+async def test_stream_probe_respects_profile_capabilities_and_rejects_partial_answers(tmp_path):
+    config = tmp_path / "config.json"
+    models = tmp_path / "profiles.json"
+    profile = {"family": "local", "model": "shared", "base_url": "http://unused.invalid/v1",
+               "api_key_ref": "env:FORGEPILOT_API_KEY"}
+    models.write_text(json.dumps({"profiles": [{**profile, "profile_id": "streaming"},
+        {**profile, "profile_id": "plain", "supports_streaming": False}], "routes": [
+            {"route_id": "chat", "primary": "streaming"}, {"route_id": "task", "primary": "plain"},
+            {"route_id": "summary", "primary": "streaming"}]}), encoding="utf-8")
+    config.write_text(json.dumps({"base_url": profile["base_url"], "model": "shared", "port": 8765,
+                                 "server_args": ["--model-config", str(models)]}), encoding="utf-8")
+    state = await core.handle_request(config, {"action": "load"})
+    requests = []
+
+    def truncated(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              text='data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n')
+
+    result = await core.handle_request(config, {"action": "check", "fields": state["fields"], "api_key": KEY,
+        "capability": "stream", "config_revision": state["config_revision"]}, transport=httpx.MockTransport(truncated))
+    stream, plain = result["checks"]
+    assert not result["ok"] and not stream["ok"] and not plain["ok"]
+    assert stream["purposes"] == ["chat", "summary"] and stream["code"] == "llm_protocol"
+    assert plain["purposes"] == ["task"] and plain["code"] == "llm_config"
+    assert "source" not in plain and "model" not in plain
+    assert len(requests) == 1 and requests[0]["stream"]
+
+
+@pytest.mark.asyncio
 async def test_saved_check_uses_each_roles_resolved_fallback(tmp_path):
     config = tmp_path / "config.json"
     models = tmp_path / "manual.json"
     profile = {"family": "local", "model": "same-name", "api_key_ref": "env:FORGEPILOT_API_KEY"}
     models.write_text(json.dumps({
-        "profiles": [{**profile, "profile_id": name, "base_url": f"http://{name}.invalid/v1"}
+        "profiles": [{**profile, "profile_id": name, "base_url": f"http://{name}.invalid/v1",
+                      "model": "fallback-model" if name == "backup" else "same-name"}
                      for name in ("main", "backup", "analyst")],
         "routes": [{"route_id": purpose, "primary": "main", "fallback": "backup"}
                    for purpose in ("chat", "task", "summary")] + [
-                       {"route_id": "analysis", "role": "root_cause_analyst", "primary": "main", "fallback": "analyst"}],
+                       {"route_id": "analysis", "role": "root_cause_analyst", "primary": "main", "fallback": "analyst"},
+                       {"route_id": "analysis", "role": "impact_test_analyst", "primary": "main", "fallback": "backup"}],
     }), encoding="utf-8")
     config.write_text(json.dumps({"base_url": "http://unused.invalid", "port": 8765, "model": "unused",
                                  "server_args": ["--model-config", str(models)]}), encoding="utf-8")
@@ -233,7 +316,21 @@ async def test_saved_check_uses_each_roles_resolved_fallback(tmp_path):
     result = await core.handle_request(config, {"action": "check", "fields": state["fields"],
         "config_revision": state["config_revision"]}, transport=httpx.MockTransport(respond))
     assert [item["purpose"] for item in result["errors"]] == ["analysis"]
-    assert {item["purpose"] for item in result["checks"]} == {"chat", "task", "summary"}
+    shared, analysis = result["checks"]
+    assert shared == {"purpose": "chat", "purposes": ["chat", "task", "summary", "analysis"], "capability": "text",
+                      "roles": {"analysis": ["impact_test_analyst"]},
+                      "ok": True, "source": "fallback", "model": "fallback-model"}
+    assert analysis["purposes"] == ["analysis"] and not analysis["ok"] and analysis["source"] == "fallback"
+    assert analysis["roles"] == {"analysis": ["root_cause_analyst"]}
+    assert calls == ["main.invalid", "backup.invalid", "main.invalid", "analyst.invalid"]
+
+    calls.clear()
+    tools = await core.handle_request(config, {"action": "check", "capability": "tools", "fields": state["fields"],
+        "config_revision": state["config_revision"]}, transport=httpx.MockTransport(respond))
+    failed, analyst = tools["checks"]
+    assert not failed["ok"] and failed["code"] == "llm_tool_schema"
+    assert failed["source"] == "fallback" and failed["model"] == "fallback-model"
+    assert not analyst["ok"] and analyst["code"] == "llm_http"
     assert calls == ["main.invalid", "backup.invalid", "main.invalid", "analyst.invalid"]
 
 
@@ -275,7 +372,8 @@ async def test_legacy_key_is_loaded_without_rewriting_file_and_new_pointer_is_at
                                                       "finish_reason": "stop"}]})
     checked = await core.handle_request(config, {"action": "check", "fields": state["fields"],
         "config_revision": state["config_revision"]}, transport=httpx.MockTransport(respond))
-    assert checked["ok"] and {check["purpose"] for check in checked["checks"]} == {"chat", "task", "summary"}
+    assert checked["ok"] and checked["checks"] == [{"purposes": ["chat", "task", "summary"], "purpose": "chat",
+        "capability": "text", "model": "legacy", "source": "primary", "ok": True, "roles": {}}]
     assert requests == ["legacy"]
     result = await save(config, values=state["fields"], key="")
     assert result["ok"] and result["configured"] and legacy.read_bytes() == old
