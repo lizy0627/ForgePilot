@@ -17,6 +17,9 @@ from .process import ProcessResult, executable as resolve_executable, run_proces
 from .repository import is_link, opened_path
 
 
+GIT_OUTPUT_LIMIT = 16 * 1024 * 1024
+
+
 def _git_prefix(executable, root, git_dir=None, *, checkout_eol=False):
     prefix = [executable, "--no-optional-locks", "--no-pager", "-C", str(root),
               "--work-tree=" + str(root)]
@@ -64,7 +67,7 @@ def _driver_overrides(result):
     return options
 
 
-def _run_sync(argv, cwd, *, data=b"", env=None, timeout=30, output_limit=16 * 1024 * 1024,
+def _run_sync(argv, cwd, *, data=b"", env=None, timeout=30, output_limit=GIT_OUTPUT_LIMIT,
               read_checkout_config=False):
     """Bounded shell-free pipe runner; drain both outputs and kill on overflow."""
     environment = safe_environment()
@@ -270,7 +273,7 @@ class SafeGit:
         return directories
 
     def run(self, args: list[str], *, data=b"", allowed=(0,), env=None,
-            checkout_eol=False, checkout_root=None) -> ProcessResult:
+            checkout_eol=False, checkout_root=None, output_limit=GIT_OUTPUT_LIMIT) -> ProcessResult:
         from .workspace_safety import Guard, _identity, _open_nofollow, _same_path, _windows_directory_handles
         if (not isinstance(args, list) or not args or not all(isinstance(v, str) and "\0" not in v for v in args)
                 or not isinstance(data, bytes)):
@@ -361,7 +364,7 @@ class SafeGit:
             if checkout_root is not None:
                 prefix += ["--work-tree=" + str(checkout_guard.root)]
             self._check()
-            result = _run_sync(prefix + args, self.root, data=data, env=environment)
+            result = _run_sync(prefix + args, self.root, data=data, env=environment, output_limit=output_limit)
             self._check()
             self._administration_directories()
             if result.truncated:

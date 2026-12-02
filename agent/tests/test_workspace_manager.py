@@ -13,6 +13,7 @@ import pytest
 from forgepilot.errors import ForgePilotError
 from forgepilot.orchestration.workspace import WorkspaceBackend
 from forgepilot.workspace_manager import WorkspaceManager
+from forgepilot.workspace_safety import MAX_FILE_BYTES, MAX_TOTAL_BYTES
 
 
 def git(git_exe, root, *args, allowed=(0,)):
@@ -26,14 +27,19 @@ def git(git_exe, root, *args, allowed=(0,)):
     return result.stdout
 
 
-@pytest.fixture
-def committed_repo(tmp_path, git_exe):
+def init_repo(tmp_path, git_exe):
     root = tmp_path / "用户 source with spaces"
     root.mkdir()
     git(git_exe, root, "init", "-q", "-b", "main")
     git(git_exe, root, "config", "user.name", "Repository User")
     git(git_exe, root, "config", "user.email", "user@example.invalid")
     git(git_exe, root, "config", "core.autocrlf", "false")
+    return root
+
+
+@pytest.fixture
+def committed_repo(tmp_path, git_exe):
+    root = init_repo(tmp_path, git_exe)
     (root / "source.txt").write_bytes(b"original source\n")
     (root / "other.txt").write_bytes(b"unselected original\n")
     (root / "data.bin").write_bytes(b"\x00original\xff")
@@ -79,6 +85,67 @@ def user_state(git_exe, root):
         "files": {str(path.relative_to(root)): path.read_bytes()
                   for path in root.rglob("*") if path.is_file() and ".git" not in path.parts},
     }
+
+
+def test_twenty_mib_workspace_and_checkpoint_match_each_blob(manager, tmp_path, git_exe):
+    root = init_repo(tmp_path, git_exe)
+    hashes = {}
+    for index in range(20):
+        name = f"file-{index:02}.bin"
+        data = bytes([index]) * (1024 * 1024)
+        (root / name).write_bytes(data)
+        hashes[name] = sha256(data).hexdigest()
+    git(git_exe, root, "add", "--all")
+    git(git_exe, root, "commit", "-qm", "20 MiB baseline")
+
+    state = create(manager, root)
+    snapshot = manager.inspect_task("task-1")
+    assert dict(snapshot.file_hashes) == hashes
+    approve(manager)
+    saved = checkpoint(manager, checkpoint_id="large-tree")
+    assert saved.head_commit != state["base_ref"]
+    assert dict(saved.file_hashes) == hashes
+    manager.verify_checkpoint(manager.record("task-1"), "large-tree", saved.head_commit, hashes)
+
+
+def test_single_blob_at_file_limit_fits_with_batch_header(manager, tmp_path, git_exe):
+    root = init_repo(tmp_path, git_exe)
+    data = b"a" * MAX_FILE_BYTES
+    (root / "limit.bin").write_bytes(data)
+    git(git_exe, root, "add", "--all")
+    git(git_exe, root, "commit", "-qm", "exact file limit")
+
+    state = create(manager, root)
+    assert sha256((Path(state["worktree_path"]) / "limit.bin").read_bytes()).digest() == sha256(data).digest()
+
+
+def test_single_blob_one_byte_over_limit_reports_file_size(manager, tmp_path, git_exe):
+    root = init_repo(tmp_path, git_exe)
+    (root / "large.bin").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+    git(git_exe, root, "add", "--all")
+    git(git_exe, root, "commit", "-qm", "oversize file")
+    with pytest.raises(ForgePilotError, match="workspace_limit: Commit file exceeds"):
+        create(manager, root)
+
+
+def test_commit_tree_limit_counts_each_path_to_a_shared_blob(manager, tmp_path, git_exe):
+    root = init_repo(tmp_path, git_exe)
+    (root / "file-0.bin").write_bytes(b"x" * MAX_FILE_BYTES)
+    (root / "extra.bin").write_bytes(b"x")
+    git(git_exe, root, "add", "--all")
+    blob = git(git_exe, root, "rev-parse", ":file-0.bin").decode().strip()
+    # Build a real tree of 128 MiB + 1 byte without writing the shared blob eight times.
+    for index in range(1, MAX_TOTAL_BYTES // MAX_FILE_BYTES):
+        git(git_exe, root, "update-index", "--add", "--cacheinfo", f"100644,{blob},file-{index}.bin")
+    git(git_exe, root, "commit", "-qm", "oversize tree")
+    with pytest.raises(ForgePilotError, match="workspace_limit: Commit tree exceeds"):
+        create(manager, root)
+
+
+def test_commit_tree_file_count_is_still_bounded(manager, committed_repo, monkeypatch):
+    monkeypatch.setattr("forgepilot.workspace_manager.MAX_FILES", 2)
+    with pytest.raises(ForgePilotError, match="workspace_limit: Commit contains too many files"):
+        create(manager, committed_repo)
 
 
 def test_creates_selected_committed_base_detached_before_plan_approval(manager, committed_repo, git_exe):

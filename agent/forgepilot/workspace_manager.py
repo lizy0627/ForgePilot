@@ -18,11 +18,12 @@ from uuid import uuid4
 
 from .errors import ForgePilotError
 from .path_identity import path_key, path_within, same_path
-from .git import SafeGit
+from .git import GIT_OUTPUT_LIMIT, SafeGit
 from .process import executable
 from .repository import Repository, excluded
 from .orchestration.workspace import WorkspaceSnapshot
 from .workspace_safety import (
+    MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES,
     Guard, WriterLease, manifest, validate_relative, remove_worktree_files, remove_worktree_registration,
     _exists,
 )
@@ -689,35 +690,63 @@ class WorkspaceManager(DeliveryMixin):
             return self._snapshot(state)
 
     @staticmethod
-    def _tree_bytes(git, commit):
-        raw = git.run(["ls-tree", "-r", "-z", commit]).stdout
-        entries = []
-        for row in raw.split(b"\0"):
+    def _tree_blob_batches(git, commit):
+        """Preflight every path and size before requesting any blob contents."""
+        raw = git.run(["ls-tree", "-r", "-z", "-l", commit]).stdout
+        batches = []
+        batch = []
+        batch_bytes = total_bytes = 0
+        for count, row in enumerate(raw.split(b"\0"), 1):
             if not row:
                 continue
             header, path = row.split(b"\t", 1)
-            mode, kind, oid = header.split()
+            mode, kind, oid, size_text = header.split()
             name = validate_relative(path.decode("utf-8", errors="strict"))
             if mode not in {b"100644", b"100755"} or kind != b"blob":
                 raise ForgePilotError("checkpoint_integrity", "Checkpoint contains a link or submodule")
-            entries.append((name, oid))
-        if len(entries) > 2000:
-            raise ForgePilotError("workspace_limit", "Commit contains too many files")
-        response = git.run(["cat-file", "--batch"], data=b"".join(oid + b"\n" for _, oid in entries)).stdout if entries else b""
-        result, offset = {}, 0
-        for name, oid in entries:
-            end = response.find(b"\n", offset)
-            header = response[offset:end].split() if end >= 0 else []
-            if len(header) != 3 or header[:2] != [oid, b"blob"] or not header[2].isdigit():
-                raise ForgePilotError("checkpoint_integrity", "Git object batch is incomplete")
-            size = int(header[2])
-            offset = end + 1
-            if size > 16_777_216 or response[offset + size:offset + size + 1] != b"\n":
-                raise ForgePilotError("workspace_limit", "Commit file exceeds the safe byte limit")
-            result[name] = response[offset:offset + size]
-            offset += size + 1
-        if offset != len(response):
-            raise ForgePilotError("checkpoint_integrity", "Git object batch contains unexpected data")
+            if count > MAX_FILES:
+                raise ForgePilotError("workspace_limit", f"Commit contains too many files (limit {MAX_FILES})")
+            if not size_text.isdigit():
+                raise ForgePilotError("checkpoint_integrity", "Git blob size is unavailable")
+            size = int(size_text)
+            if size > MAX_FILE_BYTES:
+                raise ForgePilotError("workspace_limit", f"Commit file exceeds the safe byte limit ({MAX_FILE_BYTES}): {name}")
+            total_bytes += size
+            if total_bytes > MAX_TOTAL_BYTES:
+                raise ForgePilotError("workspace_limit", f"Commit tree exceeds the safe byte limit ({MAX_TOTAL_BYTES})")
+
+            # cat-file emits "<oid> blob <size>\n", the payload, and a final LF.
+            batch_header = oid + b" blob " + size_text + b"\n"
+            record_bytes = len(batch_header) + size + 1
+            if batch and batch_bytes + record_bytes > GIT_OUTPUT_LIMIT:
+                batches.append((batch, batch_bytes))
+                batch = []
+                batch_bytes = 0
+            batch.append((name, oid, batch_header, size))
+            batch_bytes += record_bytes
+        if batch:
+            batches.append((batch, batch_bytes))
+        return batches
+
+    @staticmethod
+    def _tree_bytes(git, commit):
+        result = {}
+        for batch, batch_bytes in WorkspaceManager._tree_blob_batches(git, commit):
+            request = b"".join(oid + b"\n" for _, oid, _, _ in batch)
+            # A single maximum-sized blob also needs room for its framing.
+            response = git.run(["cat-file", "--batch"], data=request, output_limit=batch_bytes).stdout
+            offset = 0
+            for name, _, header, size in batch:
+                if not response.startswith(header, offset):
+                    raise ForgePilotError("checkpoint_integrity", "Git object batch header differs from the tree")
+                start = offset + len(header)
+                end = start + size
+                if response[end:end + 1] != b"\n":
+                    raise ForgePilotError("checkpoint_integrity", "Git object batch is incomplete")
+                result[name] = response[start:end]
+                offset = end + 1
+            if offset != len(response):
+                raise ForgePilotError("checkpoint_integrity", "Git object batch contains unexpected data")
         # Reuse the complete snapshot grammar for case and path collisions.
         from .orchestration.workspace import _manifest
         _manifest({name: sha256(data).hexdigest() for name, data in result.items()})
