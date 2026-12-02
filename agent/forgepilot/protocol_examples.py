@@ -157,6 +157,7 @@ def _mission_create_contract_cases(create, selected):
              use_rag=True, selected_skills=selected, baseline_paths=["src/main.cpp"],
              preview_token="a" * 64, baseline_confirmed=True, configure_preset="debug",
              build_preset="debug-build", test_preset="debug-test"),
+        case("confirm_initialization", True, preview_token="b" * 64, initialization_confirmed=True),
         case("english_locale", True, language="en-US"),
         case("three_letter_language", True, language="eng"),
         case("invalid_language", False, language="en-us"),

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import threading
+from tempfile import TemporaryDirectory
 from typing import TypedDict
 from uuid import uuid4
 
@@ -40,6 +41,7 @@ MESSAGES = {
 }
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _HASH = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_NO_INDEX_PREVIEW = object()
 
 
 def _id(value):
@@ -56,6 +58,21 @@ def _json(value):
 def _identity(path):
     info = Path(path).lstat()
     return [info.st_dev, info.st_ino]
+
+
+def resolve_base_ref(git, base_ref):
+    if (not isinstance(base_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,254}", base_ref)
+            or ".." in base_ref or "@{" in base_ref):
+        raise ForgePilotError("workspace_base", "Select a local committed ref")
+    commit = git.run(["rev-parse", "--verify", "--end-of-options", base_ref + "^{commit}"]).stdout.decode().strip()
+    if not _HASH.fullmatch(commit):
+        raise ForgePilotError("workspace_base", "Base ref must resolve to a commit")
+    return commit
+
+
+def repository_id_for(common):
+    # Preserve the original lease namespace, including Windows separators.
+    return sha256(path_key(str(common)).replace("/", os.sep).encode()).hexdigest()[:24]
 
 
 class SourceBaselineView(TypedDict):
@@ -173,7 +190,7 @@ class WorkspaceManager(DeliveryMixin):
         before = self._head(git)
         if git.run(["ls-files", "--unmerged", "-z"]).stdout:
             raise ForgePilotError("workspace_conflict", "Unresolved conflicts require user action")
-        branch = git.run(["symbolic-ref", "-q", "--short", "HEAD"], allowed=(0, 1)).stdout.decode().strip() or None
+        branch = git.current_branch()
         if branch != state["branch"]:
             raise ForgePilotError("workspace_head", "Task branch changed outside WorkspaceManager")
         files = manifest(Path(state["worktree_path"]))
@@ -238,9 +255,6 @@ class WorkspaceManager(DeliveryMixin):
             return None
         if dirty_strategy not in {"head", "copy_diff"}:
             raise ForgePilotError("workspace_strategy", "Choose HEAD, approved selected diff, or cancel")
-        if (not isinstance(base_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,254}", base_ref)
-                or ".." in base_ref or "@{" in base_ref):
-            raise ForgePilotError("workspace_base", "Select a local committed ref")
         main_guard = Guard(repository_path)
         main = main_guard.root
         if path_within(main, self.root) or path_within(self.root, main):
@@ -249,16 +263,14 @@ class WorkspaceManager(DeliveryMixin):
         common = git.common_dir
         # Retain native separators in durable IDs so existing ASCII/Chinese
         # repositories keep their lease namespace after the Unicode key fix.
-        repository_id = sha256(path_key(str(common)).replace("/", os.sep).encode()).hexdigest()[:24]
+        repository_id = repository_id_for(common)
         with WriterLease(self.root, repository_id, task_id):
             if self.guard.path(self._state_path(task_id), missing=True).exists():
                 raise ForgePilotError("workspace_exists", "Task already has a workspace")
-            commit = git.run(["rev-parse", "--verify", "--end-of-options", base_ref + "^{commit}"]).stdout.decode().strip()
-            if not _HASH.fullmatch(commit):
-                raise ForgePilotError("workspace_base", "Base ref must resolve to a commit")
+            commit = resolve_base_ref(git, base_ref)
             tree_files = self._tree_bytes(git, commit)
             source_head = self._head(git)
-            branch = git.run(["symbolic-ref", "-q", "--short", "HEAD"], allowed=(0, 1)).stdout.decode().strip() or None
+            branch = git.current_branch()
             self.guard.mkdir(f"worktrees/{repository_id}")
             relative = f"worktrees/{repository_id}/{task_id}"
             destination = self.guard.path(relative, missing=True)
@@ -410,45 +422,124 @@ class WorkspaceManager(DeliveryMixin):
         """Read source identity and selectable final working bytes without staging it."""
         with self._operation(task_id) as state:
             git = self._git(state, main=True)
-            repo = Repository(Path(state["repository_path"]), "")
-            selected = sorted({self._baseline_path(repo, path) for path in paths})
-            source = Guard(state["repository_path"])
-            head = self._head(git)
-            files, total = {}, 0
-            for path in selected:
-                data = source.read(path, max_bytes=16_777_216) if source.path(path, missing=True).exists() else None
-                total += len(data) if data is not None else 0
-                if total > 16_777_216:
-                    raise ForgePilotError("workspace_limit", "Selected baseline exceeds the 16 MiB source preview limit")
-                files[path] = data
-            dirty = set(git.run(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).stdout.decode("utf-8").split("\0"))
-            dirty.update(git.run(["ls-files", "--others", "--exclude-standard", "-z"]).stdout.decode("utf-8").split("\0"))
-            # This common local preset is the only ignored-file exception. Its
-            # bytes are never included unless the user selects and confirms it.
-            user_presets = {"CMakeUserPresets.json"}
-            for name in (*state["expected_files"], *selected):
-                path = Path(name)
-                if path.name == "CMakeLists.txt" and not any(excluded(part) for part in path.parent.parts):
-                    user_presets.add(path.with_name("CMakeUserPresets.json").as_posix())
-            for name in user_presets:
-                if (source.path(name, missing=True).is_file()
-                        and git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", name]).stdout):
-                    source.read(name, max_bytes=16_777_216)
-                    dirty.add(name)
-            visible = []
-            for path in sorted(dirty - {""}):
-                if path not in user_presets and any(excluded(part) for part in path.replace("\\", "/").split("/")):
-                    continue
-                try:
-                    visible.append(self._baseline_path(repo, path))
-                except ForgePilotError as exc:
-                    if exc.code not in {"repository_path", "repository_boundary"}:
-                        raise
-            if self._head(git) != head:
-                raise ForgePilotError("baseline_changed", "Source HEAD changed; preview again")
-            return {"source_head": head, "files": files, "changed_files": visible,
-                    "file_hashes": {path: sha256(data).hexdigest() if data is not None else None
-                                    for path, data in files.items()}}
+            return self.committed_source_view(git, state["expected_files"], paths)
+
+    def committed_source_view(self, git, tree_names, paths) -> SourceBaselineView:
+        repo = Repository(Path(git.root), "")
+        selected = sorted({self._baseline_path(repo, path) for path in paths})
+        source = Guard(git.root)
+        head = self._head(git)
+        files, total = {}, 0
+        for path in selected:
+            data = source.read(path, max_bytes=16_777_216) if source.path(path, missing=True).exists() else None
+            total += len(data) if data is not None else 0
+            if total > 16_777_216:
+                raise ForgePilotError("workspace_limit", "Selected baseline exceeds the 16 MiB source preview limit")
+            files[path] = data
+        dirty = set(git.run(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).stdout.decode("utf-8").split("\0"))
+        dirty.update(git.run(["ls-files", "--others", "--exclude-standard", "-z"]).stdout.decode("utf-8").split("\0"))
+        # This common local preset is the only ignored-file exception. Its
+        # bytes are never included unless the user selects and confirms it.
+        user_presets = {"CMakeUserPresets.json"}
+        for name in (*tree_names, *selected):
+            path = Path(name)
+            if path.name == "CMakeLists.txt" and not any(excluded(part) for part in path.parent.parts):
+                user_presets.add(path.with_name("CMakeUserPresets.json").as_posix())
+        for name in user_presets:
+            if (source.path(name, missing=True).is_file()
+                    and git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", name]).stdout):
+                source.read(name, max_bytes=16_777_216)
+                dirty.add(name)
+        visible = []
+        for path in sorted(dirty - {""}):
+            if path not in user_presets and any(excluded(part) for part in path.replace("\\", "/").split("/")):
+                continue
+            try:
+                visible.append(self._baseline_path(repo, path))
+            except ForgePilotError as exc:
+                if exc.code not in {"repository_path", "repository_boundary"}:
+                    raise
+        if self._head(git) != head:
+            raise ForgePilotError("baseline_changed", "Source HEAD changed; preview again")
+        return {"source_head": head, "files": files, "changed_files": visible,
+                "file_hashes": {path: sha256(data).hexdigest() if data is not None else None
+                                for path, data in files.items()}}
+
+    def freeze_start_files(self, task_id, hashes, *, expected_index_hash=_NO_INDEX_PREVIEW):
+        """Freeze confirmed working bytes in the detached task tree, preserving the source index."""
+        from .agents.project_context import is_starter_path
+        from .start_state import source_file_hashes
+        with self._operation(task_id) as state:
+            before = self._assert_expected(state, self._snapshot(state))
+            if state["branch"] is not None or state.get("intent") or state.get("checkpoints"):
+                raise ForgePilotError("baseline_state", "Confirm the initial files before analysis")
+            source = self._git(state, main=True)
+            source_files = source_file_hashes(source)
+            source_index = self._stage_entries(source)
+            def source_matches():
+                branch = source.current_branch()
+                if expected_index_hash is not _NO_INDEX_PREVIEW:
+                    index = source.git_guard
+                    digest = sha256(index.read("index")).hexdigest() if index.path("index", missing=True).exists() else None
+                    if digest != expected_index_hash:
+                        return False
+                return branch == state["target_branch"] and self._head(source) == state["source_head"]
+            if source_files != hashes or not source_matches():
+                raise ForgePilotError("baseline_changed", "Initial files, branch or staging area changed; preview again")
+            if any(excluded(part) for name in hashes for part in Path(name).parts):
+                raise ForgePilotError("baseline_paths", "The initial inventory contains an excluded file")
+            git = self._git(state)
+            if dict(before.file_hashes) != hashes:
+                entries = []
+                old_entries = self._stage_entries(git)
+                for name in sorted(hashes):
+                    data = source.guard.read(name)
+                    if sha256(data).hexdigest() != hashes[name]:
+                        raise ForgePilotError("baseline_changed", "Initial file changed while copying")
+                    if before.file_hashes.get(name) != hashes[name]:
+                        parent = Path(name).parent.as_posix()
+                        if parent != ".":
+                            git.guard.mkdir(parent)
+                        git.guard.write(name, data, overwrite=name in before.file_hashes)
+                    oid = git.run(["hash-object", "-w", "--no-filters", "--stdin"], data=data).stdout.strip()
+                    mode = old_entries.get(name, "H 100644").split()[1]
+                    entries.append(mode.encode() + b" " + oid + b"\t" + name.encode() + b"\0")
+                for name in set(before.file_hashes) - hashes.keys():
+                    git.guard.unlink(name, before.file_hashes[name])
+                git.run(["read-tree", "--empty"])
+                git.run(["update-index", "-z", "--index-info"], data=b"".join(entries))
+                tree = git.run(["write-tree"]).stdout.decode().strip()
+                commit = self._commit(git, tree, before.head_commit, "forgepilot(source): confirmed initial files")
+                self._verify_commit(state, commit, hashes)
+                git.run(["update-ref", "--no-deref", "HEAD", commit, before.head_commit])
+                state["source_base_ref"] = state["base_ref"]
+                state["base_ref"] = commit
+            after = self._snapshot(state)
+            if (dict(after.file_hashes) != hashes or source_file_hashes(source) != hashes
+                    or self._stage_entries(source) != source_index or not source_matches()):
+                raise ForgePilotError("baseline_changed", "Initial files or index changed; preview again")
+            state["initial_files"] = dict(hashes)
+            if all(is_starter_path(path) for path in hashes):
+                state["starter_source"] = {"files": dict(hashes), "index": source_index}
+            self._set_expected(state, after)
+            self._save(state)
+            return after
+
+    def selected_patch(self, git, head, selected):
+        """Build a Git-compatible patch in a private index and object store."""
+        with TemporaryDirectory(dir=self.root) as temporary:
+            scratch = Guard(temporary)
+            scratch.mkdir("objects")
+            env = {"GIT_INDEX_FILE": str(scratch.root / "index")}
+            git.run(["read-tree", head], env=env, private_objects=True)
+            user_presets = [path for path in selected if Path(path).name == "CMakeUserPresets.json"]
+            regular = [path for path in selected if path not in user_presets]
+            if regular:
+                git.run(["add", "--all", "--", *regular], env=env, private_objects=True)
+            if user_presets:
+                git.run(["add", "--force", "--all", "--", *user_presets], env=env, private_objects=True)
+            return git.run(["diff", "--cached", "--binary", "--full-index", "--no-ext-diff",
+                             "--no-textconv", "--no-color", head, "--", *selected], env=env, private_objects=True).stdout
 
     def prepare_baseline(self, task_id, paths):
         with self._operation(task_id) as state:
@@ -466,25 +557,7 @@ class WorkspaceManager(DeliveryMixin):
                 return {p: sha256(source.read(p, max_bytes=16_777_216)).hexdigest()
                         if source.path(p, missing=True).exists() else None for p in selected}
             before = selected_hashes()
-            # A private index produces a patch of final working bytes, without changing
-            # the user's real index, staged changes, stash, files or current branch.
-            relative = f"tasks/{task_id}-{uuid4().hex}.index"
-            index = self.guard.path(relative, missing=True)
-            env = {"GIT_INDEX_FILE": str(index)}
-            try:
-                git.run(["read-tree", head], env=env)
-                user_presets = [path for path in selected if Path(path).name == "CMakeUserPresets.json"]
-                regular = [path for path in selected if path not in user_presets]
-                if regular:
-                    git.run(["add", "--all", "--", *regular], env=env)
-                if user_presets:
-                    git.run(["add", "--force", "--all", "--", *user_presets], env=env)
-                patch = git.run(["diff", "--cached", "--binary", "--full-index", "--no-ext-diff",
-                                 "--no-textconv", "--no-color", head, "--", *selected], env=env).stdout
-            finally:
-                # Only this exact private index may be removed; never the source index.
-                if self.guard.path(relative, missing=True).exists():
-                    self.guard.unlink(relative, sha256(self.guard.read(relative)).hexdigest())
+            patch = self.selected_patch(git, head, selected)
             if self._head(git) != head or before != selected_hashes():
                 raise ForgePilotError("baseline_changed", "Selected source files or HEAD changed while generating patch")
             artifact = self._artifact(state, "baseline.patch", patch)
@@ -613,7 +686,17 @@ class WorkspaceManager(DeliveryMixin):
             if state["branch"] is None:
                 raise ForgePilotError("workspace_approval", "Plan approval is required before checkpoint commits")
             git = self._git(state)
-            git.run(["add", "--all", "--", "."])
+            if "starter_source" in state:
+                starters = state["starter_source"]["files"]
+                if any(current.file_hashes.get(path) != digest for path, digest in starters.items()):
+                    raise ForgePilotError("workspace_scope", "The plan must preserve the confirmed starter files")
+                # Keep the exact original blobs even if clean filters would normalize their bytes.
+                tracked = self._stage_entries(git)
+                generated = sorted((tracked.keys() | current.file_hashes.keys()) - starters.keys())
+                if generated:
+                    git.run(["add", "--force", "--all", "--", *generated])
+            else:
+                git.run(["add", "--all", "--", "."])
             if self._snapshot(state) != current:
                 raise ForgePilotError("workspace_changed", "Worktree changed while preparing checkpoint")
             tree = git.run(["write-tree"]).stdout.decode().strip()
@@ -652,7 +735,8 @@ class WorkspaceManager(DeliveryMixin):
             # Git status can hide edits behind assume-unchanged/skip-worktree.
             # A validator certifies exact committed bytes, independent of flags.
             self._verify_commit(state, current.head_commit, current.file_hashes)
-            if self._git(state).run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]).stdout:
+            git = self._git(state)
+            if self._checkpoint_dirty(state, git, current.head_commit, include_ignored=False):
                 raise ForgePilotError("workspace_dirty", "Validation must refer to a committed clean worktree")
             state["validated_commit"], state["validated_files"] = current.head_commit, dict(current.file_hashes)
             self._save(state)

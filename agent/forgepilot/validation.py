@@ -382,8 +382,9 @@ class ValidationService:
                         or approval_checkpoint.task_id != task_id
                         or approval_checkpoint.workspace_id != record["workspace_id"]
                         or project_context.base_commit != record["base_ref"]
-                        or approval_checkpoint.file_hashes or expected.file_hashes):
-                    raise ForgePilotError("validation_policy", "Bootstrap requires its approved empty source baseline")
+                        or dict(approval_checkpoint.file_hashes) != project_context.initial_file_hashes
+                        or dict(expected.file_hashes) != project_context.initial_file_hashes):
+                    raise ForgePilotError("validation_policy", "Bootstrap requires its approved source baseline and starter file hashes")
             if self.integrity_task_spec is not None and (
                     self.integrity_task_spec.task_type != spec.task_type or
                     self.integrity_task_spec.test_files_to_modify !=

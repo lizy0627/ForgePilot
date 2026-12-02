@@ -196,14 +196,14 @@ async def test_changed_before_submission_discards_pending_preview_and_repreviews
             preview = await client.post("/api/v2/missions/preview", json=source)
             assert preview.status_code == 200, preview.text
             token = preview.json()["preview_token"]
-            worktree = Path(case.manager.record(host._previews[token].task_id)["worktree_path"])
+            task_record = case.manager.root / "tasks" / (host._previews[token].task_id + ".json")
             current = upgrade(host.store, selected)
             stale = await client.post("/api/v2/missions", json=request_for(case) | {
                 "selected_skills": [selected], "preview_token": token})
             assert stale.status_code == 409 and stale.json()["error"]["code"] == "skill_selection_changed"
-            assert token in host._previews and worktree.exists() and host.list_page()["total"] == 0
+            assert token in host._previews and not task_record.exists() and host.list_page()["total"] == 0
             assert (await client.delete(f"/api/v2/missions/previews/{token}")).status_code == 200
-            assert token not in host._previews and not worktree.exists()
+            assert token not in host._previews and not task_record.exists()
 
             renewed = await client.post("/api/v2/missions/preview", json=source)
             assert renewed.status_code == 200, renewed.text
@@ -235,10 +235,12 @@ async def test_changed_during_admission_rolls_back_graph_and_preview(
             preview = await client.post("/api/v2/missions/preview", json={"repository_path": str(case.root)})
             token = preview.json()["preview_token"]
             tid = host._previews[token].task_id
-            worktree = Path(case.manager.record(tid)["worktree_path"])
+            worktree = None
             admit = host.store.missions.admit_mission
 
             def race(*args, **kwargs):
+                nonlocal worktree
+                worktree = Path(case.manager.record(tid)["worktree_path"])
                 assert host.graphs.snapshot(tid) and worktree.exists()
                 if change == "disable":
                     host.store.skills.disable(first["skill_id"], expected_revision=1)

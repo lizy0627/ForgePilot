@@ -123,15 +123,17 @@ def cmake_source_path(root: Path, relative: str, *, missing: bool = False) -> Pa
 
 class Presets:
     def __init__(self, root: Path, env: dict[str, str], *, overrides: dict[str, bytes | None] | None = None,
-                 cmake_source_dir: str = "."):
+                 cmake_source_dir: str = ".", virtual_tree: bool = False):
         self.worktree = root
         self.cmake_source_dir = validated_cmake_source_dir(cmake_source_dir)
         self.env = env
         self.overrides = dict(overrides or {})
+        self.virtual_tree = virtual_tree
         if self.cmake_source_dir != ".":
             virtual = any(path.startswith(self.cmake_source_dir + "/") and data is not None
                           for path, data in self.overrides.items())
-            root = cmake_source_path(root, self.cmake_source_dir, missing=virtual)
+            root = (root / self.cmake_source_dir if virtual_tree and virtual else
+                    cmake_source_path(root, self.cmake_source_dir, missing=virtual))
         self.root = root
         self.documents = {}
         self.files: dict[str, tuple[Path, str]] = {}
@@ -143,12 +145,14 @@ class Presets:
 
     def _input_exists(self, path: Path) -> bool:
         relative = path.relative_to(self.worktree).as_posix()
+        if self.virtual_tree:
+            return self.overrides.get(relative) is not None
         return self.overrides[relative] is not None if relative in self.overrides else path.exists()
 
     def _read_input(self, path: Path) -> bytes:
         relative = path.relative_to(self.worktree).as_posix()
-        if relative in self.overrides:
-            data = self.overrides[relative]
+        if self.virtual_tree or relative in self.overrides:
+            data = self.overrides.get(relative)
             if not isinstance(data, bytes):
                 raise ValueError("Preset file is deleted from the selected baseline")
             return data

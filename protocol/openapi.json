@@ -589,6 +589,11 @@
             ],
             "title": "Configure Preset"
           },
+          "initialization_confirmed": {
+            "default": false,
+            "title": "Initialization Confirmed",
+            "type": "boolean"
+          },
           "language": {
             "default": "zh-CN",
             "maxLength": 12,
@@ -3508,6 +3513,16 @@
             ],
             "title": "Cmake Source Dir"
           },
+          "initialization": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectInitialization"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "patch": {
             "title": "Patch",
             "type": "string"
@@ -3785,9 +3800,17 @@
             "type": "string"
           },
           "initial_file_count": {
-            "const": 0,
+            "minimum": 0.0,
             "title": "Initial File Count",
             "type": "integer"
+          },
+          "initial_file_hashes": {
+            "additionalProperties": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "Initial File Hashes",
+            "type": "object"
           },
           "mode": {
             "const": "bootstrap",
@@ -3801,6 +3824,62 @@
           "initial_file_count"
         ],
         "title": "ProjectContext",
+        "type": "object"
+      },
+      "ProjectInitialization": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "directory",
+              "unborn",
+              "starter",
+              "existing"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "enum": [
+                "git_init",
+                "empty_commit"
+              ],
+              "type": "string"
+            },
+            "title": "Operations",
+            "type": "array"
+          },
+          "original_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Branch"
+          },
+          "preserved_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Preserved Files",
+            "type": "array"
+          },
+          "target_path": {
+            "title": "Target Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_path",
+          "original_branch",
+          "preserved_files",
+          "operations",
+          "kind"
+        ],
+        "title": "ProjectInitialization",
         "type": "object"
       },
       "PublishLocalSkill": {

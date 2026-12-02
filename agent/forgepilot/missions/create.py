@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 import re
 from time import monotonic
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from ..agents.analysis import AnalysisRequest, validate_skill_bindings, validate_skill_routes
+from ..agents.project_context import is_starter_path
+from ..artifacts.canonical import content_sha256
 from ..artifacts.models import DataPolicy, RepositorySpec
 from ..errors import ForgePilotError
 from ..mission_tools import MissionToolSelection
 from ..orchestration.graph import validate_graph
-from ..repository import excluded
+from ..committed_preview import cmake_source_selection, committed_identity, inspect_committed
 from ..skills.selection import require_selection_enabled
+from ..start_state import StartState, confirm_start, inspect_start, resolve_start_build
 
 if TYPE_CHECKING:
     from ..presets import BuildConfig, MissionBuildSelection
@@ -34,39 +38,8 @@ class SourcePreview:
     selection: MissionBuildSelection
     build_config: BuildConfig
     expires_at: float
-
-
-def _cmake_source_selection(file_hashes, overrides, requested):
-    """Discover projects in the exact Git baseline, including selected working changes."""
-    from ..presets import validated_cmake_source_dir
-    files = set(file_hashes)
-    for path, data in overrides.items():
-        if data is None:
-            files.discard(path)
-        else:
-            files.add(path)
-    build_trees = {Path(name).parent for name in files if name.endswith("/CMakeCache.txt")}
-    candidates = set()
-    for name in files:
-        path = Path(name)
-        if path.name != "CMakeLists.txt":
-            continue
-        if any(excluded(part) or part.casefold() in {"tests", "test", "fixtures", "eval", "examples",
-               "samples", "_deps", "third_party", "vendor"} for part in path.parent.parts):
-            continue
-        if build_trees.intersection(path.parents):
-            continue
-        candidates.add(path.parent.as_posix())
-    # Empty repositories may bootstrap a project at their root.
-    choices = sorted(candidates or {"."})
-    if requested is not None:
-        validated_cmake_source_dir(requested)
-        if requested not in choices:
-            raise ForgePilotError("cmake_source_dir", "Select a CMake source directory from this repository baseline")
-        return choices, requested
-    if "." in choices:
-        return choices, "."
-    return choices, choices[0] if len(choices) == 1 else None
+    start: StartState | None
+    identity: str | None
 
 
 class MissionCreation:
@@ -108,67 +81,47 @@ class MissionCreation:
         async with self._source_lock:
             for token, preview in tuple(self._previews.items()):
                 if monotonic() >= preview.expires_at:
-                    await self._discard_pending_preview(token)
+                    self._previews.pop(token)
             return await self._preview_locked(fields)
 
     async def _preview_locked(self, fields):
-        from ..presets import Presets
-        from ..build_process import build_environment
         if len(self._previews) >= 8:
             raise ForgePilotError("baseline_capacity", "Discard an unused source preview before creating another")
         fields = self._preview_fields(fields)
         workspace, task_id = self._preview_workspace(), str(uuid4())
         config = self._build_config(fields)
-        try:
-            state = await self._create_workspace(workspace, fields, task_id)
-            source = await asyncio.to_thread(workspace.source_baseline_view, task_id, fields["baseline_paths"])
-            record = workspace.record(task_id)
-            patch, patch_sha = "", None
+        start = await asyncio.to_thread(inspect_start, workspace, fields["repository_path"], fields["base_ref"])
+        if start is not None and (not start.head or not fields["baseline_paths"]):
             if fields["baseline_paths"]:
-                if record["base_ref"] != source["source_head"]:
-                    raise ForgePilotError("baseline_changed", "Selected working changes require the current HEAD baseline")
-                prepared = await asyncio.to_thread(workspace.prepare_baseline, task_id, fields["baseline_paths"])
-                if prepared["source_head"] != source["source_head"] or prepared["file_hashes"] != source["file_hashes"]:
-                    raise ForgePilotError("baseline_changed", "Selected source changed; preview again")
-                patch, patch_sha = prepared["patch_text"], prepared["sha256"]
-            choices, directory = _cmake_source_selection(state["expected_files"], source["files"], fields["cmake_source_dir"])
-            result = {"base_commit": record["base_ref"], "source_head": source["source_head"],
-                "baseline_paths": fields["baseline_paths"], "changed_files": source["changed_files"],
-                "patch": self.store.redactor.text(patch), "cmake_source_candidates": choices, "cmake_source_dir": directory}
-            if directory is None:
-                expected = await asyncio.to_thread(workspace.inspect_task, task_id)
-                await asyncio.to_thread(workspace.cleanup, task_id, approved=True, expected=expected)
-                return {**result, "preview_token": None, "build": None}
-            selection = await asyncio.to_thread(lambda: Presets(Path(record["worktree_path"]), build_environment(),
-                cmake_source_dir=directory, overrides=source["files"]).resolve_mission(config))
-            token = uuid4().hex + uuid4().hex
-            self._previews[token] = SourcePreview(task_id, workspace, fields, source["source_head"], record["base_ref"],
-                source["file_hashes"], patch_sha, selection, config, monotonic() + 900)
-            return {**result, "preview_token": token, "build": selection.to_dict()}
-        except BaseException as creation_error:
-            try:
-                expected = await asyncio.to_thread(workspace.inspect_task, task_id)
-                await asyncio.to_thread(workspace.cleanup, task_id, approved=True, expected=expected)
-            except (FileNotFoundError, ForgePilotError):
-                # Creation may fail before a state file exists or while the
-                # worktree is still "creating". Preserve the original cause;
-                # failed safety checks must never force cleanup of that tree.
-                raise creation_error
-            raise
+                raise ForgePilotError("baseline_paths", "Preview the initial working files together before initialization")
+            choices, directory = cmake_source_selection(start.file_hashes, {}, fields["cmake_source_dir"])
+            result = {"base_commit": start.head, "source_head": start.head, "baseline_paths": [],
+                "changed_files": [], "patch": "", "cmake_source_candidates": choices, "cmake_source_dir": directory,
+                "initialization": start.public()}
+            selection = None if directory is None else await asyncio.to_thread(
+                resolve_start_build, workspace, start, task_id, directory, config)
+            hashes, patch_sha, identity = start.file_hashes, None, None
+        else:
+            start = None
+            result = await asyncio.to_thread(inspect_committed, workspace, {**fields, "_task_id": task_id}, config)
+            identity = result.pop("identity")
+            selection = result.pop("selection")
+            hashes = result.pop("file_hashes")
+            patch_sha = result.pop("patch_sha256")
+            result["patch"] = self.store.redactor.text(result["patch"])
+        if selection is None:
+            return {**result, "preview_token": None, "build": None}
+        token = UUID(task_id).hex + uuid4().hex
+        self._previews[token] = SourcePreview(task_id, workspace, fields, result["source_head"], result["base_commit"],
+            hashes, patch_sha, selection, config, monotonic() + 900, start, identity)
+        return {**result, "preview_token": token, "build": selection.to_dict()}
 
     async def discard_preview(self, token):
         return await self.runtime.submit(self._execute_control(self._discard_preview, token))
 
     async def _discard_preview(self, token):
         async with self._source_lock:
-            await self._discard_pending_preview(token)
-
-    async def _discard_pending_preview(self, token):
-        preview = self._previews.get(token)
-        if preview is not None:
-            expected = await asyncio.to_thread(preview.workspace.inspect_task, preview.task_id)
-            await asyncio.to_thread(preview.workspace.cleanup, preview.task_id, approved=True, expected=expected)
-            self._previews.pop(token)
+            self._previews.pop(token, None)
 
     async def create(self, **fields):
         return await self.runtime.submit(self._execute_control(self._admit, fields))
@@ -188,25 +141,32 @@ class MissionCreation:
     async def _admit(self, fields, *, locked_task_spec=None, allow_locked_test_scope=False,
                      locked_authorization_ref=None):
         require_selection_enabled(self.store, fields.get("selected_skills"))
-        with self.capacity.admission("Mission capacity reached"):
-            operation = asyncio.current_task()
-            self._admissions.add(operation)
-            try:
-                if fields.get("preview_token"):
-                    async with self._source_lock:
-                        return await self._create(fields, locked_task_spec=locked_task_spec,
-                            allow_locked_test_scope=allow_locked_test_scope,
-                            locked_authorization_ref=locked_authorization_ref)
-                return await self._create(fields, locked_task_spec=locked_task_spec,
-                    allow_locked_test_scope=allow_locked_test_scope,
-                    locked_authorization_ref=locked_authorization_ref)
-            finally:
-                self._admissions.discard(operation)
+        token = fields.get("preview_token")
+        async with self._source_lock if token else nullcontext():
+            if token and not locked_task_spec and re.fullmatch(r"[0-9a-f]{64}", token):
+                task_id = str(UUID(token[:32]))
+                try:
+                    previous = self._metadata(task_id)
+                except ForgePilotError as exc:
+                    if exc.code != "unknown_mission":
+                        raise
+                else:
+                    if previous.get("creation_request_sha256") == content_sha256(fields):
+                        return self.get(task_id)
+                    raise ForgePilotError("baseline_changed", "The confirmed request changed; preview again")
+            with self.capacity.admission("Mission capacity reached"):
+                operation = asyncio.current_task()
+                self._admissions.add(operation)
+                try:
+                    return await self._create(fields, locked_task_spec=locked_task_spec,
+                        allow_locked_test_scope=allow_locked_test_scope,
+                        locked_authorization_ref=locked_authorization_ref)
+                finally:
+                    self._admissions.discard(operation)
 
     @staticmethod
-    async def _create_workspace(workspace, fields, task_id):
-        worker = asyncio.create_task(asyncio.to_thread(workspace.create,
-            fields["repository_path"], task_id, base_ref=fields["base_ref"]))
+    async def _git_operation(operation, *args, **kwargs):
+        worker = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
         try:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:
@@ -243,9 +203,16 @@ class MissionCreation:
                     or fields["task_type"] not in {"auto", locked_task_spec.task_type}
                     or fields["base_ref"] != locked_task_spec.repository.base_ref):
                 raise ForgePilotError("policy_denied", "Locked TaskSpec does not match the mission request or base")
-        selected_skills = self.store.skills.resolve_selection(fields.pop("selected_skills", []))
         token = fields.get("preview_token")
         preview = self._previews.get(token) if token else None
+        start = preview.start if preview else None
+        if fields.get("initialization_confirmed") and not token:
+            raise ForgePilotError("baseline_approval", "Preview the project before confirming initialization")
+        if start and start.operations and fields.get("initialization_confirmed") is not True:
+            raise ForgePilotError("baseline_approval", "Explicitly confirm Git initialization before creating the task")
+        if preview is not None:
+            fields = {**fields, "creation_request_sha256": content_sha256(fields)}
+        selected_skills = self.store.skills.resolve_selection(fields.pop("selected_skills", []))
         preview_fields = self._preview_fields(fields)
         if (preview and preview.fields["cmake_source_dir"] is None
                 and preview_fields["cmake_source_dir"] == preview.selection.cmake_source_dir):
@@ -264,10 +231,10 @@ class MissionCreation:
             if not preview.selection.matches_config(config):
                 raise ForgePilotError("build_selection_changed", "Trusted build configuration changed; preview and confirm again")
             preview.selection.verify_tools(preview.build_config.cmake, preview.build_config.ctest)
-            source = await asyncio.to_thread(preview.workspace.source_baseline_view, preview.task_id,
-                                             fields.get("baseline_paths", ()))
-            if source["source_head"] != preview.source_head or source["file_hashes"] != preview.file_hashes:
-                raise ForgePilotError("baseline_changed", "Source HEAD or selected files changed; preview and confirm again")
+            if start is None:
+                identity = await asyncio.to_thread(committed_identity, preview.workspace, preview.fields)
+                if identity != preview.identity:
+                    raise ForgePilotError("baseline_changed", "Source directory, branch or index changed; preview again")
         task_id = preview.task_id if preview else str(uuid4())
         workflow = self._new_workflow(fields.get("mcp_server_ids", ()),
                                       single_agent=fields["orchestration_mode"] == "single_agent")
@@ -284,21 +251,41 @@ class MissionCreation:
                 workflow.mission_skills = selected_skills
             from ..presets import Presets
             from ..build_process import build_environment
-            if preview is None:
+            source_commit = preview.base_commit if preview else None
+            if preview and workflow.workspace.root != preview.workspace.root:
+                raise ForgePilotError("workspace_unavailable", "Preview and task must share the same WorkspaceManager root")
+            if start is not None:
+                source_commit = await self._git_operation(confirm_start, workflow.workspace, start, token)
+            try:
+                state = await self._git_operation(workflow.workspace.create, fields["repository_path"], task_id,
+                                                  base_ref=fields["base_ref"])
+            except asyncio.CancelledError:
+                # The worktree was allocated before cancellation reached this caller.
                 workspace_claimed = True
-                state = await self._create_workspace(workflow.workspace, fields, task_id)
+                raise
+            workspace_claimed = True
+            if preview is None:
                 if locked_task_spec is None:
-                    _, directory = _cmake_source_selection(state["expected_files"], {}, fields.get("cmake_source_dir"))
+                    if fields["base_ref"] == "HEAD" and all(is_starter_path(name) for name in state["expected_files"]):
+                        actual = await asyncio.to_thread(inspect_start, workflow.workspace, fields["repository_path"])
+                        if actual is None or actual.file_hashes != state["expected_files"]:
+                            raise ForgePilotError("baseline_approval", "Preview and confirm the initial working files")
+                    _, directory = cmake_source_selection(state["expected_files"], {}, fields.get("cmake_source_dir"))
                     if directory is None:
                         raise ForgePilotError("cmake_source_dir", "Select a CMake source directory and preview again")
                 else:
                     directory = "."
             else:
                 directory = preview.selection.cmake_source_dir
-                if workflow.workspace.root != preview.workspace.root:
-                    raise ForgePilotError("workspace_unavailable", "Preview and task must share the same WorkspaceManager root")
+                if state["base_ref"] != source_commit:
+                    raise ForgePilotError("baseline_changed", "Selected source commit changed; preview again")
+                if start is not None:
+                    branch = "main" if start.kind == "directory" else start.original_branch
+                    if state["target_branch"] != branch:
+                        raise ForgePilotError("baseline_changed", "Initialized branch changed; preview again")
+                    await self._git_operation(workflow.workspace.freeze_start_files, task_id, start.file_hashes,
+                                            expected_index_hash=start.index_hash)
                 self._previews.pop(token)
-                workspace_claimed = True
                 if preview.patch_sha256 is not None:
                     prepared = await asyncio.to_thread(workflow.workspace.prepare_baseline, task_id, fields["baseline_paths"])
                     if (prepared["sha256"] != preview.patch_sha256 or prepared["source_head"] != preview.source_head
@@ -316,8 +303,8 @@ class MissionCreation:
                 raise ForgePilotError("build_selection_changed", "Resolved preset selection changed; preview and confirm again")
             if locked_task_spec is None:
                 workflow.mission_source_baseline = {"version": 1,
-                    "source_commit": preview.base_commit if preview else record["base_ref"],
-                    "task_commit": record["base_ref"], "paths": fields.get("baseline_paths", []),
+                    "source_commit": source_commit or record["base_ref"],
+                    "task_commit": record["base_ref"], "paths": sorted(start.file_hashes) if start else fields.get("baseline_paths", []),
                     "file_hashes": preview.file_hashes if preview else {},
                     "patch_sha256": preview.patch_sha256 if preview else None}
                 workflow.mission_build_selection = selection.to_dict()

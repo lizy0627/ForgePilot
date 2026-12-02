@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from forgepilot.errors import ForgePilotError
-from forgepilot.missions.create import _cmake_source_selection
+from forgepilot.committed_preview import cmake_source_selection
 from test_mission_service import create, settled, setup
 from test_workspace_manager import git, init_repo
 
@@ -13,11 +13,11 @@ def test_project_candidates_use_selected_git_paths_and_skip_examples_and_generat
     files = dict.fromkeys(("client/CMakeLists.txt", "tests/fixtures/cpp/CMakeLists.txt",
         "eval/demo/CMakeLists.txt", "client/build/CMakeLists.txt", "generated/CMakeCache.txt",
         "generated/demo/CMakeLists.txt"), "hash")
-    assert _cmake_source_selection(files, {}, None) == (["client"], "client")
-    assert _cmake_source_selection(files, {"CMakeLists.txt": b""}, None) == ([".", "client"], ".")
-    assert _cmake_source_selection(files, {"client/CMakeLists.txt": None}, None) == (["."], ".")
+    assert cmake_source_selection(files, {}, None) == (["client"], "client")
+    assert cmake_source_selection(files, {"CMakeLists.txt": b""}, None) == ([".", "client"], ".")
+    assert cmake_source_selection(files, {"client/CMakeLists.txt": None}, None) == (["."], ".")
     with pytest.raises(ForgePilotError, match="cmake_source_dir"):
-        _cmake_source_selection(files, {}, "../other")
+        cmake_source_selection(files, {}, "../other")
 
 
 @pytest.mark.asyncio

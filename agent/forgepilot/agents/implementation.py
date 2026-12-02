@@ -204,10 +204,11 @@ class ImplementationService:
                 raise
             if not inspect_workspace:
                 return request
-            from .project_context import ProjectContext
+            from .project_context import ProjectContext, is_starter_path
             snapshot = self.workspace.inspect_task(task_id)
             project_context = (ProjectContext(mode="bootstrap", base_commit=snapshot.head_commit,
-                                              initial_file_count=0) if not snapshot.file_hashes else None)
+                initial_file_count=len(snapshot.file_hashes), initial_file_hashes=dict(snapshot.file_hashes))
+                if all(is_starter_path(path) for path in snapshot.file_hashes) else None)
             return request.model_copy(update={"project_context": project_context})
         from ..orchestration.models import _plain_json
         graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
@@ -590,7 +591,7 @@ class ImplementationService:
         if bootstrap:
             messages.insert(1, {"role": "system", "content": (
                 "The host-frozen project_context.mode=bootstrap means this task creates a new project "
-                "from an originally empty Git baseline. Planned files were proposals, not existing sources. "
+                "from the frozen initial file inventory. Preserve existing starter files byte for byte. "
                 "The host supplies existing_planned_paths for files present at the start of this execution. "
                 "For each approved path absent from existing_planned_paths and not yet created in this execution, "
                 "use repository_create_file "

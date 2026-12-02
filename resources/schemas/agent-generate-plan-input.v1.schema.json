@@ -306,9 +306,17 @@
           "type": "string"
         },
         "initial_file_count": {
-          "const": 0,
+          "minimum": 0,
           "title": "Initial File Count",
           "type": "integer"
+        },
+        "initial_file_hashes": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "title": "Initial File Hashes",
+          "type": "object"
         },
         "mode": {
           "const": "bootstrap",

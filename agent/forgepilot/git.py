@@ -249,6 +249,13 @@ class SafeGit:
         else:
             raise ForgePilotError("git_config", "Git grafts are outside the controlled object boundary")
 
+    def current_branch(self):
+        # --short can return "heads/main" when a tag named main also exists.
+        ref = self.run(["symbolic-ref", "-q", "HEAD"], allowed=(0, 1)).stdout.decode().strip()
+        if ref and not ref.startswith("refs/heads/"):
+            raise ForgePilotError("workspace_head", "Expected HEAD to name a local branch")
+        return ref.removeprefix("refs/heads/") or None
+
     def _administration_directories(self):
         from .repository import is_link
         directories = []
@@ -272,7 +279,7 @@ class SafeGit:
                         pending.append(Path(item.path))
         return directories
 
-    def run(self, args: list[str], *, data=b"", allowed=(0,), env=None,
+    def run(self, args: list[str], *, data=b"", allowed=(0,), env=None, private_objects=False,
             checkout_eol=False, checkout_root=None, output_limit=GIT_OUTPUT_LIMIT) -> ProcessResult:
         from .workspace_safety import Guard, _identity, _open_nofollow, _same_path, _windows_directory_handles
         if (not isinstance(args, list) or not args or not all(isinstance(v, str) and "\0" not in v for v in args)
@@ -281,11 +288,13 @@ class SafeGit:
         command = args[0]
         if command not in {"rev-parse", "symbolic-ref", "status", "diff", "config", "show", "ls-files", "ls-tree",
                            "worktree", "branch", "checkout", "checkout-index", "switch", "read-tree", "write-tree", "commit-tree",
-                           "update-ref", "add", "apply", "reset", "merge-tree", "merge-base", "cat-file", "log",
+                           "update-ref", "update-index", "add", "apply", "reset", "merge-tree", "merge-base", "cat-file", "log",
                            "format-patch", "check-ref-format", "for-each-ref", "rev-list", "diff-tree", "hash-object"}:
             raise ForgePilotError("git_denied", "Git command is outside manager operations")
         if command == "config" and not any(value in args for value in ("--get", "--get-regexp", "--name-only")):
             raise ForgePilotError("git_denied", "Git configuration mutation is forbidden")
+        if command == "update-index" and args != ["update-index", "-z", "--index-info"]:
+            raise ForgePilotError("git_denied", "Expected explicit baseline blob entries")
         if command == "checkout-index" and args != ["checkout-index", "--index", "--ignore-skip-worktree-bits", "-z", "--stdin"]:
             raise ForgePilotError("git_denied", "Expected checkout of missing index paths")
         environment = {}
@@ -304,6 +313,17 @@ class SafeGit:
                 raise ForgePilotError("git_denied", "Invalid Git environment override")
             environment[key] = value
         with ExitStack() as stack:
+            if private_objects:
+                if (index_guard is None or path_within(index_guard.root, self.root)
+                        or path_within(index_guard.root, self.common_dir)
+                        or command not in {"read-tree", "add", "diff"}):
+                    raise ForgePilotError("git_denied", "A private patch requires an isolated index and object directory")
+                objects = Guard(index_guard.path("objects"))
+                stack.enter_context(objects.protect())
+                environment["GIT_OBJECT_DIRECTORY"] = str(objects.root)
+                # Git interprets quoted alternates as C-style strings, even for paths with list separators.
+                environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = json.dumps(
+                    str(self.common_guard.path("objects")), ensure_ascii=False)
             if checkout_root is not None:
                 if (len(args) != 4 or args[:3] != ["read-tree", "--reset", "-u"]
                         or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args[3])
@@ -348,6 +368,8 @@ class SafeGit:
             if any(_identity(path) != identity for path, identity in identities):
                 raise ForgePilotError("workspace_boundary", "Git metadata changed before execution")
             prefix = _git_prefix(self.executable, self.root, self.git_dir, checkout_eol=checkout_eol)
+            if private_objects:
+                prefix += ["-c", "core.splitIndex=false"]
             if self._cached_signature != self._config_signature:
                 signature = self._config_signature
                 config = _run_sync(prefix + ["config", "--name-only", "--get-regexp", _DRIVERS], self.root,

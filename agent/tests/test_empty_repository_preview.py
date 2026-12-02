@@ -6,7 +6,7 @@ import pytest
 
 from forgepilot.errors import ForgePilotError
 from forgepilot.git import SafeGit
-from test_mission_service import setup
+from test_mission_service import create, setup
 from test_workspace_manager import git
 
 
@@ -29,12 +29,12 @@ async def test_empty_committed_repository_can_preview_and_discard(tmp_path, git_
         assert preview["base_commit"] == before.decode().strip()
         assert preview["changed_files"] == []
         pending = host._previews[preview["preview_token"]]
-        snapshot = pending.workspace.inspect_task(pending.task_id)
-        assert snapshot.file_hashes == {}
-        record = pending.workspace.record(pending.task_id)
-        assert record["status"] == "active"
+        assert pending.start.file_hashes == {} and pending.start.operations == ()
+        trees = git(git_exe, root, "worktree", "list", "--porcelain")
+        assert trees.count(b"worktree ") == 1
+        assert not any((pending.workspace.root / "tasks").iterdir())
         await host.discard_preview(preview["preview_token"])
-        assert not Path(record["worktree_path"]).exists()
+        assert git(git_exe, root, "worktree", "list", "--porcelain") == trees
         assert git(git_exe, root, "rev-parse", "HEAD") == before
         assert git(git_exe, root, "status", "--porcelain") == b""
     finally:
@@ -44,7 +44,7 @@ async def test_empty_committed_repository_can_preview_and_discard(tmp_path, git_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["before_state", "creating"])
-async def test_preview_preserves_original_creation_error(tmp_path, git_exe, monkeypatch, phase):
+async def test_read_only_preview_and_confirmation_preserve_original_errors(tmp_path, git_exe, monkeypatch, phase):
     root = empty_repository(tmp_path, git_exe)
     tasks, host = await setup(tmp_path, git_exe)
     original_run = SafeGit.run
@@ -58,9 +58,10 @@ async def test_preview_preserves_original_creation_error(tmp_path, git_exe, monk
     monkeypatch.setattr(SafeGit, "run", fail_creation)
     try:
         with pytest.raises(ForgePilotError) as caught:
-            await host.preview(repository_path=str(root), base_ref="HEAD")
+            preview = await host.preview(repository_path=str(root), base_ref="HEAD")
+            assert phase == "creating" and not (root / ".git/worktrees").exists()
+            await create(host, root, preview_token=preview["preview_token"])
         assert caught.value is failure
-        assert host._previews == {}
         manager = host._preview_workspace()
         states = list((manager.root / "tasks").glob("*.json"))
         if phase == "creating":
@@ -69,6 +70,7 @@ async def test_preview_preserves_original_creation_error(tmp_path, git_exe, monk
             assert state["status"] == "creating"
             assert Path(state["worktree_path"]).exists()
         else:
+            assert host._previews == {}
             assert states == []
     finally:
         await host.close()

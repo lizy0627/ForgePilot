@@ -6,6 +6,7 @@ An interrupted merge is deliberately never retried or rolled back automatically.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
 import difflib
 from fnmatch import fnmatchcase
@@ -301,6 +302,7 @@ class DeliveryMixin:
                       "target_commit": observed["target"]["commit"]}
             if observed["outcome"] == "completed":
                 result["commit"] = intent["head"]
+                state["published_squash"] = intent["head"]
             state["delivery_result"] = result
             if operation_id is not None:
                 state["pending_delivery_operation_id"] = operation_id
@@ -324,8 +326,8 @@ class DeliveryMixin:
         git.run(["check-ref-format", "refs/heads/" + branch])
         return branch
 
-    def _checkout_manifest(self, git, tree):
-        """Hash a clean target checkout, including the attributes in this tree."""
+    @contextmanager
+    def _checkout_tree(self, git, tree):
         # Validate the paths, modes and blob limits before letting Git materialize them.
         names = set(self._tree_bytes(git, tree))
         with self.guard.protect(), TemporaryDirectory(dir=self.root) as temporary:
@@ -338,24 +340,51 @@ class DeliveryMixin:
             files = manifest(checkout.root)
             if files.keys() != names:
                 _fail("delivery_target", "Target checkout does not contain the complete Git tree")
+            yield checkout, files
+
+    def _checkout_manifest(self, git, tree):
+        with self._checkout_tree(git, tree) as (_, files):
             return files
+
+    @staticmethod
+    def _stage_entries(git):
+        entries = {}
+        for row in git.run(["ls-files", "-v", "--stage", "-z"]).stdout.split(b"\0"):
+            if row:
+                header, name = row.split(b"\t", 1)
+                if not header.endswith(b" 0"):
+                    _fail("workspace_conflict", "Resolve the unmerged source index before creating a project")
+                entries[name.decode("utf-8")] = header.decode("ascii")
+        return entries
 
     def _delivery_target(self, state, target_branch):
         """Capture complete main bytes even when the user plans an export."""
         git = self._git(state, main=True)
         main_head = self._head(git)
+        checked_out = git.current_branch()
         if target_branch is None:
             branch, head = None, main_head
         else:
-            branch = self._branch_name(git, target_branch)
+            # The confirmed, checked-out ref can have any Git-valid spelling, including Unicode.
+            branch = target_branch if target_branch == checked_out else self._branch_name(git, target_branch)
             head = git.run(["rev-parse", "--verify", "--end-of-options", "refs/heads/" + branch + "^{commit}"]).stdout.decode().strip()
-        checked_out = git.run(["symbolic-ref", "-q", "--short", "HEAD"], allowed=(0, 1)).stdout.decode().strip() or None
-        files = manifest(Path(state["repository_path"]))
-        dirty = bool(git.run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"],
-                             checkout_eol=True).stdout)
-        # Index flags such as assume-unchanged/skip-worktree can hide real user
-        # edits. Keep the actual bytes in the preview even when Git reports clean.
-        dirty = dirty or files != self._checkout_manifest(git, main_head)
+        starter = state.get("starter_source")
+        if starter is not None:
+            from .start_state import source_file_hashes
+            files = source_file_hashes(git)
+            intent = state.get("intent") or {}
+            # A completed, interrupted publication may legitimately include the new files.
+            published = intent.get("head") == main_head and "merged_index" in intent
+            expected_files = intent["merged_files"] if published else starter["files"]
+            expected_index = intent["merged_index"] if published else starter["index"]
+            dirty = (files != expected_files or self._stage_entries(git) != expected_index
+                     or (not published and main_head != state["source_head"]))
+        else:
+            files = manifest(Path(state["repository_path"]))
+            dirty = bool(git.run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"],
+                                 checkout_eol=True).stdout)
+            # Index flags can hide real edits even when Git reports clean.
+            dirty = dirty or files != self._checkout_manifest(git, main_head)
         if self._head(git) != main_head:
             _fail("delivery_changed", "Target HEAD moved while preparing delivery")
         if not _HASH.fullmatch(head):
@@ -396,6 +425,17 @@ class DeliveryMixin:
             _fail("delivery_changed", "Task changed after delivery preview; review it again")
         return preview, current
 
+    @staticmethod
+    def _checkpoint_dirty(state, git, head, *, include_ignored=True):
+        if "starter_source" in state:
+            # Callers also compare the complete physical manifest with the commit.
+            # A clean filter can report preserved, byte-exact starter blobs as dirty.
+            return git.run(["diff", "--cached", "--quiet", head], allowed=(0, 1)).returncode != 0
+        args = ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
+        if include_ignored:
+            args.append("--ignored")
+        return bool(git.run(args).stdout)
+
     def _delivery_validated(self, state, current):
         if (state.get("validated_commit") != current.head_commit
                 or state.get("validated_files") != dict(current.file_hashes)):
@@ -403,7 +443,7 @@ class DeliveryMixin:
         if not state.get("branch"):
             _fail("delivery_branch", "The approved task branch is required for delivery")
         git = self._git(state)
-        if git.run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"]).stdout:
+        if self._checkpoint_dirty(state, git, current.head_commit):
             _fail("delivery_dirty", "Checkpoint all task changes before delivery")
         committed_files = {name: sha256(data).hexdigest()
                            for name, data in self._tree_bytes(git, current.head_commit).items()}
@@ -502,6 +542,9 @@ class DeliveryMixin:
         return {**evidence, "manifest": evidence_artifact}
 
     def _squash(self, state, preview, current, git):
+        previous = state.get("delivery_result") or {}
+        if state.get("published_squash") or (previous.get("mode") == "squash" and previous.get("commit")):
+            _fail("delivery_completed", "This task already published its squash delivery")
         if preview["target"]["branch"] is None:
             _fail("delivery_target", "Select a local target branch before squash delivery")
         target = self._delivery_target(state, preview["target"]["branch"])
@@ -512,7 +555,11 @@ class DeliveryMixin:
         if target["dirty"]:
             _fail("delivery_dirty", "Main workspace must be completely clean before merging")
         main = self._git(state, main=True)
-        result = main.run(["merge-tree", "--write-tree", "--messages",
+        starter = state.get("starter_source")
+        if starter is not None and any(current.file_hashes.get(name) != digest for name, digest in starter["files"].items()):
+            _fail("delivery_changed", "A preserved starter file differs from the confirmed bytes")
+        merge_base = ["--merge-base=" + state["base_ref"]] if starter is not None else []
+        result = main.run(["merge-tree", "--write-tree", "--messages", *merge_base,
                            target["commit"], current.head_commit], allowed=(0, 1))
         if result.returncode:
             state["status"] = "conflict"
@@ -525,6 +572,11 @@ class DeliveryMixin:
         if not _HASH.fullmatch(tree):
             _fail("delivery_merge", "Git did not return a verifiable merge tree")
         merged_files = self._checkout_manifest(main, tree)
+        if starter is not None:
+            merged_files.update(starter["files"])
+            additions = merged_files.keys() - starter["files"].keys()
+            if any(main.guard.path(name, missing=True).exists() for name in additions):
+                _fail("delivery_changed", "A generated file already exists in the selected directory")
         directories = set()
         for name in merged_files:
             name = validate_relative(name)
@@ -546,6 +598,13 @@ class DeliveryMixin:
                            "parent": target["commit"], "head": commit, "tree": tree,
                            "task_commit": current.head_commit, "main_files": target["files"],
                            "merged_files": merged_files}
+        if starter is not None:
+            # Only generated additions are published. User files can be staged, unstaged, or untracked.
+            new_paths = merged_files.keys() - starter["files"].keys()
+            if new_paths & starter["index"].keys():
+                _fail("delivery_changed", "A generated file already exists in the original index")
+            task_entries = self._stage_entries(git)
+            state["intent"]["merged_index"] = starter["index"] | {name: task_entries[name] for name in new_paths}
         state["status"] = "pending_delivery"
         state.pop("delivery_preview", None)
         self._save(state)  # Recovery must require a fresh human decision from this point.
@@ -555,19 +614,45 @@ class DeliveryMixin:
         for directory in sorted(directories, key=lambda value: (value.count("/"), value)):
             main.guard.mkdir(directory)
         with main.guard.protect_tree():
-            self._publish_squash(state, main, target, current, tree, commit, merged_files)
+            if starter is None:
+                self._publish_squash(state, main, target, current, tree, commit, merged_files)
+            else:
+                self._publish_start_files(state, main, target, current, tree, commit)
         state["status"] = "delivered"
         state["delivery_result"] = {"mode": "squash", "commit": commit, "target_branch": target["branch"]}
+        state["published_squash"] = commit
         self._complete_delivery_operation(state)
         state.pop("intent", None)
         self._save(state)
         return dict(state["delivery_result"])
 
+    def _publish_start_files(self, state, main, target, current, tree, commit):
+        from .start_state import source_file_hashes
+        intent = state["intent"]
+        if self._delivery_target(state, target["branch"]) != target:
+            _fail("delivery_changed", "Initial directory changed before delivery")
+        with self._checkout_tree(main, tree) as (checkout, _):
+            for path in sorted(intent["merged_files"].keys() - target["files"].keys()):
+                # Atomic exclusive creation also protects ignored paths racing this checkout.
+                main.guard.write(path, checkout.read(path), overwrite=False)
+        if self._stage_entries(main) != state["starter_source"]["index"]:
+            _fail("delivery_changed", "Source index changed while publishing")
+        main.run(["read-tree", "-i", "-m", target["commit"], tree])
+        self._assert_expected(state, current)
+        if (source_file_hashes(main) != intent["merged_files"] or self._stage_entries(main) != intent["merged_index"]
+                or main.current_branch() != target["branch"]):
+            _fail("delivery_changed", "Source directory, branch or index changed while publishing")
+        main.run(["update-ref", "refs/heads/" + target["branch"], commit, target["commit"]])
+        published = self._delivery_target(state, target["branch"])
+        if (published["dirty"] or published["main_head"] != commit
+                or published["checked_out_branch"] != target["branch"]):
+            _fail("delivery_changed", "Delivery outcome requires user inspection")
+
     def _publish_squash(self, state, main, target, current, tree, commit, merged_files):
         # read-tree refuses to overwrite files changed since the clean preflight.
         # update-ref publishes only if the selected branch still has its old HEAD.
         main.run(["read-tree", "-u", "-m", target["commit"], tree], checkout_eol=True)
-        checked_out = main.run(["symbolic-ref", "-q", "--short", "HEAD"], allowed=(0, 1)).stdout.decode().strip()
+        checked_out = main.current_branch()
         if checked_out != target["branch"] or self._head(main) != target["commit"]:
             _fail("delivery_changed", "Target changed during delivery; user inspection is required")
         if main.run(["write-tree"]).stdout.decode().strip() != tree:

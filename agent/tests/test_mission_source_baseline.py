@@ -178,7 +178,7 @@ async def test_selected_untracked_presets_are_previewed_from_read_only_overlay(t
         assert (committed_repo / name).read_bytes() == raw
         managed = host._previews[preview["preview_token"]]
         from pathlib import Path
-        assert not (Path(managed.workspace.record(managed.task_id)["worktree_path"]) / name).exists()
+        assert not (managed.workspace.root / "tasks" / (managed.task_id + ".json")).exists()
         made = await create(host, committed_repo, **{key: value for key, value in fields.items() if key not in {"repository_path", "base_ref"}},
             preview_token=preview["preview_token"], baseline_confirmed=True)
         waiting = await settled(host, made["task_id"])

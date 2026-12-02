@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -201,7 +202,7 @@ async def test_bootstrap_approval_rejects_changed_baseline_without_starting_exec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("files", [{"README.md": b"Existing project\n"}, {"payload.exe": b"\0\xffexisting\n"}])
+@pytest.mark.parametrize("files", [{"main.cpp": b"int main() {}\n"}, {"payload.exe": b"\0\xffexisting\n"}])
 async def test_existing_files_never_enable_bootstrap_even_if_no_source_is_listed(tmp_path, git_exe, files):
     root = repository(tmp_path, git_exe, files)
     async with mission_host(tmp_path, git_exe) as case:
@@ -242,9 +243,10 @@ async def test_bootstrap_detection_uses_workspace_after_selected_baseline_is_app
             assert payload["project_context"]["base_commit"] == case.manager.inspect_task(task_id).head_commit
             assert case.manager.inspect_task(task_id).file_hashes == {}
         else:
-            assert waiting["status"] in {"failed", "retryable"}, case.missions.graph(task_id)
-            assert "project_context" not in payload
-            assert set(case.manager.inspect_task(task_id).file_hashes) == {"README.md"}
+            assert waiting["status"] == "awaiting_human", case.missions.graph(task_id)
+            assert payload["project_context"]["initial_file_count"] == 1
+            assert payload["project_context"]["initial_file_hashes"] == {
+                "README.md": sha256((root / "README.md").read_bytes()).hexdigest()}
         assert git(git_exe, root, "status", "--porcelain") == source_status
 
 

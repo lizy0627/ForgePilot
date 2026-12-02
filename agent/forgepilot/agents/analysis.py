@@ -61,8 +61,8 @@ SKILL_STAGE_ROLES: dict[SkillStage, AgentRole] = {
 
 def _bootstrap_guidance(stage):
     guidance = (
-        "The host has frozen project_context.mode=bootstrap against the actual empty Git baseline. "
-        "There are no existing project files, source symbols, Qt signal/slot connections or old tests to inspect. "
+        "The host has frozen project_context.mode=bootstrap against the initial file inventory. "
+        "Preserve files listed in initial_file_hashes byte for byte. There are no existing business sources or tests. "
         "Use the requirement, trusted repository/toolchain and task context to propose initialization. "
         "Do not invent file citations or request read/search tools. Planned paths are proposals, not evidence. "
         "Keep unknown dependencies or host capabilities explicit as assumptions and risks. "
@@ -81,7 +81,7 @@ def _bootstrap_guidance(stage):
             "Use both independent analyst summaries in the joined EvidenceBundle to plan concrete new files, "
             "dependencies, build setup, tests and acceptance verification within the frozen TaskSpec scope."
             " Every step creating test files or test build configuration must set adds_tests=true. "
-            "List every file to create as an exact expected_files path; no planned file exists yet."
+            "List every file to create as an exact expected_files path. Keep preserved files outside the write plan."
         )
     focus = (
         "Analyze the minimal project structure, entry point, core implementation organization and dependencies."
@@ -93,7 +93,7 @@ def _bootstrap_guidance(stage):
         "Keep summary a nonempty string containing concise design recommendations, targeting at most 1200 "
         "characters to stay safely within the strict 2048-character schema limit. "
         "Do not add Markdown fences, extra keys, citations or proposed files as evidence items. "
-        "For this empty baseline, the initialization instructions replace the ordinary instructions "
+        "For this initial baseline, the initialization instructions replace the ordinary instructions "
         "to inspect existing files and return cited evidence items."
     )
 

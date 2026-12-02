@@ -625,6 +625,16 @@
       "valid": true
     },
     {
+      "name": "confirm_initialization",
+      "request": {
+        "initialization_confirmed": true,
+        "preview_token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": true
+    },
+    {
       "name": "english_locale",
       "request": {
         "language": "en-US",

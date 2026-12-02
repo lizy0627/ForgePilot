@@ -95,7 +95,7 @@ async def test_bootstrap_requires_the_approved_empty_source_identity(empty_basel
         checkpoint = SimpleNamespace(**{**vars(checkpoint), field: "different"})
     else:
         context = context.model_copy(update={"base_commit": "0" * 40})
-    with pytest.raises(ForgePilotError, match="approved empty source baseline"):
+    with pytest.raises(ForgePilotError, match="approved source baseline"):
         await case.validator.capture(case.task, case.spec, require_oracle=False,
             approval_checkpoint=checkpoint, project_context=context)
     assert case.calls == []
@@ -147,7 +147,7 @@ async def test_existing_project_cannot_select_empty_baseline(validator_case):
         workspace_id=snapshot.workspace_id, head_commit=snapshot.head_commit,
         file_hashes=snapshot.file_hashes, data_sha256="0" * 64)
     context = ProjectContext(mode="bootstrap", base_commit=manager.record(task)["base_ref"], initial_file_count=0)
-    with pytest.raises(ForgePilotError, match="approved empty source baseline"):
+    with pytest.raises(ForgePilotError, match="approved source baseline"):
         await validator.capture(task, spec, approval_checkpoint=checkpoint, project_context=context)
 
 

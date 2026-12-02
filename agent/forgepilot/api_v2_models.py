@@ -74,6 +74,14 @@ class PreviewMission(MissionRequest):
         return CreateMission.bounded_git_ref(value)
 
 
+class ProjectInitialization(BaseModel):
+    target_path: str
+    original_branch: str | None
+    preserved_files: list[str]
+    operations: list[Literal["git_init", "empty_commit"]]
+    kind: Literal["directory", "unborn", "starter", "existing"]
+
+
 class MissionSourcePreview(BaseModel):
     preview_token: MissionHash | None
     cmake_source_dir: CMakeSourceDir | None
@@ -84,6 +92,7 @@ class MissionSourcePreview(BaseModel):
     changed_files: list[str]
     patch: str
     build: dict[str, Any] | None
+    initialization: ProjectInitialization | None = None
 
 
 class CreateMission(MissionRequest):
@@ -102,6 +111,7 @@ class CreateMission(MissionRequest):
     baseline_paths: list[str] = Field(default_factory=list, max_length=1000)
     preview_token: MissionHash | None = None
     baseline_confirmed: bool = False
+    initialization_confirmed: bool = False
     configure_preset: str | None = Field(default=None, min_length=1, max_length=256)
     build_preset: str | None = Field(default=None, min_length=1, max_length=256)
     test_preset: str | None = Field(default=None, min_length=1, max_length=256)

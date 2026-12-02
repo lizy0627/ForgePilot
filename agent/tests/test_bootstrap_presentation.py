@@ -1,4 +1,5 @@
 """Read-only mission context survives restart and never inspects today's tree."""
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -11,16 +12,19 @@ from test_mission_service import create, settled
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bootstrap", [True, False], ids=["bootstrap", "existing"])
-async def test_mission_context_is_readable_after_restart_without_models(tmp_path, git_exe, bootstrap):
-    root = repository(tmp_path, git_exe, None if bootstrap else {"README.md": b"Existing project\n"})
+@pytest.mark.parametrize("files", [{}, {"README.md": b"Starter project\n"}, {"main.cpp": b"int main() {}\n"}],
+                         ids=["empty", "starter", "existing"])
+async def test_mission_context_is_readable_after_restart_without_models(tmp_path, git_exe, files):
+    root = repository(tmp_path, git_exe, files)
     async with mission_host(tmp_path, git_exe) as case:
         made = await create(case.missions, root, request="Create a calculator", task_type="feature")
         task_id = made["task_id"]
         waiting = await settled(case.missions, task_id)
         context = waiting["project_context"]
-        if bootstrap:
-            assert context == {"mode": "bootstrap", "initial_file_count": 0,
+        if "main.cpp" not in files:
+            hashes = {name: sha256(data).hexdigest() for name, data in files.items()}
+            assert context == {"mode": "bootstrap", "initial_file_count": len(files),
+                               **({"initial_file_hashes": hashes} if files else {}),
                                "base_commit": case.manager.inspect_task(task_id).head_commit}
             assert waiting["status"] == "awaiting_human"
             # The display must not turn off bootstrap when implementation adds files.
