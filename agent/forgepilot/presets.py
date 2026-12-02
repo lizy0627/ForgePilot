@@ -17,6 +17,23 @@ from .toolchain import validate_executable
 from .workspace_safety import Guard, validate_relative
 
 
+class PresetSyntaxError(ForgePilotError):
+    """The bounded project file was safely read but could not be decoded as JSON."""
+
+    def __init__(self, path, data, cause):
+        super().__init__("preset_invalid", f"{path}:{cause.lineno}:{cause.colno}: {cause.msg}")
+        self.path = path
+        self.file_sha256 = hashlib.sha256(data).hexdigest()
+
+
+@dataclass(frozen=True)
+class PresetDiagnostic:
+    code: str
+    path: str
+    message: str
+    file_sha256: str
+
+
 @dataclass(frozen=True)
 class BuildConfig:
     cmake: str
@@ -245,6 +262,8 @@ class Presets:
                         raise ValueError()
                     self.raw[kind][name] = {**preset, "_file": path}
             self.files[key] = (path, hashlib.sha256(data).hexdigest())
+        except json.JSONDecodeError as exc:
+            raise PresetSyntaxError(path.relative_to(self.worktree).as_posix(), data, exc) from None
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             raise ForgePilotError("preset_invalid", "Preset JSON/include graph is invalid, too large, outside the repository, or contains links") from None
 
@@ -377,9 +396,12 @@ class MissionBuildSelection:
     trusted_config_sha256: str = ""
     tool_files: tuple[tuple[str, str], ...] = ()
     cmake_source_dir: str = "."
+    error: PresetDiagnostic | None = None
 
     def to_dict(self) -> dict:
         fields = asdict(self)
+        if self.error is None:
+            del fields["error"]  # Preserve the identity of resolved and historical selections.
         if self.version == 1:
             # Existing snapshots hash the exact historical field set.
             del fields["cmake_source_dir"]
@@ -392,18 +414,29 @@ class MissionBuildSelection:
             if not isinstance(value, dict):
                 raise ValueError()
             expected = set(cls.__dataclass_fields__)
+            if value.get("source") != "unresolved":
+                expected.remove("error")
+            else:
+                error = value.get("error")
+                if (not isinstance(error, dict) or set(error) != {"code", "path", "message", "file_sha256"}
+                        or error["code"] != "preset_invalid" or not isinstance(error["message"], str)
+                        or validate_relative(error["path"]) != error["path"]
+                        or not re.fullmatch(r"[0-9a-f]{64}", error["file_sha256"])):
+                    raise ValueError()
             if value.get("version") == 1:
                 expected.remove("cmake_source_dir")
             if set(value) != expected:
                 raise ValueError()
             item = dict(value)
+            if "error" in item:
+                item["error"] = PresetDiagnostic(**item["error"])
             for name in ("cache_variables", "preset_files", "tool_files"):
                 item[name] = tuple(tuple(row) for row in item[name])
             for name in ("root_files", "build_targets"):
                 item[name] = tuple(item[name])
             selection = cls(**item)
             if (type(selection.version) is not int or selection.version not in (1, 2)
-                    or selection.source not in {"preset", "default"}
+                    or selection.source not in {"preset", "default", "unresolved"}
                     or validated_cmake_source_dir(selection.cmake_source_dir) != selection.cmake_source_dir):
                 raise ValueError()
             for name in ("configure_preset", "build_preset", "test_preset", "generator", "architecture", "toolset", "binary_dir"):
@@ -460,6 +493,10 @@ class MissionBuildSelection:
                 raise ForgePilotError("build_selection_changed", "A frozen build executable changed since task confirmation")
 
     def verify(self, root: Path) -> Path:
+        if self.source == "unresolved":
+            data = Guard(root).read(self.error.path, max_bytes=1_048_576)
+            if hashlib.sha256(data).hexdigest() != self.error.file_sha256:
+                raise ForgePilotError("build_selection_changed", "Damaged preset changed since source preview")
         if self.source != "preset":
             return cmake_source_path(root, self.cmake_source_dir)
         try:
@@ -474,6 +511,24 @@ class MissionBuildSelection:
 
 def _config_hash(config: BuildConfig) -> str:
     return hashlib.sha256(json.dumps(asdict(config), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def preview_mission_build(root, env, config, *, cmake_source_dir, overrides=None, virtual_tree=False):
+    """Preserve a local preset syntax error for the repair approval in the workbench."""
+    try:
+        return Presets(root, env, overrides=overrides, cmake_source_dir=cmake_source_dir,
+                       virtual_tree=virtual_tree).resolve_mission(config)
+    except PresetSyntaxError as exc:
+        build_file = Path(cmake_source_dir) / "CMakeLists.txt"
+        has_project = ((overrides or {}).get(build_file.as_posix()) is not None if virtual_tree
+                       else (root / build_file).is_file())
+        if not has_project:
+            raise
+        cache = (("CMAKE_MAKE_PROGRAM", None, config.make_program),) if config.make_program else ()
+        selection = MissionBuildSelection(source="unresolved", cmake_source_dir=cmake_source_dir, cache_variables=cache,
+            configure_preset=config.configure_preset, build_preset=config.build_preset, test_preset=config.test_preset,
+            error=PresetDiagnostic(exc.code, exc.path, exc.message, exc.file_sha256))
+        return _freeze_tools(selection, config)
 
 
 def _freeze_tools(selection: MissionBuildSelection, config: BuildConfig) -> MissionBuildSelection:

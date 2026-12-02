@@ -123,15 +123,34 @@ def _control_flow(text):
     return Counter(result)
 
 
-def _cmake_commands(text):
+def _cmake_commands(text, *, unbalanced=None):
     text = _comments(text, cmake=True)
     result = []
     # Advance past each command body: command-looking strings are never registrations.
     position = 0
+    recovery_bytes = 0
     command = re.compile(r"\b([A-Za-z_][\w]*)\s*\(")
     while match := command.search(text, position):
-        end = _body_end(text, match.end())
         name = match.group(1).casefold()
+        try:
+            end = _body_end(text, match.end())
+        except ForgePilotError:
+            if unbalanced is None:
+                raise
+            # Only pre-repair evidence collection tolerates malformed source.
+            # Keep all complete multiline commands around the broken line.
+            unbalanced.append(name)
+            recovery_bytes += len(text) - match.start()
+            if recovery_bytes > MAX_INVENTORY_BYTES:
+                # Repeated unmatched openings would otherwise rescan the same
+                # suffix quadratically. No static coverage can certify this tail.
+                unbalanced.append(None)
+                break
+            newline = text.find("\n", match.end())
+            if newline == -1:
+                break
+            position = newline + 1
+            continue
         body = text[match.end():end - 1]
         result.append((name, body, text.count("\n", 0, match.start()) + 1))
         position = end

@@ -199,6 +199,12 @@ class DeliveryWorkflow(ImplementationService):
             if not self._granted(context.task_id, spec, plan, "execution"):
                 raise ForgePilotError("approval_stale", "Baseline capture requires the frozen execution approval")
             checkpoint = self.runner.recovery.writer_preflight(context.task_id)
+            selection = getattr(self, "mission_build_selection", None)
+            if selection and selection["source"] == "unresolved":
+                from ..config_repair_validation import remember_preset_failure
+                remember_preset_failure(self.validator, context.task_id, selection)
+                return NodeResult(NodeStatus.RETRYABLE, failure_kind=FailureKind.BUILD_CONFIGURATION,
+                    error_summary="preset_invalid", decision_summary=selection["error"]["message"])
             # Initialization is host-owned admission state in the frozen graph,
             # never inferred from a missing CMakeLists.txt or the current tree.
             graph = self.load_frozen_graph(context.task_id)

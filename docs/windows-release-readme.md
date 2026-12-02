@@ -11,6 +11,21 @@ Qt 客户端依赖 Microsoft Visual C++ Runtime；本包附有 `client\build\Rel
 
 目录中不应有 API Key、模型配置、任务历史、数据库或日志。运行后生成的数据位于用户本机配置目录及解压目录的 `logs` 下。
 
+## 修复工程的构建配置
+
+已有工程在基线 configure 时报错时，打开工作台的基线节点失败详情。缺 Qt 或编译器时，补齐依赖后重试。对于能定位到工程构建文件的错误，选择 **修复构建配置**，核对修前诊断、具体文件、补丁和验证步骤。批准后才在独立工作区写入。验证通过后可核对修复提交和补丁 SHA-256，再从新基线继续原 Bug 或功能任务。
+
+修前无法枚举 CTest 时，动态登记的测试需要可信历史清单或独立验收依据。首次处理工程时，可在已配置的 `--mission-oracle` 目录预置 `public-ctest-inventory.json`。其中 `git_tree` 是修前基线的 Git 树 ID，可用 `git rev-parse 'HEAD^{tree}'` 查询。服务在修前冻结匹配的公开测试名称，修后核对并运行 CTest。
+
+```json
+{
+  "version": 1,
+  "git_tree": "<修前 Git 树 ID>",
+  "cmake_source_dir": ".",
+  "public_ctest_names": ["counter.empty", "counter.increment"]
+}
+```
+
 ## 内置技能与回滚
 
 本版正式内置技能为 **0 项**。Qt 列表刷新候选仍在等待真实模型配对评测。启动后端会从 `bin\_internal\resources\skills\catalog.json` 核对发行清单和内容哈希，并将列出的版本导入当前用户配置的数据库。

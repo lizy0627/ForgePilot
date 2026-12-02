@@ -441,6 +441,14 @@ Rectangle {
                         maximumHeight: 180
                     }
                     Label {
+                        objectName: "missionBuildPresetError"
+                        readonly property var build: root.mission.creationPreview.build || ({})
+                        visible: root.mission.creationReady && build.source === "unresolved"
+                        Layout.fillWidth: true; color: Theme.warning; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                        text: visible ? (build.error.path + "：" + build.error.message
+                            + "\n创建任务后，可在基线失败详情中发起构建配置修复。") : ""
+                    }
+                    Label {
                         objectName: "missionInitializationWarning"
                         visible: root.requiresInitialization
                         Layout.fillWidth: true; color: Theme.warning; wrapMode: Text.WrapAnywhere

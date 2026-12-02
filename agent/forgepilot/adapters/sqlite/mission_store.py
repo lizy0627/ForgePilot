@@ -449,6 +449,27 @@ class MissionRepository:
                 raise ForgePilotError("unknown_mission", "Mission does not exist")
             return json.loads(row[0])
 
+    def build_repair_receipt(self, task_id):
+        with self.events._lock:
+            row = self.events._db.execute("""SELECT revision,payload_json FROM graph_events
+                WHERE task_id=? AND event_type='workspace.build_repair' ORDER BY sequence DESC LIMIT 1""",
+                (task_id,)).fetchone()
+            return (row[0], json.loads(row[1])) if row else (None, None)
+
+    def publish_build_repair(self, task_id, revision, receipt, *, actor):
+        with self.events._transaction():
+            self._check_mission_revision(task_id, revision)
+            append_mission_event(self.events, task_id, "workspace.build_repair", receipt,
+                                 node_id="baseline_capture", actor=actor)
+
+    def build_repair_successor(self, task_id, plan_hash):
+        with self.events._lock:
+            row = self.events._db.execute("""SELECT task_id FROM graph_events WHERE event_type='task.created'
+                AND json_extract(payload_json,'$.build_repair_parent')=?
+                AND json_extract(payload_json,'$.build_repair_plan_hash')=?""",
+                (task_id, plan_hash)).fetchone()
+            return row[0] if row else None
+
     def tool_context(self, task_id, metadata):
         """Read durable capability observations without starting services or tools."""
         context = {key: dict(value) for key, value in metadata.get("tool_context", {}).items()}

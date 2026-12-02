@@ -396,6 +396,56 @@ class WorkspaceManager(DeliveryMixin):
             state["writer_observed"] = None
         self._save(state)
 
+    def apply_build_repair(self, task_id, *, base_head, base_files, replacements, checkpoint_id, resume):
+        """Apply the human-reviewed postimages to the dedicated configuration worktree.
+
+        Each replacement is atomic. After restart only the reviewed before/after
+        bytes of each named file can occur, including a partially applied batch.
+        """
+        from .file_access import atomic_replace, pinned_file
+
+        with self._operation(task_id, recover=resume) as state:
+            current = self._snapshot(state)
+            final = dict(base_files)
+            data = {path: content.encode("utf-8") for path, content in replacements.items()}
+            final.update({path: sha256(content).hexdigest() for path, content in data.items()})
+            if state["base_ref"] != base_head or state["initial_files"] != base_files:
+                raise ForgePilotError("workspace_changed", "Configuration repair baseline changed")
+            if state.get("intent"):
+                if not resume or state["intent"].get("checkpoint_id") != checkpoint_id:
+                    raise ForgePilotError("workspace_recovery", "A different workspace operation is pending")
+                current = self.recover_task(task_id, approved=True, expected=current)
+            if checkpoint_id in state["checkpoints"]:
+                self.verify_checkpoint(self.record(task_id), checkpoint_id, current.head_commit, final)
+                return self._assert_expected(state, current)
+            if (current.head_commit != base_head or set(current.file_hashes) != set(base_files)
+                    or any(digest != base_files[path] and (not resume or digest != final[path])
+                           for path, digest in current.file_hashes.items())):
+                raise ForgePilotError("workspace_changed", "Configuration worktree differs from approved bytes")
+            if state["branch"] is None:
+                self.approve_plan(task_id, approved=True, expected=current, approved_paths=tuple(data))
+            if set(state["approved_paths"]) != set(data):
+                raise ForgePilotError("workspace_scope", "Configuration repair file grant changed")
+            index = self._index_hash(state)
+            if index != state["expected_index"]:
+                # A crash during checkpoint preparation may have staged the final tree.
+                if not resume or dict(current.file_hashes) != final:
+                    raise ForgePilotError("workspace_changed", "Configuration worktree index changed")
+                self._verify_commit(state, self._git(state).run(["write-tree"]).stdout.decode().strip(), final)
+            repo = Repository(Path(state["worktree_path"]), "")
+            for path, content in data.items():
+                if current.file_hashes[path] != final[path]:
+                    with pinned_file(repo, path, writable=True, replaceable=True) as (stream, _):
+                        atomic_replace(repo, path, stream, content, expected_sha256=base_files[path])
+            after = self._snapshot(state)
+            if (after.head_commit != base_head or dict(after.file_hashes) != final
+                    or self._index_hash(state) != index):
+                raise ForgePilotError("workspace_changed", "Configuration repair produced unexpected changes")
+            self._set_expected(state, after)
+            self._save(state)
+            return self.checkpoint_commit(task_id, kind="implementation", expected=after,
+                                          checkpoint_id=checkpoint_id)
+
     def _artifact(self, state, name, data):
         name = validate_relative(name)
         digest = sha256(data).hexdigest()

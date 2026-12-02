@@ -47,7 +47,7 @@ _INFRASTRUCTURE = re.compile(
     r"compiler.*(?:not found|not able)|forgepilot-worker: configured executable", re.I)
 
 _CMAKE_ERROR = re.compile(
-    r"^CMake Error at (?P<file>[^\r\n]+?):[0-9]+(?: \([^()\r\n]*\))?:\r?\n"
+    r"^CMake Error at (?P<file>[^\r\n]+?):(?P<line>[0-9]+)(?: \((?P<command>[^()\r\n]*)\))?:\r?\n"
     r"(?P<body>[ \t]+[^\r\n]*(?:(?:\r?\n)+[ \t]+[^\r\n]*)*)", re.M)
 _CMAKE_LANGUAGE_ERROR = re.compile(
     r"Parse error\b|Syntax error in cmake code\b|Unknown CMake command\b|"
@@ -374,10 +374,12 @@ class ValidationService:
             raise ForgePilotError("validation_policy", "Protected Oracle requirement must be explicit")
         oracle_required = (require_oracle or self.integrity_task_spec is not None
             or any(item.verification == "protected_test" for item in spec.acceptance_criteria))
-        if oracle_required and self.oracle is None:
-            raise ForgePilotError("validation_infrastructure", "Protected Oracle is not configured")
         async with self._lock:
             record, root, build = self._paths(task_id)
+            from .config_repair_validation import start_baseline_capture
+            start_baseline_capture(self, task_id)
+            if oracle_required and self.oracle is None:
+                raise ForgePilotError("validation_infrastructure", "Protected Oracle is not configured")
             expected = self._workspace_check(task_id)
             if approval_checkpoint is not None and (
                     expected.head_commit != approval_checkpoint.head_commit or
@@ -414,7 +416,15 @@ class ValidationService:
                     spec.test_policy.modifiable_existing_test_patterns):
                 raise ForgePilotError("validation_policy", "Trusted test-integrity rules differ from the frozen TaskSpec")
             monitor = IntegrityMonitor(Repository(root, ""), self.integrity_task_spec or spec)
-            monitor.capture(plan_version, approved_test_files=approved_test_files)
+            static_error = None
+            try:
+                monitor.capture(plan_version, approved_test_files=approved_test_files)
+            except ForgePilotError as exc:
+                if project_context is not None or exc.message != "Unbalanced validation command cannot be verified":
+                    raise
+                # Preserve the actual CMake failure for a broken source. A
+                # successful configure still requires the complete integrity scan.
+                static_error = exc
             monitor._validation_manifest = dict(expected.file_hashes)
             monitor._validation_oracle = None
             monitor._validation_oracle_required = oracle_required
@@ -441,9 +451,13 @@ class ValidationService:
                         if result.status == "cancelled":
                             raise asyncio.CancelledError()
                         if result.status != "succeeded":
+                            from .config_repair_validation import remember_failure
+                            remember_failure(self, task_id, expected, selection, phase, command, result)
                             raise ForgePilotError("validation_infrastructure", "Execution baseline CMake/CTest inventory could not be captured")
                         if phase == "cmake_configure":
                             monitor._validation_configure_command = content_sha256(command.review())
+                    if static_error is not None:
+                        raise static_error
                     monitor.bind_ctest(BuildPipeline._inventory_names(result.stdout))
             except ForgePilotError as exc:
                 if exc.code == "command_denied":
@@ -755,7 +769,17 @@ class ValidationService:
                 compile_errors = tuple(item.output_summary for item in commands[-1:] if item.output_summary)
             record_check(summary, success=False)
         stages.append(PIPELINE_STAGES[-1])
-        return ValidationReport(toolchain_profile=self.profile.profile_id, commands=tuple(commands),
+        report = ValidationReport(toolchain_profile=self.profile.profile_id, commands=tuple(commands),
             status=status, tests_passed=passed, tests_failed=failed, failure_classification=classification,
             summary=summary, compile_errors=compile_errors, log_artifact_ids=tuple(logs),
             pipeline_stages=tuple(stages), **state)
+        if report.status == "passed" and selection is not None:
+            from .config_repair_validation import remember_inventory
+            try:
+                remember_inventory(self, record, selection, expected, test_names, logs)
+            except (OSError, ForgePilotError):
+                summary = "Verified test inventory could not be persisted"
+                record_check(summary, success=False)
+                return report.model_copy(update={"status": "failed", "failure_classification": "infrastructure_failure",
+                                                 "summary": summary, "commands": tuple(commands)})
+        return report

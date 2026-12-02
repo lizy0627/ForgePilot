@@ -12,6 +12,9 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
     const auto updateSkillDraftContext = [this] { m_skillDrafts.setContext(baseUrl(), m_task); };
     connect(this, &MissionController::missionChanged, this, updateSkillDraftContext);
     connect(this, &MissionController::baseUrlChanged, this, updateSkillDraftContext);
+    connect(this, &MissionController::missionChanged, this,
+        [this] { m_buildRepair.setContext(baseUrl(), m_task); });
+    connect(&m_buildRepair, &BuildRepairClient::continued, this, &MissionController::selectMission);
     m_recommendationTimer.setSingleShot(true);
     m_recommendationTimer.setInterval(250);
     connect(&m_recommendationTimer, &QTimer::timeout, this, [this] {
@@ -117,6 +120,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
     connect(&m_delivery, &DeliveryController::refreshRequired, this, &MissionController::refresh);
     connect(&m_approval, &ApprovalController::changed, this, &MissionController::updateAvailability);
     connect(&m_delivery, &DeliveryController::changed, this, &MissionController::updateAvailability);
+    connect(&m_buildRepair, &BuildRepairClient::changed, this, &MissionController::updateAvailability);
     connect(&m_sse, &SseClient::snapshotRequired, this, &MissionController::refresh);
     connect(&m_sse, &SseClient::connectionStateChanged, this, [this] {
         const auto current = continuation();

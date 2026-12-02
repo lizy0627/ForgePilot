@@ -1,5 +1,6 @@
 #pragma once
 #include "AgentApiClient.h"
+#include "network/BuildRepairClient.h"
 #include "SseClient.h"
 #include "ApprovalController.h"
 #include "DeliveryController.h"
@@ -40,6 +41,7 @@ class MissionController : public QObject {
     Q_PROPERTY(bool missionSkillsLoading READ missionSkillsLoading NOTIFY missionSkillsChanged)
     Q_PROPERTY(QString missionSkillsError READ missionSkillsError NOTIFY missionSkillsChanged)
     Q_PROPERTY(SkillDraftClient* skillDrafts READ skillDrafts CONSTANT)
+    Q_PROPERTY(BuildRepairClient* buildRepair READ buildRepair CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY availabilityChanged)
     Q_PROPERTY(bool synchronized READ synchronized NOTIFY availabilityChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
@@ -85,7 +87,8 @@ public:
     bool missionSkillsLoading() const { return m_missionSkillsRequest != 0; }
     QString missionSkillsError() const { return m_missionSkillsError; }
     SkillDraftClient *skillDrafts() { return &m_skillDrafts; }
-    bool busy() const { return m_mutation || m_approval.busy() || m_delivery.busy(); }
+    BuildRepairClient *buildRepair() { return &m_buildRepair; }
+    bool busy() const { return m_mutation || m_approval.busy() || m_delivery.busy() || m_buildRepair.busy(); }
     bool synchronized() const { return m_synchronized; }
     QString error() const { return m_error; }
     QString connectionState() const { return m_sse.connectionState(); }
@@ -173,6 +176,7 @@ private:
     AgentApiClient m_api;
     AgentApiClient m_creationApi;
     SkillDraftClient m_skillDrafts;
+    BuildRepairClient m_buildRepair;
     MissionSnapshotLoader m_loader;
     SseClient m_sse;
     MissionListModel m_missions;

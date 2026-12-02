@@ -201,6 +201,18 @@ Item {
             root.mission.approval.decideScopeExpansion(reviewed, approve)
         }
     }
+    component BuildRepairButton: Controls.ActionButton {
+        required property string operation
+        required property var proposal
+        property var pressedProposal: null
+        onPressed: pressedProposal = Object.assign({}, proposal)
+        onCanceled: pressedProposal = null
+        onClicked: {
+            var reviewed = pressedProposal || proposal
+            pressedProposal = null
+            root.mission.buildRepair.act(operation, reviewed)
+        }
+    }
 
     Rectangle { anchors.fill: parent; color: Theme.panel }
     ColumnLayout {
@@ -241,6 +253,140 @@ Item {
                     objectName: "workflowNodeError"
                     Layout.fillWidth: true; visible: !!root.result.error_summary
                     heading: "执行问题"; value: W.nodeFailure(root.result)
+                }
+                Controls.Panel {
+                    id: buildRepairPanel
+                    objectName: "workflowBuildRepairPanel"
+                    Layout.fillWidth: true
+                    visible: root.nodeId === "baseline_capture" && ["failed","retryable"].includes(root.node.status)
+                        && !W.isBootstrap(root.mission.snapshot)
+                    title: "修复构建配置"
+                    readonly property var client: root.mission.buildRepair
+                    readonly property var proposal: client && client.record.task_id === root.mission.taskId ? client.record : ({})
+                    readonly property string repairStatus: proposal.status || ""
+                    readonly property var evidence: proposal.evidence || ({})
+                    readonly property var command: evidence.command || ({})
+                    readonly property var protection: evidence.test_protection || ({})
+                    readonly property var verification: proposal.result || ({})
+                    readonly property bool active: visible && !!client && root.mission.synchronized
+                    readonly property bool canAct: active && !root.mission.busy && !client.busy
+                    onActiveChanged: if (active) Qt.callLater(function() {
+                        if (buildRepairPanel.active) buildRepairPanel.client.refresh()
+                    })
+                    Timer {
+                        interval: 2000; repeat: true
+                        running: buildRepairPanel.active && buildRepairPanel.repairStatus === "running"
+                        onTriggered: buildRepairPanel.client.refresh()
+                    }
+                    Label {
+                        Layout.fillWidth: true; color: Theme.secondary; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                        text: (buildRepairPanel.client && buildRepairPanel.client.error)
+                            || ({available:"可为这次基线失败生成修复方案。", pending:"请核对本次允许修改的文件、补丁和验证步骤。",
+                                running:"正在隔离工作区修复并验证构建配置。", interrupted:"修复执行已中断，可以从已记录的状态恢复。",
+                                failed:"修复验证失败。", rejected:"修复方案已拒绝。", verified:"修复已验证，可从新基线继续原任务。",
+                                continued:"已从修复后的基线继续原任务。", unavailable:"当前基线没有可用的构建配置修复方案。"
+                               })[buildRepairPanel.repairStatus] || "正在读取基线失败记录…"
+                    }
+                    ReadableBlock {
+                        objectName: "workflowBuildFailureEvidence"
+                        visible: !!buildRepairPanel.evidence.summary; Layout.fillWidth: true; heading: "修复前的失败证据"
+                        value: root.text(buildRepairPanel.evidence.summary) + "\n源码目录：" + root.text(buildRepairPanel.evidence.cmake_source_dir)
+                            + "\n工具链：" + root.text(buildRepairPanel.evidence.toolchain_profile)
+                            + "\n失败阶段：" + root.text(buildRepairPanel.evidence.phase)
+                    }
+                    Controls.LongText {
+                        objectName: "workflowBuildFailureCommand"; visible: !!buildRepairPanel.proposal.evidence
+                        Layout.fillWidth: true; title: "原始命令与日志"
+                        text: (buildRepairPanel.command.executed
+                            ? "命令：" + JSON.stringify([buildRepairPanel.command.executable].concat(buildRepairPanel.command.args || []))
+                            : "操作：" + root.text(buildRepairPanel.command.phase || buildRepairPanel.evidence.phase))
+                            + "\n工作目录：" + root.text(buildRepairPanel.command.cwd)
+                            + "\n退出码：" + root.text(buildRepairPanel.command.exit_code)
+                            + "\n日志 ID：" + root.text(buildRepairPanel.command.log_artifact_id)
+                            + (buildRepairPanel.command.stdout !== undefined || buildRepairPanel.command.stderr !== undefined
+                                ? "\n\n标准输出\n" + (buildRepairPanel.command.stdout || "（空）")
+                                    + "\n\n标准错误\n" + (buildRepairPanel.command.stderr || "（空）")
+                                : "\n\n" + (buildRepairPanel.command.output_summary || ""))
+                    }
+                    ReadableBlock {
+                        objectName: "workflowBuildRepairTestProtection"
+                        visible: !!buildRepairPanel.proposal.evidence; Layout.fillWidth: true; heading: "修复前的测试保护"
+                        value: {
+                            var protection = buildRepairPanel.protection
+                            var lines = ["修前 CTest 清单不可取得。", protection.static_names
+                                ? "静态登记：" + protection.static_names.length + " 项测试" : "尚未采集静态测试登记。"]
+                            var count = "（" + (protection.trusted_names || []).length + " 项测试）"
+                            if (protection.trusted_source === "independent_acceptance")
+                                lines.push("独立验收清单" + count)
+                            else if (protection.trusted_source)
+                                lines.push("可信历史任务：" + protection.trusted_source + count)
+                            else
+                                lines.push("缺少可信的修前清单依据。")
+                            if (protection.reference_sha256) lines.push("清单 SHA-256：" + protection.reference_sha256)
+                            return lines.join("\n")
+                        }
+                    }
+                    Controls.LongText {
+                        visible: !!buildRepairPanel.proposal.evidence; Layout.fillWidth: true; title: "构建选择、文件哈希与测试保护"
+                        text: JSON.stringify({build_config:buildRepairPanel.evidence.build_config, selection:buildRepairPanel.evidence.selection,
+                            relevant_file_hashes:buildRepairPanel.evidence.relevant_file_hashes,
+                            test_protection:buildRepairPanel.evidence.test_protection}, null, 2)
+                    }
+                    ReadableBlock {
+                        objectName: "workflowBuildRepairApproval"
+                        Layout.fillWidth: true; visible: !!buildRepairPanel.proposal.plan_hash; heading: "修复审批范围"
+                        value: "允许修改的文件\n" + root.list(buildRepairPanel.proposal.allowed_files)
+                            + "\n\n验证步骤\n" + root.list(buildRepairPanel.proposal.validation_steps)
+                    }
+                    Controls.LongText {
+                        visible: !!buildRepairPanel.proposal.patch; Layout.fillWidth: true
+                        title: "修复补丁"; text: buildRepairPanel.proposal.patch || ""
+                    }
+                    ReadableBlock {
+                        objectName: "workflowBuildRepairVerification"
+                        visible: !!buildRepairPanel.proposal.result; Layout.fillWidth: true; heading: "修复后的验证结果"
+                        readonly property var selection: buildRepairPanel.verification.selection || ({})
+                        readonly property var tests: buildRepairPanel.verification.tests || ({})
+                        value: root.text(buildRepairPanel.verification.summary)
+                            + (buildRepairPanel.verification.selection
+                                ? "\n源码目录：" + root.text(selection.cmake_source_dir)
+                                    + "\n生成器：" + (selection.generator || "默认") + " · 构建配置：" + (selection.configuration || "默认")
+                                    + "\n预设（配置 / 构建 / 测试）：" + [selection.configure_preset || "默认",
+                                        selection.build_preset || "默认", selection.test_preset || "默认"].join(" / ")
+                                : "")
+                            + (buildRepairPanel.verification.tests
+                                ? "\nCTest 通过 " + tests.passed + " 项，失败 " + tests.failed + " 项，跳过 " + tests.skipped + " 项。"
+                                : "")
+                    }
+                    Controls.LongText {
+                        visible: !!buildRepairPanel.proposal.result; Layout.fillWidth: true
+                        title: "验证命令与详细结果"; text: JSON.stringify(buildRepairPanel.proposal.result || {}, null, 2)
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true; columns: 2; columnSpacing: Theme.spaceXs
+                        enabled: buildRepairPanel.canAct
+                        Repeater {
+                            model: [{id:"propose", state:"available", title:"生成修复方案"},
+                                    {id:"approve", state:"pending", title:"批准并修复"},
+                                    {id:"reject", state:"pending", title:"拒绝修复"},
+                                    {id:"resume", state:"interrupted", title:"恢复修复"},
+                                    {id:"continue", state:"verified", title:"从新基线继续原任务"}]
+                            delegate: BuildRepairButton {
+                                required property var modelData
+                                objectName: "buildRepair_" + operation
+                                operation: modelData.id; text: modelData.title; proposal: buildRepairPanel.proposal
+                                visible: modelData.state === buildRepairPanel.repairStatus || (operation === "propose"
+                                    && ["pending","failed","rejected"].includes(buildRepairPanel.repairStatus))
+                                highlighted: operation === "approve" || operation === "continue"
+                                danger: operation === "reject"
+                            }
+                        }
+                        Controls.ActionButton {
+                            visible: buildRepairPanel.repairStatus === "continued"; text: "打开后续任务"
+                            onClicked: root.mission.selectMission(buildRepairPanel.proposal.continued_task_id)
+                        }
+                        Controls.ActionButton { flat: true; text: "刷新修复状态"; onClicked: buildRepairPanel.client.refresh() }
+                    }
                 }
                 Label {
                     visible: !!root.nodeId && !root.artifacts.length && !root.approvalNode && !root.deliveryNode && !root.pausedNode

@@ -24,6 +24,488 @@
         "title": "ApproveTask",
         "type": "object"
       },
+      "BuildRepairCommand": {
+        "additionalProperties": true,
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "executable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executable"
+          },
+          "executed": {
+            "title": "Executed",
+            "type": "boolean"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "log_artifact_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log Artifact Id"
+          },
+          "output_summary": {
+            "title": "Output Summary",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "stderr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stderr"
+          },
+          "stdout": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stdout"
+          }
+        },
+        "required": [
+          "executed",
+          "output_summary"
+        ],
+        "title": "BuildRepairCommand",
+        "type": "object"
+      },
+      "BuildRepairDetails": {
+        "properties": {
+          "allowed_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Files",
+            "type": "array"
+          },
+          "continued_task_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continued Task Id"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildRepairEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "patch": {
+            "title": "Patch",
+            "type": "string"
+          },
+          "plan_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Hash"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildRepairResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "scope_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Hash"
+          },
+          "status": {
+            "enum": [
+              "unavailable",
+              "available",
+              "pending",
+              "running",
+              "interrupted",
+              "failed",
+              "rejected",
+              "verified",
+              "continued"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "validation_steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Validation Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "revision",
+          "status",
+          "evidence",
+          "allowed_files",
+          "validation_steps",
+          "patch",
+          "plan_hash",
+          "scope_hash",
+          "result",
+          "continued_task_id"
+        ],
+        "title": "BuildRepairDetails",
+        "type": "object"
+      },
+      "BuildRepairEvidence": {
+        "additionalProperties": true,
+        "properties": {
+          "cmake_source_dir": {
+            "title": "Cmake Source Dir",
+            "type": "string"
+          },
+          "command": {
+            "$ref": "#/components/schemas/BuildRepairCommand"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "relevant_file_hashes": {
+            "additionalProperties": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "Relevant File Hashes",
+            "type": "object"
+          },
+          "repairable": {
+            "title": "Repairable",
+            "type": "boolean"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "test_protection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildRepairTestProtection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toolchain_profile": {
+            "title": "Toolchain Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "repairable",
+          "summary",
+          "command",
+          "cmake_source_dir",
+          "toolchain_profile",
+          "relevant_file_hashes"
+        ],
+        "title": "BuildRepairEvidence",
+        "type": "object"
+      },
+      "BuildRepairResult": {
+        "additionalProperties": true,
+        "properties": {
+          "approved_plan_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Plan Hash"
+          },
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/BuildRepairCommand"
+            },
+            "title": "Commands",
+            "type": "array"
+          },
+          "head_commit": {
+            "anyOf": [
+              {
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Commit"
+          },
+          "patch_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Path"
+          },
+          "patch_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Sha256"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "tests": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildRepairTests"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "summary"
+        ],
+        "title": "BuildRepairResult",
+        "type": "object"
+      },
+      "BuildRepairTestProtection": {
+        "additionalProperties": true,
+        "properties": {
+          "dynamic": {
+            "title": "Dynamic",
+            "type": "boolean"
+          },
+          "inventory_status": {
+            "const": "unavailable",
+            "title": "Inventory Status",
+            "type": "string"
+          },
+          "reference_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Sha256"
+          },
+          "static_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Static Names",
+            "type": "array"
+          },
+          "test_files": {
+            "additionalProperties": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "Test Files",
+            "type": "object"
+          },
+          "trusted_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trusted Names",
+            "type": "array"
+          },
+          "trusted_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trusted Source"
+          }
+        },
+        "required": [
+          "inventory_status",
+          "test_files",
+          "static_names",
+          "dynamic",
+          "trusted_names",
+          "trusted_source"
+        ],
+        "title": "BuildRepairTestProtection",
+        "type": "object"
+      },
+      "BuildRepairTests": {
+        "properties": {
+          "failed": {
+            "minimum": 0.0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "passed": {
+            "minimum": 0.0,
+            "title": "Passed",
+            "type": "integer"
+          },
+          "skipped": {
+            "minimum": 0.0,
+            "title": "Skipped",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "names",
+          "passed",
+          "failed",
+          "skipped"
+        ],
+        "title": "BuildRepairTests",
+        "type": "object"
+      },
       "CancelSkillGeneration": {
         "additionalProperties": false,
         "description": "The URL identifies the exact attempt to stop.",
@@ -781,6 +1263,45 @@
           "prompt"
         ],
         "title": "CreateTask",
+        "type": "object"
+      },
+      "DecideBuildRepair": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "approve",
+              "reject",
+              "resume",
+              "continue"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "plan_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Plan Hash",
+            "type": "string"
+          },
+          "scope_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Scope Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "action",
+          "plan_hash",
+          "scope_hash"
+        ],
+        "title": "DecideBuildRepair",
         "type": "object"
       },
       "DisableSkill": {
@@ -3880,6 +4401,28 @@
           "kind"
         ],
         "title": "ProjectInitialization",
+        "type": "object"
+      },
+      "ProposeBuildRepair": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "propose",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "action"
+        ],
+        "title": "ProposeBuildRepair",
         "type": "object"
       },
       "PublishLocalSkill": {
@@ -12066,6 +12609,182 @@
           }
         },
         "summary": "Mission Artifact"
+      }
+    },
+    "/api/v2/missions/{task_id}/build-repair": {
+      "get": {
+        "operationId": "build_repair_details_api_v2_missions__task_id__build_repair_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildRepairDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Build Repair Details"
+      },
+      "post": {
+        "operationId": "build_repair_control_api_v2_missions__task_id__build_repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProposeBuildRepair"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DecideBuildRepair"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildRepairDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Build Repair Control"
       }
     },
     "/api/v2/missions/{task_id}/cancel": {

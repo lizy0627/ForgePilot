@@ -249,7 +249,7 @@ class MissionCreation:
             if selected_skills:
                 validate_skill_routes(workflow, selected_skills, getattr(workflow, "mission_data_policy", DataPolicy()))
                 workflow.mission_skills = selected_skills
-            from ..presets import Presets
+            from ..presets import preview_mission_build
             from ..build_process import build_environment
             source_commit = preview.base_commit if preview else None
             if preview and workflow.workspace.root != preview.workspace.root:
@@ -297,8 +297,10 @@ class MissionCreation:
                     await asyncio.to_thread(workflow.workspace.freeze_source_baseline, task_id,
                         preview.patch_sha256, approved=True, expected=applied)
             record = workflow.workspace.record(task_id)
-            selection = await asyncio.to_thread(lambda: Presets(Path(record["worktree_path"]),
-                build_environment(), cmake_source_dir=directory).resolve_mission(config))
+            selection = await asyncio.to_thread(preview_mission_build, Path(record["worktree_path"]),
+                build_environment(), config, cmake_source_dir=directory)
+            if selection.source == "unresolved" and (locked_task_spec is not None or preview is None):
+                raise ForgePilotError("preset_invalid", selection.error.message)
             if preview and selection.to_dict() != preview.selection.to_dict():
                 raise ForgePilotError("build_selection_changed", "Resolved preset selection changed; preview and confirm again")
             if locked_task_spec is None:

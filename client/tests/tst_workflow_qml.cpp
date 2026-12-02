@@ -65,6 +65,17 @@ const QString McpId = "20000000-0000-4000-a000-000000000001";
 const QString Validation0 = "10000000-0000-4000-a000-000000000005";
 const QString Validation1 = "10000000-0000-4000-a000-000000000015";
 
+QJsonObject verifiedBuildRepair(const QString &plan) {
+    QJsonArray commands;
+    for (const auto phase : {"cmake_configure", "cmake_build", "ctest_inventory", "run_tests"})
+        commands.append(QJsonObject{{"phase",phase},{"executed",true},{"exit_code",0},{"log_artifact_id",Validation0},
+                                    {"output_summary","Completed"}});
+    return {{"status","passed"},{"summary","CTest passed"},{"commands",commands},{"approved_plan_hash",plan},
+        {"head_commit",QString(40,'c')},{"patch_sha256",QString(64,'d')},
+        {"selection", QJsonObject{{"generator","Ninja"},{"cmake_source_dir","client"},{"test_preset","unit"}}},
+        {"tests", QJsonObject{{"names",QJsonArray{"public","dynamic"}},{"passed",2},{"failed",0},{"skipped",0}}}};
+}
+
 QJsonObject fixtureJson(const QString &path)
 {
     QFile file(QString(FORGEPILOT_SOURCE_DIR) + '/' + path);
@@ -2302,6 +2313,168 @@ print(json.dumps(result))
         QTest::qWait(30);
         QCOMPARE(fixture.approvals.size(), 1);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void buildRepairFromFailedBaseline_data()
+    {
+        QTest::addColumn<bool>("approve");
+        QTest::addColumn<QString>("source");
+        QTest::newRow("approve-verify-continue") << true << McpId;
+        QTest::newRow("reject-independent-inventory") << false << QString("independent_acceptance");
+        QTest::newRow("no-trusted-inventory") << false << QString{};
+    }
+    void buildRepairFromFailedBaseline()
+    {
+        QFETCH(bool, approve);
+        QFETCH(QString, source);
+        Fixture fixture;
+        fixture.setPhase("retryable", "baseline_capture");
+        for (auto entry : fixture.nodes) {
+            auto node = entry.toObject();
+            if (node.value("node_id") == "baseline_capture") { node["status"] = "retryable"; entry = node; }
+        }
+        const QString plan(64, 'a'), scope(64, 'b');
+        QJsonObject command{{"phase","cmake_configure"},{"cwd","D:/project/client"},{"executed",true},
+            {"shell",false},{"executable","cmake"},{"args",QJsonArray{"-S","client","-B","out"}},
+            {"exit_code",1},{"output_summary","CMake Error at CMakeLists.txt:9: Parse error"},
+            {"stdout","generator diagnostic"},{"stderr","complete parser diagnostic"},{"log_artifact_id", Validation0}};
+        QJsonObject protectionRecord{{"inventory_status","unavailable"},{"static_names",QJsonArray{"public"}},
+            {"trusted_source", source.isEmpty() ? QJsonValue::Null : QJsonValue(source)},
+            {"trusted_names", source.isEmpty() ? QJsonArray{} : QJsonArray{"public","dynamic"}}};
+        if (!source.isEmpty()) protectionRecord["reference_sha256"] = QString(64,'e');
+        QJsonObject evidence{{"summary","CMakeLists.txt:9: Parse error"},{"command",command},
+            {"phase","cmake_configure"},{"cmake_source_dir","client"},{"toolchain_profile","cmake-ctest-v1"},
+            {"test_protection", protectionRecord},{"relevant_file_hashes",QJsonObject{{"client/CMakeLists.txt",QString(64,'c')}}}};
+        QJsonObject record{{"task_id",MissionId},{"status","available"},{"revision",8},{"evidence",evidence},
+            {"allowed_files",QJsonArray{}},{"validation_steps",QJsonArray{}},{"plan_hash",QJsonValue::Null},
+            {"scope_hash",QJsonValue::Null},{"result",QJsonValue::Null},{"continued_task_id",QJsonValue::Null},{"patch",""}};
+        QList<QJsonObject> requests;
+        fixture.intercept = [&](const Request &request) {
+            if (!request.path.endsWith("/build-repair")) return false;
+            if (request.method == "POST") {
+                requests.append(request.body);
+                const auto action = request.body.value("action");
+                record["revision"] = record.value("revision").toInteger() + 1;
+                if (action == "propose") {
+                    record["status"] = "pending"; record["plan_hash"] = plan; record["scope_hash"] = scope;
+                    record["allowed_files"] = QJsonArray{"client/CMakeLists.txt"};
+                    record["validation_steps"] = QJsonArray{"configure", "build", "ctest_inventory", "ctest"};
+                    record["patch"] = "--- a/client/CMakeLists.txt\n+++ b/client/CMakeLists.txt\n@@ -9 +9 @@\n-project(client))\n+project(client)\n";
+                } else if (action == "continue") {
+                    record["status"] = "continued"; record["continued_task_id"] = Validation1;
+                } else record["status"] = action == "approve" ? "running" : "rejected";
+            } else if (record.value("status") == "running") {
+                record["status"] = "verified";
+                record["revision"] = record.value("revision").toInteger() + 1;
+                record["result"] = verifiedBuildRepair(plan);
+            }
+            Source::json(request, record);
+            return true;
+        };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId);
+        QTRY_VERIFY(ui.missions.synchronized());
+        QTRY_VERIFY(ui.find("workflowAttentionButton") && ui.find("workflowAttentionButton")->isVisible()
+                    && ui.find("workflowAttentionButton")->isEnabled());
+        QVERIFY(ui.click("workflowAttentionButton"));
+        QTRY_VERIFY(ui.find("buildRepair_propose") && ui.find("buildRepair_propose")->isVisible());
+        QVERIFY(ui.find("workflowBuildFailureEvidence")->property("value").toString().contains("CMakeLists.txt:9"));
+        QVERIFY(ui.find("workflowBuildFailureCommand")->property("text").toString().contains(Validation0));
+        QVERIFY(ui.find("workflowBuildFailureCommand")->property("text").toString().contains("complete parser diagnostic"));
+        auto protection = ui.find("workflowBuildRepairTestProtection")->property("value").toString();
+        QVERIFY(protection.contains("修前 CTest 清单不可取得") && protection.contains("静态登记：1"));
+        if (source == McpId) QVERIFY(protection.contains("可信历史任务：" + McpId));
+        else if (source == "independent_acceptance") QVERIFY(protection.contains("独立验收清单（2 项测试）"));
+        else QVERIFY(protection.contains("缺少可信的修前清单依据"));
+        QCOMPARE(protection.contains(QString(64,'e')), !source.isEmpty());
+        QVERIFY(ui.click("buildRepair_propose"));
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.first(), (QJsonObject{{"action","propose"},{"expected_revision",8}}));
+        auto *card = ui.find("workflowBuildRepairApproval");
+        QTRY_VERIFY(card && card->isVisible());
+        QVERIFY(card->property("value").toString().contains("client/CMakeLists.txt"));
+        QVERIFY(card->property("value").toString().contains("ctest_inventory"));
+        const auto action = approve ? "approve" : "reject";
+        QVERIFY(ui.click(QString("buildRepair_") + action));
+        QTRY_COMPARE(requests.size(), 2);
+        QCOMPARE(requests.last(), (QJsonObject{{"action",action},{"expected_revision",9},{"plan_hash",plan},{"scope_hash",scope}}));
+        if (approve) {
+            QTRY_VERIFY(ui.find("buildRepair_continue")->isVisible());
+            const auto verification = ui.find("workflowBuildRepairVerification")->property("value").toString();
+            QVERIFY(verification.contains("Ninja") && verification.contains("unit") && verification.contains("CTest 通过 2 项"));
+            QVERIFY(ui.click("buildRepair_continue"));
+            QTRY_COMPARE(requests.size(), 3);
+            QCOMPARE(requests.last(), (QJsonObject{{"action","continue"},{"expected_revision",11},{"plan_hash",plan},{"scope_hash",scope}}));
+            QTRY_COMPARE(ui.missions.taskId(), Validation1);
+        } else {
+            QTRY_COMPARE(ui.missions.buildRepair()->record().value("status").toString(), QString("rejected"));
+            QVERIFY(!ui.find("buildRepair_approve")->isVisible());
+            QVERIFY(!ui.find("buildRepair_continue")->isVisible());
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void malformedBuildRepairCannotAuthorizeAnAction_data()
+    {
+        QTest::addColumn<QJsonObject>("record");
+        const QString plan(64,'a'), file("CMakeLists.txt");
+        const QJsonObject hashes{{file,QString(64,'e')}};
+        QJsonObject evidence{{"phase","preset_resolution"},{"summary","Invalid project preset"},{"cmake_source_dir","."},
+            {"toolchain_profile","cmake-ctest-v1"},{"relevant_file_hashes",hashes},
+            {"command",QJsonObject{{"executed",false},{"output_summary","parse error"}}}};
+        QJsonObject record{{"task_id",MissionId},{"revision",8},{"status","pending"},{"evidence",evidence},
+            {"allowed_files",QJsonArray{file}},{"validation_steps",QJsonArray{"configure","build","inventory","ctest"}},
+            {"plan_hash",plan},{"scope_hash",QString(64,'b')},{"result",QJsonValue::Null},{"continued_task_id",QJsonValue::Null}};
+        record["patch"] = " \n ";
+        QTest::newRow("empty-patch") << record;
+        record["patch"] = "--- a/CMakeLists.txt\n+++ b/CMakeLists.txt\n@@ -1 +1 @@\n-project(app))\n+project(app)\n";
+        evidence["relevant_file_hashes"] = QJsonObject{{"other.cmake",QString(64,'e')}}; record["evidence"] = evidence;
+        QTest::newRow("unbound-preimage") << record;
+        evidence["relevant_file_hashes"] = QJsonObject{{file,"invalid"}}; record["evidence"] = evidence;
+        QTest::newRow("invalid-preimage") << record;
+        evidence["relevant_file_hashes"] = hashes; record["evidence"] = evidence;
+        record["status"] = "verified";
+        const auto valid = verifiedBuildRepair(plan);
+        const auto add = [&](const char *name, const QString &key, const QJsonValue &value) {
+            auto result = valid; result[key] = value; record["result"] = result;
+            QTest::newRow(name) << record;
+        };
+        add("invalid-head","head_commit","HEAD");
+        add("invalid-patch-hash","patch_sha256","invalid");
+        add("different-approved-plan","approved_plan_hash",QString(64,'1'));
+        auto commands = valid.value("commands").toArray();
+        commands.removeFirst();
+        add("missing-configure","commands",commands);
+        const auto commandError = [&](const char *name, const QString &key, const QJsonValue &value) {
+            auto runs = valid.value("commands").toArray();
+            auto test = runs.last().toObject(); test[key] = value; runs[runs.size() - 1] = test;
+            add(name,"commands",runs);
+        };
+        commandError("wrong-phase","phase","ctest_inventory");
+        commandError("not-executed","executed",false);
+        commandError("nonzero-exit","exit_code",1);
+        commandError("missing-log","log_artifact_id",QJsonValue::Null);
+        auto tests = valid.value("tests").toObject();
+        tests["passed"] = 0; add("no-passing-tests","tests",tests);
+        tests["passed"] = 1; add("test-count-mismatch","tests",tests);
+        record["status"] = "continued"; record["continued_task_id"] = McpId;
+        tests["passed"] = 2; tests["skipped"] = 1; add("continued-with-skipped-test","tests",tests);
+    }
+    void malformedBuildRepairCannotAuthorizeAnAction()
+    {
+        QFETCH(QJsonObject, record);
+        Source source;
+        source.handle = [&](const Request &request) { Source::json(request, record); };
+        BuildRepairClient client;
+        client.setContext(source.url(), MissionId);
+        client.refresh();
+        QTRY_VERIFY(!client.busy());
+        QVERIFY(client.record().isEmpty());
+        QVERIFY(!client.error().isEmpty());
+        client.act(record.value("status") == "pending" ? "approve" : "continue", record.toVariantMap());
+        QVERIFY(!client.busy());
+        QCOMPARE(source.requests.size(), 1);
+        QCOMPARE(source.requests.first().method, "GET");
     }
     void scopePanelFollowsExplicitActionOnCustomNode()
     {

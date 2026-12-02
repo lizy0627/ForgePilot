@@ -121,7 +121,7 @@ def source_file_hashes(git: SafeGit) -> dict[str, str]:
 def resolve_start_build(workspace, start, task_id, directory, config):
     """Resolve presets against the exact bytes and future worktree path of this preview."""
     from .build_process import build_environment
-    from .presets import Presets
+    from .presets import preview_mission_build
 
     if "/" in validate_relative(task_id):
         raise ForgePilotError("workspace_identity", "Expected a single task identifier")
@@ -145,8 +145,8 @@ def resolve_start_build(workspace, start, task_id, directory, config):
             if hashlib.sha256(data).hexdigest() != digest:
                 raise _changed()
             files[name] = data
-    return Presets(destination, build_environment(), cmake_source_dir=directory, overrides=files,
-                  virtual_tree=True).resolve_mission(config)
+    return preview_mission_build(destination, build_environment(), config, cmake_source_dir=directory,
+                                 overrides=files, virtual_tree=True)
 
 
 def inspect_start(workspace, path, base_ref="HEAD"):

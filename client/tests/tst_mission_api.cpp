@@ -120,6 +120,17 @@ private slots:
             QCOMPARE(MissionProtocol::validRequest("mission.create", body), valid);
         }
     }
+    void invalidProjectPresetPreviewIdentifiesTheReviewedFile() {
+        const QJsonObject error{{"path","client/CMakePresets.json"},{"code","preset_invalid"},
+            {"message","Expected a JSON value on line 3"},{"file_sha256",QString(64,'c')}};
+        QJsonObject build{{"source","unresolved"},{"error",error}};
+        QJsonObject preview{{"preview_token",QString(64,'b')},{"base_commit",QString(40,'a')},
+            {"source_head",QString(40,'a')},{"baseline_paths",QJsonArray{}},{"changed_files",QJsonArray{}},
+            {"patch",""},{"build",build}};
+        QVERIFY(MissionProtocol::validResponse("mission.preview", {}, preview));
+        auto invalid = error; invalid.remove("file_sha256"); build["error"] = invalid; preview["build"] = build;
+        QVERIFY(!MissionProtocol::validResponse("mission.preview", {}, preview));
+    }
     void createMissionContract_data() {
         QTest::addColumn<QJsonObject>("body");
         QTest::addColumn<bool>("valid");

@@ -19,6 +19,7 @@ from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_route
 from .mission_host import MissionHost
 from .missions import MissionService
 from .http_api.conversations import register_conversation_routes
+from .http_api.build_repair import register_build_repair_routes
 from .http_api.events import MissionEventStream
 from .http_api.settings import MCPRequestGuard, register_settings_routes
 from .http_api.skills import register_skill_routes
@@ -250,6 +251,7 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
                                  idle_seconds=conversation_stream_idle_seconds)
     register_mission_routes(app, MissionService(missions), mission_streams)
     register_skill_routes(app, skills)
+    register_build_repair_routes(app, missions)
     register_runtime_routes(app, host)
     register_task_routes(app, host, errors, heartbeat_seconds=heartbeat_seconds)
 

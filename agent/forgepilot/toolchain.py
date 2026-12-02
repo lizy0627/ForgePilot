@@ -170,6 +170,8 @@ class ToolchainProfile:
 
     def resolve_mission(self, phase: str, values: dict[str, str], selection: MissionCommandSelection) -> ResolvedCommand:
         """Translate the reviewed safe preset subset, never invoke native --preset."""
+        if selection.source == "unresolved":
+            raise ForgePilotError("validation_infrastructure", "Selected project preset requires repair")
         if selection.source == "default":
             selected = dict(values, generator=selection.generator or "", architecture=selection.architecture or "",
                             configuration=selection.configuration,

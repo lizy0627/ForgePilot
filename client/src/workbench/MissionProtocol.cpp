@@ -554,6 +554,13 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
             || !strings(o.value("baseline_paths")) || !strings(o.value("changed_files"))
             || !o.value("patch").isString()) return false;
         const bool ready = validHash(o.value("preview_token")) && o.value("build").isObject();
+        const auto build = o.value("build").toObject();
+        if (build.value("source") == "unresolved") {
+            const auto error = build.value("error").toObject();
+            if (error.value("code") != "preset_invalid" || !validCmakeSourceDir(error.value("path"))
+                || error.value("path") == "." || !text(error.value("message"))
+                || !validHash(error.value("file_sha256"))) return false;
+        }
         if (!o.contains("cmake_source_dir") && !o.contains("cmake_source_candidates")) return ready;
         if (!o.value("cmake_source_candidates").isArray()) return false;
         QSet<QString> choices;

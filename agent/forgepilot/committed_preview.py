@@ -7,7 +7,7 @@ from .build_process import build_environment
 from .errors import ForgePilotError
 from .git import SafeGit
 from .path_identity import path_within
-from .presets import Presets, validated_cmake_source_dir
+from .presets import preview_mission_build, validated_cmake_source_dir
 from .repository import excluded
 from .start_state import source_inventory
 from .workspace_manager import repository_id_for, resolve_base_ref
@@ -84,8 +84,8 @@ def inspect_committed(workspace, fields, config):
         if "/" in task_id:
             raise ForgePilotError("workspace_identity", "Expected a single task identifier")
         destination = workspace.root / "worktrees" / repository_id_for(git.common_dir) / task_id
-        selection = Presets(destination, build_environment(), overrides=committed | source["files"],
-                           cmake_source_dir=directory, virtual_tree=True).resolve_mission(config)
+        selection = preview_mission_build(destination, build_environment(), config, overrides=committed | source["files"],
+                                         cmake_source_dir=directory, virtual_tree=True)
     if _identity_and_files(git, base_ref)[0] != identity or source["source_head"] != head:
         raise ForgePilotError("baseline_changed", "Source files, branch or staging area changed; preview again")
     preserved = set(files) | {name for name, digest in source["file_hashes"].items() if digest is not None}
