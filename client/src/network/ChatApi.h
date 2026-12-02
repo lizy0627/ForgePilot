@@ -43,8 +43,9 @@ signals:
 
 private:
     void abortRequests();
+    static constexpr qsizetype detailLimit = 16 * 1024 * 1024;
     void send(const QByteArray &method, const QString &path, const QJsonObject &body, Callback done,
-              qsizetype limit = 16 * 1024 * 1024);
+              qsizetype limit = detailLimit, bool allowReplay = true);
     ConversationStreamClient m_events;
     QNetworkAccessManager m_network;
     QSet<QNetworkReply *> m_replies;

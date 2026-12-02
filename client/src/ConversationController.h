@@ -58,7 +58,7 @@ public:
     void setToolMode(const QString &mode);
     bool useRag() const { return m_useRag; }
     void setUseRag(bool enabled) { if (m_useRag != enabled) { m_useRag = enabled; emit changed(); } }
-    QString error() const { return m_error; }
+    QString error() const { return m_submissionError.isEmpty() ? m_error : m_submissionError; }
     QString serverStatus() const { return m_serverStatus; }
     QString answerStatus() const { return m_answerStatus; }
     QString contextNotice() const { return m_detail.value("context_notice").toString(); }
@@ -108,12 +108,13 @@ public:
     Q_INVOKABLE void retrySend();
     Q_INVOKABLE void stopAnswer();
     Q_INVOKABLE void showActiveTask();
-    Q_INVOKABLE void clearError() { m_error.clear(); emit changed(); }
+    Q_INVOKABLE void clearError() { m_submissionError.clear(); m_error.clear(); emit changed(); }
 signals:
     void changed();
     void backendChanged();
     void historyChanged();
     void selectionChanged();
+    void conversationCreatedForDraft(const QString &conversationId);
     void submitted(const QString &conversationId,const QString &prompt);
     void codeTaskRequested(const QString &prompt,const QString &repositoryPath);
     void conversationDeleted(const QString &conversationId);
@@ -136,7 +137,7 @@ private:
     void recordClientStreamMetrics(const QString &errorCode);
     ChatApi::Callback beginEdit();
     void create(const QString &prompt={},const QString &repositoryPath={});
-    void postPending();
+    void postPending(bool retry);
     void forgetConversation(const QString &id);
     QString pendingKey() const { return baseUrl().toString()+'/'+m_id; }
     BackendConnection &m_connection;
@@ -153,6 +154,7 @@ private:
     QSet<QString> m_deleted,m_removing;
     QJsonObject m_detail;
     QString m_id,m_mode="chat",m_toolMode="auto",m_error,m_cursor,m_serverStatus="disconnected",m_answerStatus;
+    QString m_submissionError;
     QString m_streamRequest,m_streamSegment,m_streamDraft,m_streamBuffer,m_streamKey,m_streamSuppressedRequest;
     QVariantMap m_streamToolActivity;
     QString m_deleteTarget,m_deleteTitle,m_deleteError;

@@ -8,6 +8,31 @@
 
 Q_LOGGING_CATEGORY(conversationStreamLog,"forgepilot.conversation.stream",QtInfoMsg)
 
+namespace {
+bool matchesRequestState(const QJsonObject &body, const QString &conversationId, const QString &requestId)
+{
+    static const QSet<QString> states{"running", "completed", "failed", "cancelled", "interrupted"};
+    return body.value("conversation_id").toString()==conversationId
+        && body.value("request_id").toString()==requestId
+        && states.contains(body.value("status").toString());
+}
+
+bool rejectedBeforeAdmission(int status, const QString &code, bool retry)
+{
+    if(status < 400 || status >= 600) return false;
+    // The host checks its durable request table before these admission checks.
+    static const QSet<QString> checkedIdentity{
+        "llm_config", "task_capacity", "conversation_busy", "unknown_conversation", "request_conflict", "project_required"
+    };
+    // A refusal before that lookup says nothing about an earlier unacknowledged POST.
+    static const QSet<QString> earlyRejections{
+        "server_stopping", "conversation_deleting", "invalid_request", "request_too_large", "unauthorized",
+        "origin_not_allowed", "host_not_allowed", "route_not_found"
+    };
+    return checkedIdentity.contains(code) || (!retry && earlyRejections.contains(code));
+}
+}
+
 ConversationController::ConversationController(BackendConnection &connection,TaskController *tasks,QObject *parent)
     : QObject(parent),m_connection(connection),m_api(connection.baseUrl()),m_tasks(tasks)
 {
@@ -133,7 +158,7 @@ void ConversationController::resetSelection(const QString &id)
     ++m_generation; m_id=id; m_mode="chat"; m_detail={}; m_rows.clear(); m_messages.clear(); m_before=0;
     resetRequestPolling(); m_finishedRequest.clear();
     closeMcpTools();
-    m_loading=false; m_editing=false; m_error.clear();
+    m_loading=false; m_editing=false; m_error.clear(); m_submissionError.clear();
 }
 void ConversationController::refresh(bool older)
 {
@@ -186,8 +211,7 @@ void ConversationController::pollActiveRequest()
         if(status==404) { forgetConversation(cid); return; }
         if(!error.isEmpty()) { m_error=error; emit changed(); return; }
         const auto state=body.value("status").toString();
-        if(body.value("conversation_id").toString()!=cid || body.value("request_id").toString()!=rid ||
-            (state!="running" && state!="completed" && state!="failed" && state!="cancelled" && state!="interrupted")) {
+        if(!matchesRequestState(body,cid,rid)) {
             m_error="请求状态响应无效，请刷新重试。"; emit changed(); return;
         }
         m_error.clear(); m_detail["context_notice"]=body.value("context_notice");
@@ -350,13 +374,20 @@ void ConversationController::applyDetail(const QJsonObject &body,bool older)
     m_detail=body;
     const auto last=body.value("last_request").toObject();
     const auto activeRequest=body.value("active_request").toObject();
-    const auto pending=m_pending.value(pendingKey()).requestId;
-    if(!pending.isEmpty() && (pending==last.value("request_id").toString() || pending==activeRequest.value("request_id").toString())) m_pending.remove(pendingKey());
+    const auto pending=m_pending.value(pendingKey());
+    bool confirmed=pending.requestId==last.value("request_id").toString()
+        || pending.requestId==activeRequest.value("request_id").toString();
     const bool initial=m_rows.isEmpty(); bool changedRows=false;
     const auto messages=body.value("messages").toArray();
     for(const auto &value:messages) {
         auto row=value.toObject(); const auto key=row.value("message_id").toInteger();
+        if(row.value("request_id").toString()==pending.requestId) confirmed=true;
         if(m_rows.value(key)!=row.toVariantMap()) { m_rows[key]=row.toVariantMap(); changedRows=true; }
+    }
+    if(!pending.requestId.isEmpty() && confirmed) {
+        m_pending.remove(pendingKey());
+        m_submissionError.clear();
+        emit submitted(m_id,pending.prompt);
     }
     if(initial || older) m_before=body.value("next_before").toInteger();
     // SSE can publish a draft before the detail response inserts its user message.
@@ -448,11 +479,14 @@ void ConversationController::create(const QString &prompt,const QString &reposit
     m_api.createConversation(repository, [=,this](const QJsonObject &body,int,const QString &error){
         m_creating=false;
         if(generation==m_generation) {
-            if(error.isEmpty()) {
-                selectConversation(body.value("conversation_id").toString()); applyDetail(body);
+            const auto createdId=body.value("conversation_id").toString();
+            if(error.isEmpty() && Protocol::validTaskId(createdId)) {
+                if(m_id.isEmpty() && (!prompt.isEmpty() || !repository.isEmpty()))
+                    emit conversationCreatedForDraft(createdId);
+                selectConversation(createdId); applyDetail(body);
                 setMode(requestedMode);
                 if(!prompt.isEmpty()) sendMessage(prompt);
-            } else m_error=error;
+            } else m_error=error.isEmpty() ? "创建对话的响应无效，请重试。" : error;
             emit changed();
         }
         refreshHistory();
@@ -491,6 +525,7 @@ void ConversationController::clearRepository()
 void ConversationController::sendMessage(const QString &prompt)
 {
     if(busy() || active() || retryPending() || prompt.trimmed().isEmpty()) return;
+    m_submissionError.clear();
     if(m_mode=="task") {
         if(prompt.size()>8192) { m_error="任务超过 8192 字符上限，请缩短后发送。"; emit changed(); return; }
         if(repositoryPath().isEmpty()) { m_error="执行任务前必须关联项目。"; emit changed(); return; }
@@ -502,13 +537,13 @@ void ConversationController::sendMessage(const QString &prompt)
     if(m_id.isEmpty()) { create(prompt); return; }
     stopAnswerStream(true);
     m_pending.insert(pendingKey(), {QUuid::createUuid().toString(QUuid::WithoutBraces), prompt, m_toolMode});
-    postPending();
+    postPending(false);
 }
-void ConversationController::retrySend() { if(!busy() && retryPending()) postPending(); }
-void ConversationController::postPending()
+void ConversationController::retrySend() { if(!busy() && retryPending()) postPending(true); }
+void ConversationController::postPending(bool retry)
 {
     const auto key=pendingKey(),id=m_id;
-    const auto payload=m_pending.value(key); m_sending.insert(id); m_error.clear(); emit changed();
+    const auto payload=m_pending.value(key); m_sending.insert(id); m_error.clear(); m_submissionError.clear(); emit changed();
     // Invalidate older detail reads: they must not overwrite post-admission state.
     ++m_generation; m_loading=false;
     resetRequestPolling();
@@ -516,19 +551,29 @@ void ConversationController::postPending()
     m_api.submitMessage(id, payload, [=,this](const QJsonObject &body,int status,const QString &error){
         m_sending.remove(id);
         if(m_deleted.contains(key) || m_removing.contains(key)) return;
-        if(error.isEmpty() || (status>=400 && status<500)) m_pending.remove(key);
-        if(error.isEmpty()) emit submitted(id,payload.prompt);
+        if(m_pending.value(key).requestId!=payload.requestId) { emit changed(); return; }
+        const auto code=body.value("error").toObject().value("code").toString();
+        const bool rejected=rejectedBeforeAdmission(status,code,retry);
+        const bool accepted=error.isEmpty() && body.value("mode").toString()=="chat"
+            && matchesRequestState(body,id,payload.requestId);
+        if(accepted || rejected) m_pending.remove(key);
+        if(accepted && (id!=m_id || admittedGeneration==m_generation))
+            emit submitted(id,payload.prompt);
         if(admittedGeneration!=m_generation) { if(id==m_id) emit changed(); return; }
         ++m_generation; m_loading=false;
-        if(error.isEmpty()) {
+        if(accepted) {
             m_error.clear(); m_detail["active_request"]=body.value("status").toString()=="running"?QJsonValue(body):QJsonValue::Null;
             const auto task=body.value("task_id").toString();
             if(!task.isEmpty()) { m_tasks->selectTask(task); m_tasks->refreshTasks(); }
             else if(body.value("status").toString()=="running" && body.value("mode").toString()=="chat") beginAnswerStream(body);
             refresh(); refreshHistory();
         } else {
-            m_error=error+(m_pending.contains(key)?" 未确认是否收到；请刷新或重试原请求，系统会使用同一标识避免重复发送。":"");
-            refresh();
+            m_submissionError=error.isEmpty() ? QStringLiteral("提交响应与原请求不匹配。") : error;
+            if(!code.isEmpty()) m_submissionError.prepend(QStringLiteral("[%1] ").arg(code));
+            if(!rejected) {
+                m_submissionError+=" 未确认是否收到；请刷新或重试原请求，系统会使用同一标识避免重复发送。";
+                refresh();
+            }
         }
         emit changed();
     });

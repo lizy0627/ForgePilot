@@ -35,7 +35,8 @@ void ChatApi::abortRequests()
     }
 }
 
-void ChatApi::send(const QByteArray &method, const QString &path, const QJsonObject &body, Callback done, qsizetype limit)
+void ChatApi::send(const QByteArray &method, const QString &path, const QJsonObject &body, Callback done,
+                   qsizetype limit, bool allowReplay)
 {
     const auto serial = ++m_serial;
     const auto url = m_events.baseUrl().resolved(QUrl(path));
@@ -52,7 +53,7 @@ void ChatApi::send(const QByteArray &method, const QString &path, const QJsonObj
                 error = "对话响应不完整，请刷新重试。";
             emit requestFinished(serial, status);
             if (m_replies.remove(reply)) done(response.body, status, error);
-        });
+        }, allowReplay);
     m_replies.insert(reply);
     emit requestStarted(serial);
 }
@@ -75,7 +76,7 @@ void ChatApi::createConversation(const QString &repository, Callback done)
 {
     QJsonObject body;
     if (!repository.isEmpty()) body["repository_path"] = repository;
-    send("POST", conversations, body, std::move(done));
+    send("POST", conversations, body, std::move(done), detailLimit, false);
 }
 
 void ChatApi::renameConversation(const QString &id, const QString &title, Callback done)
@@ -98,7 +99,7 @@ void ChatApi::submitMessage(const QString &id, const Message &message, Callback 
 {
     send("POST", conversationPath(id) + "/requests",
          {{"request_id", message.requestId}, {"mode", "chat"}, {"prompt", message.prompt}, {"tool_mode", message.toolMode}},
-         std::move(done));
+         std::move(done), detailLimit, false);
 }
 
 void ChatApi::requestStatus(const QString &id, const QString &rid, Callback done)

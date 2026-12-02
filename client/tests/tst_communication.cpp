@@ -464,7 +464,8 @@ private slots:
         Source::json(firstPost,{{"status","running"},{"task_id",B}});
         QTRY_VERIFY(!firstPost.socket);
         QVERIFY(chat.busy()); QVERIFY(tasks.taskId().isEmpty()); QCOMPARE(submitted.count(),0);
-        Source::json(secondPost,{{"status","completed"}});
+        Source::json(secondPost,{{"conversation_id",A},{"request_id",secondPost.body.value("request_id")},
+                                 {"mode","chat"},{"status","completed"}});
         QTRY_COMPARE(submitted.count(),1);
         QCOMPARE(submitted.first().at(1).toString(),QString("on second"));
         QTRY_VERIFY(!chat.busy()); QVERIFY(!chat.retryPending());
@@ -1150,10 +1151,19 @@ private slots:
         QVERIFY(std::any_of(source.requests.cbegin(),source.requests.cend(),[](const Request &r){ return r.path.contains("conversation_id="+B.toUtf8()); }));
         QVERIFY(tasks.taskId().isEmpty());
     }
+    void conversationRetryUsesSameIdentityAndPayload_data() {
+        QTest::addColumn<int>("firstStatus");
+        QTest::addColumn<QJsonObject>("firstResponse");
+        QTest::newRow("unclassified-unavailable") << 503 << QJsonObject{};
+        QTest::newRow("incomplete-success") << 202 << QJsonObject{};
+        QTest::newRow("mismatched-success") << 200 << QJsonObject{{"conversation_id",A},{"request_id",B},
+                                                                  {"mode","chat"},{"status","completed"}};
+    }
     void conversationRetryUsesSameIdentityAndPayload() {
+        QFETCH(int,firstStatus); QFETCH(QJsonObject,firstResponse);
         Source source; QList<Request> posts; bool accepted=false;
         source.handle=[&](const Request&r) {
-            if(r.method=="POST") { posts.append(r); if(posts.size()==1) Source::json(r,{},503); }
+            if(r.method=="POST") { posts.append(r); if(posts.size()==1) Source::json(r,firstResponse,firstStatus); }
             else if(r.path.startsWith("/api/v1/tasks?")) Source::json(r,{{"items",QJsonArray{}},{"total",0}});
             else if(r.path=="/api/v1/conversations/"+A.toUtf8()) {
                 QJsonObject detail{{"conversation_id",A},{"title","重试测试"},{"messages",QJsonArray{}}};
@@ -1173,8 +1183,13 @@ private slots:
         QVERIFY(Protocol::validTaskId(posts[0].body.value("request_id").toString()));
         QCOMPARE(posts[0].body.value("mode").toString(),"chat");
         QCOMPARE(posts[0].body.value("tool_mode").toString(),"web");
+        // Authentication can fail before the backend checks whether the first POST was admitted.
+        Source::json(posts[1],{{"error",QJsonObject{{"code","unauthorized"},{"message","需要认证"}}}},401);
+        QTRY_VERIFY(!c.busy()); QVERIFY(c.retryPending()); QVERIFY(c.error().contains("需要认证"));
+        c.retrySend(); QTRY_COMPARE(posts.size(),3); QCOMPARE(posts[2].body,posts[0].body);
         accepted=true;
-        Source::json(posts[1],{{"request_id",posts[1].body.value("request_id")},{"status","completed"}});
+        Source::json(posts[2],{{"conversation_id",A},{"request_id",posts[2].body.value("request_id")},
+                               {"mode","chat"},{"status","completed"}});
         QTRY_VERIFY(!c.retryPending()); QTRY_VERIFY(!c.loading()); QVERIFY(!c.active()); QVERIFY(tasks.taskId().isEmpty());
     }
     void legacyWorkSubmissionRequestsMissionWithoutPosting() {

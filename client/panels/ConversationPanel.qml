@@ -12,7 +12,6 @@ Item {
     property var drafts: ({})
     property string selectedDraftKey: ""
     property bool followLatest: true
-    property var projectDraft: null
     readonly property bool workMode: conversations.mode === "task"
     readonly property bool empty: messages.count === 0
     readonly property real columnWidth: Math.max(0, Math.min(empty ? 680 : 780, width - Theme.spaceXl * 2))
@@ -21,10 +20,7 @@ Item {
     signal convertToAgentTask(string selectedText, string sourceLabel)
     function draftKey(id) { return conversations.baseUrl.toString() + "/" + id }
     Component.onCompleted: selectedDraftKey = draftKey(conversations.conversationId)
-    function chooseProject(url) {
-        if (!conversations.conversationId) projectDraft = prompt.text
-        conversations.chooseRepository(url)
-    }
+    function chooseProject(url) { conversations.chooseRepository(url) }
     function submit() { if (sendButton.enabled) conversations.sendMessage(prompt.text) }
     function enterPressed(event) {
         if ((event.modifiers & Qt.ShiftModifier) === 0 && !prompt.inputMethodComposing) {
@@ -33,18 +29,17 @@ Item {
     }
     Connections {
         target: root.conversations
-        function onBackendChanged() {
-            root.projectDraft = null
-            folder.close()
+        function onBackendChanged() { folder.close() }
+        function onConversationCreatedForDraft(id) {
+            root.drafts[root.draftKey(id)] = prompt.text
+            prompt.clear()
         }
         function onSelectionChanged() {
             root.drafts[root.selectedDraftKey] = prompt.text
             root.selectedDraftKey = root.draftKey(root.conversations.conversationId)
             root.followLatest = true
-            prompt.text = root.projectDraft !== null ? root.projectDraft : root.drafts[root.selectedDraftKey] || ""
-            root.projectDraft = null
+            prompt.text = root.drafts[root.selectedDraftKey] || ""
         }
-        function onChanged() { if (!root.conversations.busy && !root.conversations.conversationId) root.projectDraft = null }
         function onSubmitted(id, sentPrompt) {
             if (id === root.conversations.conversationId && prompt.text === sentPrompt) prompt.clear()
             const key = root.draftKey(id)
@@ -142,7 +137,8 @@ Item {
         }
         AppScrollView {
             id: statusScroll; objectName: "chatStatusScroll"
-            visible: activityRow.visible || contextNotice.visible
+            readonly property bool hasActivity: root.conversations.active || root.conversations.busy || root.conversations.retryPending
+            visible: hasActivity || !!root.conversations.contextNotice
             Layout.preferredWidth: root.columnWidth; Layout.alignment: Qt.AlignHCenter
             Layout.minimumHeight: 0
             Layout.preferredHeight: Math.min(statusColumn.implicitHeight, Math.max(80, root.height * 0.18))
@@ -151,7 +147,7 @@ Item {
                 id: statusColumn; width: statusScroll.availableWidth; spacing: Theme.spaceSm
                 RowLayout {
                     id: activityRow
-                    visible: root.conversations.active || root.conversations.busy || root.conversations.retryPending
+                    visible: statusScroll.hasActivity
                     Layout.fillWidth: true
                     Label {
                         id: activityStatus

@@ -6,6 +6,7 @@
 #include "RuntimeConfigController.h"
 #include "workbench/MissionController.h"
 #include "HttpFixture.h"
+#include "ChatAdmissionFixture.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -418,6 +419,144 @@ struct Ui {
 class WorkflowQmlTests : public QObject {
     Q_OBJECT
 private slots:
+    void chatSendRecovery_data()
+    {
+        QTest::addColumn<bool>("existing");
+        QTest::addColumn<int>("reply");
+        QTest::addColumn<bool>("retry");
+        for (bool existing : {false, true}) {
+            const QByteArray prefix = existing ? "existing-" : "first-";
+            QTest::newRow((prefix + "reject").constData()) << existing << int(ChatAdmissionFixture::Reject) << false;
+            QTest::newRow((prefix + "lost-retry").constData()) << existing << int(ChatAdmissionFixture::LoseResponse) << true;
+            QTest::newRow((prefix + "lost-reconcile").constData()) << existing << int(ChatAdmissionFixture::LoseResponse) << false;
+        }
+    }
+    void chatSendRecovery()
+    {
+        QFETCH(bool, existing);
+        QFETCH(int, reply);
+        QFETCH(bool, retry);
+        ChatAdmissionFixture chat;
+        chat.hasConversation = existing;
+        if (existing) {
+            chat.previousMessages = {QJsonObject{{"message_id", 1}, {"role", "user"}, {"content", "之前的问题"}},
+                QJsonObject{{"message_id", 2}, {"role", "assistant"}, {"content", "之前的回答"}}};
+            chat.messages = chat.previousMessages;
+        }
+        chat.reply = ChatAdmissionFixture::Reply(reply);
+        chat.detailAvailable = false;
+        Fixture fixture;
+        fixture.intercept = [&](const Request &request) { return chat.handle(request); };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QTRY_COMPARE(ui.conversations.conversationId(), existing ? A : QString{});
+        QTRY_VERIFY(!ui.conversations.loading() && !ui.conversations.historyLoading());
+        const int previousCount = int(chat.previousMessages.size());
+        QCOMPARE(ui.conversations.messages()->count(), previousCount);
+        auto *prompt = ui.find("conversationPrompt");
+        auto *send = ui.find("sendMessageButton");
+        auto *mode = ui.find("chatToolMode");
+        auto *repeat = ui.find("retryMessageButton");
+        QVERIFY(prompt && send && mode && repeat);
+        const QString original = "请保留这条原始提问\n包括换行和末尾空格 ";
+        prompt->setProperty("text", original);
+        QVERIFY(ui.click(send));
+        QTRY_COMPARE(chat.posts.size(), 1);
+        QTRY_COMPARE(ui.conversations.conversationId(), A);
+        QTRY_VERIFY(!ui.conversations.busy() && !ui.conversations.loading());
+        QCOMPARE(chat.creates, existing ? 0 : 1);
+        QCOMPARE(chat.posts.first().value("prompt").toString(), original);
+        QCOMPARE(prompt->property("text").toString(), original);
+
+        auto expected = original;
+        if (reply == ChatAdmissionFixture::Reject) {
+            QCOMPARE(chat.accepted.size(), 0);
+            QTRY_VERIFY(showsText(ui.window->contentItem(), "问答模型尚未配置。"));
+            ui.conversations.refresh();
+            QTRY_VERIFY(!ui.conversations.loading());
+            QVERIFY(showsText(ui.window->contentItem(), "问答模型尚未配置。"));
+            QVERIFY(!ui.conversations.retryPending());
+            QVERIFY(send->isEnabled() && mode->isEnabled());
+            QVERIFY(!repeat->isVisible());
+            prompt->forceActiveFocus();
+            QTest::keyClick(ui.window, Qt::Key_End, Qt::ControlModifier);
+            QTest::keyClick(ui.window, Qt::Key_X);
+            expected += "x";
+            QCOMPARE(prompt->property("text").toString(), expected);
+            mode->forceActiveFocus();
+            QTest::keyClick(ui.window, Qt::Key_Down);
+            QCOMPARE(ui.conversations.toolMode(), "fast");
+            chat.reply = ChatAdmissionFixture::Accept;
+            chat.detailAvailable = true;
+            QVERIFY(ui.click(send));
+            QTRY_COMPARE(chat.posts.size(), 2);
+            QCOMPARE(chat.posts.last().value("tool_mode").toString(), "fast");
+        } else {
+            QCOMPARE(chat.accepted.size(), 1);
+            QVERIFY(ui.conversations.retryPending());
+            QVERIFY(!send->isEnabled() && !mode->isEnabled());
+            QVERIFY(repeat->isEnabled() && repeat->isVisible());
+            chat.reply = ChatAdmissionFixture::Accept;
+            if (retry) {
+                QVERIFY(ui.click(repeat));
+                QTRY_COMPARE(chat.posts.size(), 2);
+                QCOMPARE(chat.posts.first(), chat.posts.last());
+            } else chat.detailAvailable = true; // Let automatic reconciliation observe the durable result.
+        }
+        QTRY_COMPARE(ui.conversations.messages()->count(), previousCount + 2);
+        QTRY_COMPARE(prompt->property("text").toString(), QString{});
+        QVERIFY(!ui.conversations.retryPending());
+        QCOMPARE(chat.accepted.size(), 1);
+        QVERIFY(!chat.accepted.contains(QString{}));
+        QCOMPARE(chat.posts.size(), (retry || reply == ChatAdmissionFixture::Reject) ? 2 : 1);
+        QCOMPARE(ui.conversations.messages()->get(previousCount).value("content").toString(), expected);
+        QCOMPARE(ui.conversations.messages()->get(previousCount + 1).value("content").toString(), "离线回答");
+        QTRY_VERIFY(showsText(ui.window->contentItem(), "离线回答"));
+    }
+    void lateChatReplyKeepsCurrentDraft_data()
+    {
+        QTest::addColumn<bool>("switchBackend");
+        QTest::newRow("conversation") << false;
+        QTest::newRow("backend-with-identical-conversation-id") << true;
+    }
+    void lateChatReplyKeepsCurrentDraft()
+    {
+        QFETCH(bool, switchBackend);
+        ChatAdmissionFixture chat, otherChat;
+        chat.reply = ChatAdmissionFixture::HoldResponse;
+        chat.showSecondConversation = !switchBackend;
+        Fixture first, second;
+        first.intercept = [&](const Request &request) { return chat.handle(request); };
+        second.intercept = [&](const Request &request) { return otherChat.handle(request); };
+        Ui ui(first);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QTRY_COMPARE(ui.conversations.conversationId(), A);
+        QTRY_VERIFY(!ui.conversations.loading());
+        auto *prompt = ui.find("conversationPrompt");
+        QVERIFY(prompt);
+        const QString text = "相同的提问";
+        prompt->setProperty("text", text);
+        QVERIFY(ui.click("sendMessageButton"));
+        QTRY_VERIFY(chat.held.socket);
+        if (switchBackend) {
+            QVERIFY(ui.connection.setBaseUrl(second.source.url()));
+            QTRY_COMPARE(ui.conversations.title(), otherChat.detail(A).value("title").toString());
+        } else {
+            QVERIFY(ui.click("conversationHistoryEntry_" + B));
+            QTRY_COMPARE(ui.conversations.conversationId(), B);
+        }
+        QTRY_VERIFY(!ui.conversations.loading());
+        QCOMPARE(prompt->property("text").toString(), QString{});
+        // Equal text makes an unscoped success/clear handler observable on either backend.
+        prompt->setProperty("text", text);
+        Source::json(chat.held, chat.lastRequest, 202);
+        QTRY_VERIFY(!chat.held.socket);
+        ui.conversations.refresh();
+        QTRY_VERIFY(!ui.conversations.loading());
+        QCOMPARE(prompt->property("text").toString(), text);
+        QCOMPARE(ui.conversations.messages()->count(), 0);
+        QVERIFY(ui.find("sendMessageButton")->isEnabled());
+    }
     void initializationAnalysisAndFailureDetails_data()
     {
         QTest::addColumn<int>("initialFiles");

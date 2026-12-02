@@ -712,6 +712,32 @@ async def test_followup_switch_restart_rename_no_development_tools(tmp_path,monk
 
 
 @pytest.mark.asyncio
+async def test_config_rejection_leaves_no_request_and_retry_returns_one_answer():
+    async with api() as (client, app, _, models):
+        conversation = (await client.post("/api/v1/conversations", json={})).json()
+        cid = conversation["conversation_id"]
+        url = f"/api/v1/conversations/{cid}/requests"
+        host = app.state.conversation_host
+        factory = host.chat_factory
+        host.chat_factory = None
+        rejected_id = str(uuid4())
+        rejected = await client.post(url, json={"request_id": rejected_id, "mode": "chat", "prompt": "原问题"})
+        assert rejected.status_code == 503
+        assert rejected.json()["error"]["code"] == "llm_config"
+        assert (await client.get(f"{url}/{rejected_id}")).status_code == 404
+
+        host.chat_factory = factory
+        rid = str(uuid4())
+        prompt = "编辑后的问题"
+        completed = await send(client, cid, prompt, rid=rid, tool_mode="fast")
+        replay = await client.post(url, json={"request_id": rid, "mode": "chat", "prompt": prompt, "tool_mode": "fast"})
+        assert replay.status_code == 202 and replay.json() == completed
+        detail = (await client.get(f"/api/v1/conversations/{cid}")).json()
+        assert [(row["request_id"], row["role"]) for row in detail["messages"]] == [(rid, "user"), (rid, "assistant")]
+        assert detail["messages"][0]["content"] == prompt and len(models) == 1
+
+
+@pytest.mark.asyncio
 async def test_idempotency_busy_stop_and_wrong_conversation():
     entered=asyncio.Event()
     class Pause:
