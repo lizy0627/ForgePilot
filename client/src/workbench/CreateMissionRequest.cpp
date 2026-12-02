@@ -113,6 +113,7 @@ MissionDraft MissionDraft::fromForm(const QVariantMap &form)
     draft.repositoryPath = form.value("repositoryPath").toString().trimmed();
     draft.baseRef = form.value("baseRef", draft.baseRef).toString();
     draft.baselinePaths = form.value("baselinePaths").toStringList();
+    draft.cmakeSourceDir = form.value("cmakeSourceDir").toString();
     draft.configurePreset = form.value("configurePreset").toString().trimmed();
     draft.buildPreset = form.value("buildPreset").toString().trimmed();
     draft.testPreset = form.value("testPreset").toString().trimmed();
@@ -128,6 +129,7 @@ QJsonObject MissionDraft::previewRequest() const
 {
     QJsonObject body{{"repository_path", repositoryPath}, {"base_ref", baseRef},
                      {"baseline_paths", QJsonArray::fromStringList(baselinePaths)}};
+    if (!cmakeSourceDir.isEmpty()) body.insert("cmake_source_dir", cmakeSourceDir);
     if (!configurePreset.isEmpty()) body.insert("configure_preset", configurePreset);
     if (!buildPreset.isEmpty()) body.insert("build_preset", buildPreset);
     if (!testPreset.isEmpty()) body.insert("test_preset", testPreset);
@@ -159,6 +161,8 @@ bool validCreateMissionRequest(const QJsonObject &body)
 
     // CreateMission's field validators add these rules to its OpenAPI schema.
     if (!localAbsolutePath(body.value("repository_path").toString())) return false;
+    if (body.contains("cmake_source_dir") && !body.value("cmake_source_dir").isNull()
+        && !MissionProtocol::validCmakeSourceDir(body.value("cmake_source_dir"))) return false;
     const auto request = body.value("request").toString();
     if (request.contains(QChar::Null) || std::all_of(request.begin(), request.end(), pythonSpace)) return false;
     const auto ref = body.value("base_ref").toString();

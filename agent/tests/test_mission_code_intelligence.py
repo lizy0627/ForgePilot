@@ -1,5 +1,6 @@
 """Mission clangd stays on the worktree and the approved task build."""
 import json
+from dataclasses import replace
 from pathlib import Path
 import shutil
 import sys
@@ -92,6 +93,16 @@ def test_raw_external_directory_and_cross_task_grant_are_rejected(symbol_repo, t
     other.mkdir()
     with pytest.raises(ForgePilotError, match="compile_database_boundary"):
         load_database(Repository(other, symbol_repo.rg_executable), grant)
+
+
+def test_approved_subproject_cache_keeps_git_relative_translation_units(symbol_repo, tmp_path):
+    grant, _, _ = external_database(symbol_repo, tmp_path / "approved-build")
+    cache = grant.path / "CMakeCache.txt"
+    cache.write_text(cache.read_text(encoding="utf-8").replace(str(symbol_repo.root),
+        str(symbol_repo.root / "src")), encoding="utf-8")
+    assert load_database(symbol_repo, replace(grant, cmake_source_dir="src")).files == ["src/main.cpp"]
+    with pytest.raises(ForgePilotError, match="compile_database_stale"):
+        load_database(symbol_repo, grant)
 
 
 @pytest.mark.asyncio

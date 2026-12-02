@@ -12,6 +12,7 @@ const QStringList &selectableSkillStages();
 bool validId(const QString &id);
 bool validHash(const QJsonValue &value);
 bool validRevision(const QJsonValue &value);
+bool validCmakeSourceDir(const QJsonValue &value);
 bool validState(const QString &state);
 bool terminal(const QString &state);
 bool validMission(const QJsonObject &body);

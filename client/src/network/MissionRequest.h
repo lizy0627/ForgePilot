@@ -7,6 +7,7 @@ struct MissionDraft {
     QString repositoryPath;
     QString baseRef = QStringLiteral("HEAD");
     QStringList baselinePaths;
+    QString cmakeSourceDir;
     QString configurePreset, buildPreset, testPreset;
     QString request;
     QString taskType = QStringLiteral("auto");

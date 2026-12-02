@@ -25,7 +25,7 @@ def build_environment() -> dict[str, str]:
              "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PROGRAMDATA", "ALLUSERSPROFILE",
              "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES",
              "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
-             "COMMONPROGRAMW6432"}
+             "COMMONPROGRAMW6432", "FORGEPILOT_QT_KIT"}
     env = {k: v for k, v in os.environ.items() if k.upper() in names}
     for key in ("PATH", "INCLUDE", "LIB", "LIBPATH"):
         for actual in tuple(env):

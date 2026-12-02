@@ -29,12 +29,13 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
                 return;
             }
             if (operation != "mission.preview") return;
+            const auto token = body.value("preview_token").toString();
             if (id != m_previewRequest) {
-                m_creationApi.missions().discardMissionPreview(body.value("preview_token").toString());
+                if (!token.isEmpty()) m_creationApi.missions().discardMissionPreview(token);
                 return;
             }
             ++m_previewGeneration;
-            m_previewRequest = 0; m_creationPreview = body; m_creationReady = true; m_creationError.clear();
+            m_previewRequest = 0; m_creationPreview = body; m_creationReady = !token.isEmpty(); m_creationError.clear();
             emit creationChanged();
         });
     connect(&m_creationApi, &AgentApiClient::requestError, this,
@@ -337,8 +338,15 @@ void MissionController::beginPreview(const QJsonObject &inputs, const std::funct
 void MissionController::submitDraft(const QVariantMap &form)
 {
     if (busy()) return;
-    const auto draft = MissionDraft::fromForm(form);
-    if (!m_creationReady || draft.previewRequest() != m_previewInputs) {
+    auto draft = MissionDraft::fromForm(form);
+    auto expected = m_previewInputs;
+    const auto source = m_creationPreview.value("cmake_source_dir").toString();
+    if (!source.isEmpty()) {
+        if (draft.cmakeSourceDir.isEmpty() && expected.value("cmake_source_dir").toString().isEmpty())
+            draft.cmakeSourceDir = source;
+        expected.insert("cmake_source_dir", source);
+    }
+    if (!m_creationReady || draft.previewRequest() != expected) {
         releaseCreationPreview();
         m_creationError = tr("预览已失效，请重新预览并确认后提交。");
         emit creationChanged();
@@ -359,6 +367,18 @@ void MissionController::createMission(const QVariantMap &request)
         m_creationError = tr("预览已失效，请重新预览并确认后提交。");
         emit creationChanged();
         return;
+    }
+    if (!token.isEmpty() && m_creationPreview.contains("cmake_source_dir")) {
+        const auto selected = m_creationPreview.value("cmake_source_dir");
+        if (body.value("cmake_source_dir").toString().isEmpty() && m_previewInputs.value("cmake_source_dir").toString().isEmpty()
+            && (!body.contains("cmake_source_dir") || body.value("cmake_source_dir").isNull()))
+            body.insert("cmake_source_dir", selected);
+        if (body.value("cmake_source_dir") != selected) {
+            releaseCreationPreview();
+            m_creationError = tr("CMake 源目录已变化，请重新预览后提交。");
+            emit creationChanged();
+            return;
+        }
     }
     const auto suppliedSelection = body.take("selected_skills");
     if (!skillContextMatches(body.value("request").toString(), body.value("task_type").toString("auto"),

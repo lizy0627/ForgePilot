@@ -1288,6 +1288,86 @@ print(json.dumps(result))
         QVERIFY(ui.missions.error().isEmpty());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+    void automaticCmakeSourceTravelsWithCreate_data()
+    {
+        QTest::addColumn<QString>("directory");
+        QTest::newRow("repository-root") << QString(".");
+        QTest::newRow("single-project") << QString("client");
+    }
+    void automaticCmakeSourceTravelsWithCreate()
+    {
+        QFETCH(QString, directory);
+        Fixture fixture;
+        fixture.intercept = [&](const Request &r) {
+            if (r.path != "/api/v2/missions/preview") return false;
+            Source::json(r, {{"preview_token", QString(64, 'b')}, {"base_commit", QString(40, 'a')},
+                {"source_head", QString(40, 'a')}, {"baseline_paths", QJsonArray{}}, {"changed_files", QJsonArray{}},
+                {"patch", ""}, {"build", QJsonObject{{"cmake_source_dir", directory}}},
+                {"cmake_source_dir", directory}, {"cmake_source_candidates", QJsonArray{directory}}});
+            return true;
+        };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.find("missionRequestInput")->setProperty("text", "build project");
+        ui.find("missionRepositoryInput")->setProperty("text", "D:/repo");
+        QVERIFY(ui.click("missionPreviewButton"));
+        QTRY_VERIFY(ui.missions.creationReady());
+        QCOMPARE(ui.find("missionCmakeSourceDir")->property("displayText").toString(), directory);
+        QVERIFY(ui.click("missionCreateButton"));
+        QTRY_COMPARE(fixture.creates.size(), 1);
+        QCOMPARE(fixture.creates.first().value("cmake_source_dir").toString(), directory);
+    }
+    void cmakeSourceChoiceBindsPreviewAndCreation()
+    {
+        Fixture fixture;
+        QList<QJsonObject> previews;
+        fixture.intercept = [&](const Request &r) {
+            if (r.path != "/api/v2/missions/preview") return false;
+            previews.append(r.body);
+            const auto selected = r.body.value("cmake_source_dir");
+            QJsonObject reply{{"cmake_source_candidates", QJsonArray{"client", "tools"}},
+                {"cmake_source_dir", QJsonValue::Null}, {"preview_token", QJsonValue::Null}, {"build", QJsonValue::Null},
+                {"base_commit", QString(40, 'a')}, {"source_head", QString(40, 'a')}, {"baseline_paths", QJsonArray{}},
+                {"changed_files", QJsonArray{}}, {"patch", ""}};
+            if (selected.isString()) {
+                reply["cmake_source_dir"] = selected;
+                reply["preview_token"] = QString::number(previews.size()).rightJustified(64, '0');
+                reply["build"] = QJsonObject{{"cmake_source_dir", selected}};
+            }
+            Source::json(r, reply);
+            return true;
+        };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.find("missionRequestInput")->setProperty("text", "build client");
+        ui.find("missionRepositoryInput")->setProperty("text", "D:/repo");
+        QVERIFY(ui.click("missionPreviewButton"));
+        auto *choice = ui.find("missionCmakeSourceDir");
+        QVERIFY(choice);
+        QTRY_COMPARE(choice->property("count").toInt(), 3);
+        QVERIFY(!previews.first().contains("cmake_source_dir"));
+        QVERIFY(!ui.missions.creationReady());
+        QVERIFY(!ui.find("missionCreateButton")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, 1)));
+        QVERIFY(ui.click("missionPreviewButton"));
+        QTRY_VERIFY(ui.missions.creationReady());
+        QCOMPARE(previews.last().value("cmake_source_dir").toString(), "client");
+        const auto oldToken = ui.missions.creationPreview().value("preview_token");
+        QVERIFY(QMetaObject::invokeMethod(choice, "activated", Q_ARG(int, 2)));
+        QVERIFY(!ui.missions.creationReady());
+        ui.missions.createMission({{"repository_path", "D:/repo"}, {"request", "build tools"},
+                                   {"cmake_source_dir", "tools"}, {"preview_token", oldToken}});
+        QVERIFY(fixture.creates.isEmpty());
+        QVERIFY(ui.click("missionPreviewButton"));
+        QTRY_VERIFY(ui.missions.creationReady());
+        QCOMPARE(previews.last().value("cmake_source_dir").toString(), "tools");
+        QVERIFY(ui.click("missionCreateButton"));
+        QTRY_COMPARE(fixture.creates.size(), 1);
+        QCOMPARE(fixture.creates.first().value("cmake_source_dir").toString(), "tools");
+        QVERIFY(fixture.creates.first().value("preview_token").toString() != oldToken.toString());
+    }
     void skillChoicesFromMainSubmitOnlyCheckedVersions_data()
     {
         QTest::addColumn<bool>("selectSkill");

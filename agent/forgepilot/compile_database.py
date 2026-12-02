@@ -9,7 +9,7 @@ import stat
 
 from .build_process import build_environment
 from .errors import ForgePilotError
-from .presets import Presets, safe_build_path
+from .presets import Presets, cmake_source_path, safe_build_path
 from .repository import is_link, opened_path
 from .path_identity import path_within, same_path
 from .workspace_safety import Guard
@@ -25,6 +25,7 @@ class TrustedCompilationDirectory:
 
     source_root: Path
     guard: Guard
+    cmake_source_dir: str = "."
 
     @property
     def path(self) -> Path:
@@ -182,7 +183,8 @@ def load_database(repository, directory):
             if not line.startswith(("#", "//")) and ":" in line and "=" in line:
                 key, value = line.split("=", 1)
                 cache[key.split(":", 1)[0]] = value
-        if (Path(cache.get("CMAKE_HOME_DIRECTORY", "")).resolve() != repository.root or
+        project = cmake_source_path(repository.root, trusted.cmake_source_dir) if trusted else repository.root
+        if (Path(cache.get("CMAKE_HOME_DIRECTORY", "")).resolve() != project or
                 Path(cache.get("CMAKE_CACHEFILE_DIR", "")).resolve() != directory):
             raise ForgePilotError("compile_database_stale", "CMake cache belongs to another source/build directory")
         generator = cache.get("CMAKE_GENERATOR", "")

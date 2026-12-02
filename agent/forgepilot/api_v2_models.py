@@ -2,7 +2,7 @@
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 
 from .agents.project_context import ProjectContext
@@ -20,6 +20,20 @@ MissionNodeID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}
 MissionTaskType = Literal["auto", "bug_fix", "feature"]
 
 
+def _source_directory(value: str) -> str:
+    from .errors import ForgePilotError
+    from .presets import validated_cmake_source_dir
+    try:
+        return validated_cmake_source_dir(value)
+    except ForgePilotError as exc:
+        raise ValueError(exc.message) from None
+
+
+CMakeSourceDir = Annotated[str, Field(min_length=1, max_length=4096,
+    description="Repository-relative CMake source directory, using '.' for the Git root."),
+    AfterValidator(_source_directory)]
+
+
 class MissionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -33,6 +47,7 @@ class MissionRequest(BaseModel):
 
 class PreviewMission(MissionRequest):
     repository_path: str = Field(min_length=1, max_length=4096)
+    cmake_source_dir: CMakeSourceDir | None = None
     base_ref: str = Field(default="HEAD", min_length=1, max_length=256)
     baseline_paths: list[str] = Field(default_factory=list, max_length=1000)
     configure_preset: str | None = Field(default=None, min_length=1, max_length=256)
@@ -60,17 +75,20 @@ class PreviewMission(MissionRequest):
 
 
 class MissionSourcePreview(BaseModel):
-    preview_token: MissionHash
+    preview_token: MissionHash | None
+    cmake_source_dir: CMakeSourceDir | None
+    cmake_source_candidates: list[CMakeSourceDir]
     base_commit: str
     source_head: str
     baseline_paths: list[str]
     changed_files: list[str]
     patch: str
-    build: dict[str, Any]
+    build: dict[str, Any] | None
 
 
 class CreateMission(MissionRequest):
     repository_path: str = Field(min_length=1, max_length=4096)
+    cmake_source_dir: CMakeSourceDir | None = None
     request: str = Field(min_length=1, max_length=8192)
     task_type: MissionTaskType = "auto"
     orchestration_mode: Literal["multi_agent"] = "multi_agent"

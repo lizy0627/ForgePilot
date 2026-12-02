@@ -969,6 +969,69 @@
       "valid": false
     },
     {
+      "name": "cmake_source_root",
+      "request": {
+        "cmake_source_dir": ".",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": true
+    },
+    {
+      "name": "cmake_source_child",
+      "request": {
+        "cmake_source_dir": "子工程/client",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": true
+    },
+    {
+      "name": "cmake_source_auto",
+      "request": {
+        "cmake_source_dir": null,
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": true
+    },
+    {
+      "name": "cmake_source_parent",
+      "request": {
+        "cmake_source_dir": "../client",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": false
+    },
+    {
+      "name": "cmake_source_absolute",
+      "request": {
+        "cmake_source_dir": "/client",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": false
+    },
+    {
+      "name": "cmake_source_backslash",
+      "request": {
+        "cmake_source_dir": "apps\\client",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": false
+    },
+    {
+      "name": "cmake_source_reserved",
+      "request": {
+        "cmake_source_dir": "aux.cpp/client",
+        "repository_path": "D:/Projects/Example",
+        "request": "修复窗口关闭后 Worker 未停止的问题"
+      },
+      "valid": false
+    },
+    {
       "name": "nul_baseline_path",
       "request": {
         "baseline_paths": [

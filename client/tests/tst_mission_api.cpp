@@ -72,6 +72,18 @@ private slots:
             QVERIFY(!MissionProtocol::validMission(body));
         }
     }
+    void cmakeSourceDirIsRepositoryRelative() {
+        const QJsonObject preview{{"repository_path", "D:/repo"}};
+        for (const auto &path : QStringList{".", "client", "apps/工具", "", "..", "../client", "a/./b",
+                                            "/outside", "D:/outside", "a\\b", "a//b", "x/.git/config", "nul.txt"}) {
+            const bool valid = path == "." || path == "client" || path == "apps/工具";
+            auto body = preview;
+            body["cmake_source_dir"] = path;
+            QCOMPARE(MissionProtocol::validRequest("mission.preview", body), valid);
+            body["request"] = "build";
+            QCOMPARE(MissionProtocol::validRequest("mission.create", body), valid);
+        }
+    }
     void createMissionContract_data() {
         QTest::addColumn<QJsonObject>("body");
         QTest::addColumn<bool>("valid");

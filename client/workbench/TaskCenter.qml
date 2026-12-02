@@ -23,6 +23,8 @@ Rectangle {
     property bool submittedDraft: false
     property string selectedContext: ""
     property var baselinePaths: []
+    property string cmakeSourceDir: ""
+    readonly property var cmakeSourceCandidates: Array.from(mission.cmakeSourceCandidates)
     function updateRecommendations() {
         if (!formReady) return
         if (visible)
@@ -46,6 +48,7 @@ Rectangle {
             mcpServerIds: selectedMcpIds,
             useRag: useRag.checked
         }
+        if (cmakeSourceDir) result.cmakeSourceDir = cmakeSourceDir
         if (presetSelection.checked) {
             if (configurePreset.text.trim()) result.configurePreset = configurePreset.text.trim()
             if (buildPreset.text.trim()) result.buildPreset = buildPreset.text.trim()
@@ -60,7 +63,11 @@ Rectangle {
     Connections {
         target: root.mission
         function onBaseUrlChanged() { root.updateRecommendations() }
-        function onCreationChanged() { if (baselineConfirmation && !root.mission.creationReady) baselineConfirmation.checked = false }
+        function onCreationChanged() {
+            if (baselineConfirmation && !root.mission.creationReady) baselineConfirmation.checked = false
+            if (root.mission.creationReady && root.mission.previewCmakeSourceDir)
+                root.cmakeSourceDir = root.mission.previewCmakeSourceDir
+        }
         function onMissionCreated() { if (root.submittedDraft) root.resetDraftTools() }
     }
     Connections {
@@ -78,7 +85,13 @@ Rectangle {
     }
     function resetBaseline() {
         baselinePaths = []
+        cmakeSourceDir = ""
         mission.invalidateCreationPreview(true)
+    }
+    function chooseCmakeSource(path) {
+        if (cmakeSourceDir === path) return
+        cmakeSourceDir = path
+        mission.invalidateCreationPreview()
     }
     function resetDraftTools() {
         selectedMcpIds = []
@@ -215,6 +228,19 @@ Rectangle {
                         }
                     }
                 }
+            }
+            Label {
+                text: "CMake 源目录"; color: Theme.text; font.weight: Font.DemiBold
+                Layout.fillWidth: true
+            }
+            Controls.AppComboBox {
+                id: sourceDirectory; objectName: "missionCmakeSourceDir"
+                Layout.fillWidth: true; Accessible.name: "CMake 源目录"
+                model: ["自动识别"].concat(root.cmakeSourceCandidates)
+                currentIndex: root.cmakeSourceCandidates.indexOf(root.cmakeSourceDir) + 1
+                displayText: root.cmakeSourceDir || (root.cmakeSourceCandidates.length > 1
+                        ? "请选择包含 CMakeLists.txt 的目录" : "预览时自动识别")
+                onActivated: function(index) { root.chooseCmakeSource(index ? root.cmakeSourceCandidates[index - 1] : "") }
             }
             Controls.LongText {
                 objectName: "missionRepositoryInputFull"

@@ -25,6 +25,8 @@ class MissionController : public QObject {
     Q_PROPERTY(QVariantMap snapshot READ snapshot NOTIFY missionChanged)
     Q_PROPERTY(QVariantMap recovery READ recovery NOTIFY missionChanged)
     Q_PROPERTY(QVariantMap creationPreview READ creationPreview NOTIFY creationChanged)
+    Q_PROPERTY(QString previewCmakeSourceDir READ previewCmakeSourceDir NOTIFY creationChanged)
+    Q_PROPERTY(QStringList cmakeSourceCandidates READ cmakeSourceCandidates NOTIFY creationChanged)
     Q_PROPERTY(bool previewLoading READ previewLoading NOTIFY creationChanged)
     Q_PROPERTY(bool creationReady READ creationReady NOTIFY creationChanged)
     Q_PROPERTY(QString creationError READ creationError NOTIFY creationChanged)
@@ -68,6 +70,8 @@ public:
     QVariantMap snapshot() const { return m_snapshot.toVariantMap(); }
     QVariantMap recovery() const { return m_recovery.toVariantMap(); }
     QVariantMap creationPreview() const { return m_creationPreview.toVariantMap(); }
+    QString previewCmakeSourceDir() const { return m_creationPreview.value("cmake_source_dir").toString(); }
+    QStringList cmakeSourceCandidates() const { return m_creationPreview.value("cmake_source_candidates").toVariant().toStringList(); }
     bool previewLoading() const { return m_previewRequest != 0; }
     bool creationReady() const { return m_creationReady; }
     QString creationError() const { return m_creationError; }

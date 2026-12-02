@@ -400,7 +400,11 @@ class WorkspaceManager(DeliveryMixin):
     @staticmethod
     def _baseline_path(repository: Repository, path: str) -> str:
         # Host-only preset admission does not expand model Repository access.
-        return path if path == "CMakeUserPresets.json" else repository.normalize_plan_path(path)
+        if isinstance(path, str) and Path(path).name == "CMakeUserPresets.json":
+            relative = validate_relative(path)
+            if not any(excluded(part) for part in Path(relative).parent.parts):
+                return relative
+        return repository.normalize_plan_path(path)
 
     def source_baseline_view(self, task_id: str, paths: Iterable[str] = ()) -> SourceBaselineView:
         """Read source identity and selectable final working bytes without staging it."""
@@ -421,14 +425,19 @@ class WorkspaceManager(DeliveryMixin):
             dirty.update(git.run(["ls-files", "--others", "--exclude-standard", "-z"]).stdout.decode("utf-8").split("\0"))
             # This common local preset is the only ignored-file exception. Its
             # bytes are never included unless the user selects and confirms it.
-            user_presets = "CMakeUserPresets.json"
-            if (source.path(user_presets, missing=True).is_file()
-                    and git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", user_presets]).stdout):
-                source.read(user_presets, max_bytes=16_777_216)
-                dirty.add(user_presets)
+            user_presets = {"CMakeUserPresets.json"}
+            for name in (*state["expected_files"], *selected):
+                path = Path(name)
+                if path.name == "CMakeLists.txt" and not any(excluded(part) for part in path.parent.parts):
+                    user_presets.add(path.with_name("CMakeUserPresets.json").as_posix())
+            for name in user_presets:
+                if (source.path(name, missing=True).is_file()
+                        and git.run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", name]).stdout):
+                    source.read(name, max_bytes=16_777_216)
+                    dirty.add(name)
             visible = []
             for path in sorted(dirty - {""}):
-                if path != user_presets and any(excluded(part) for part in path.replace("\\", "/").split("/")):
+                if path not in user_presets and any(excluded(part) for part in path.replace("\\", "/").split("/")):
                     continue
                 try:
                     visible.append(self._baseline_path(repo, path))
@@ -464,11 +473,12 @@ class WorkspaceManager(DeliveryMixin):
             env = {"GIT_INDEX_FILE": str(index)}
             try:
                 git.run(["read-tree", head], env=env)
-                regular = [path for path in selected if path != "CMakeUserPresets.json"]
+                user_presets = [path for path in selected if Path(path).name == "CMakeUserPresets.json"]
+                regular = [path for path in selected if path not in user_presets]
                 if regular:
                     git.run(["add", "--all", "--", *regular], env=env)
-                if "CMakeUserPresets.json" in selected:
-                    git.run(["add", "--force", "--all", "--", "CMakeUserPresets.json"], env=env)
+                if user_presets:
+                    git.run(["add", "--force", "--all", "--", *user_presets], env=env)
                 patch = git.run(["diff", "--cached", "--binary", "--full-index", "--no-ext-diff",
                                  "--no-textconv", "--no-color", head, "--", *selected], env=env).stdout
             finally:

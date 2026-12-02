@@ -64,6 +64,57 @@ def test_virtual_baseline_includes_are_read_only_and_hash_bound(tmp_path, build_
         restored.verify(root)
 
 
+def test_nested_overlay_freezes_source_preset_and_kit_without_a_test_preset(tmp_path, build_config):
+    kit = tmp_path / "Qt kit"
+    metadata = kit / "lib/cmake/Qt6/Qt6Config.cmake"
+    metadata.parent.mkdir(parents=True)
+    metadata.touch()
+    document, base = documents()
+    document.pop("testPresets")
+    document["cmakeMinimumRequired"] = {"major": 3, "minor": 21}
+    base["configurePresets"][0]["cacheVariables"]["CMAKE_PREFIX_PATH"] = "$env{FORGEPILOT_QT_KIT}"
+    overlay = {"client/CMakePresets.json": json.dumps(document).encode(),
+               "client/cmake/base.json": json.dumps(base).encode()}
+    config = replace(selected(build_config), test_preset=None)
+    env = {"FORGEPILOT_QT_KIT": str(kit)}
+    presets = Presets(tmp_path, env, overrides=overlay, cmake_source_dir="client")
+    selection = presets.resolve_mission(config)
+    assert selection.cmake_source_dir == "client" and selection.test_preset is None
+    assert selection.binary_dir == (tmp_path / "client/out/old").as_posix()
+    assert ("CMAKE_PREFIX_PATH", None, kit.as_posix()) in selection.cache_variables
+    assert dict(selection.preset_files) == {name: sha256(data).hexdigest() for name, data in overlay.items()}
+    assert not (tmp_path / "client").exists()
+    for path, data in overlay.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    restored = MissionBuildSelection.from_dict(json.loads(json.dumps(selection.to_dict())))
+    assert restored.verify(tmp_path) == tmp_path / "client"
+    with pytest.raises(ForgePilotError, match="FORGEPILOT_QT_KIT"):
+        Presets(tmp_path, {}, cmake_source_dir="client").resolve_mission(config)
+    with pytest.raises(ForgePilotError, match="preset_no_match"):
+        presets.resolve_mission(replace(config, test_preset="missing"))
+    document["cmakeMinimumRequired"] = {"major": 999}
+    (tmp_path / "client/CMakePresets.json").write_text(json.dumps(document))
+    with pytest.raises(ForgePilotError, match="Preset files changed"):
+        restored.verify(tmp_path)
+    with pytest.raises(ForgePilotError, match="cmakeMinimumRequired"):
+        Presets(tmp_path, env, cmake_source_dir="client").resolve_mission(config)
+
+
+def test_historical_selection_round_trips_with_original_hash(tmp_path, build_config):
+    write_presets(tmp_path)
+    historical = Presets(tmp_path, {}).resolve_mission(selected(build_config)).to_dict()
+    historical["version"] = 1
+    del historical["cmake_source_dir"]
+    encoded = json.dumps(historical, sort_keys=True)
+    loaded = MissionBuildSelection.from_dict(json.loads(encoded))
+    assert loaded.cmake_source_dir == "." and loaded.verify(tmp_path) == tmp_path
+    assert json.dumps(loaded.to_dict(), sort_keys=True) == encoded
+    with pytest.raises(ForgePilotError, match="build_selection_changed"):
+        MissionBuildSelection.from_dict({**historical, "cmake_source_dir": "client"})
+
+
 def test_frozen_tools_accept_equivalent_windows_path_spelling(tmp_path, build_config):
     write_presets(tmp_path)
     selection = Presets(tmp_path, {}).resolve_mission(selected(build_config))
@@ -137,15 +188,24 @@ def test_project_cannot_inherit_user_preset_and_disabled_selection_is_rejected(t
 
 
 @pytest.mark.asyncio
-async def test_supported_preset_runs_real_configure_build_ctest_only_in_controlled_directory(tmp_path, git_exe, build_config):
+@pytest.mark.parametrize("source_dir", [".", "client"])
+async def test_supported_preset_runs_real_configure_build_ctest_only_in_controlled_directory(tmp_path, git_exe, build_config, source_dir):
     source = tmp_path / "source"; source.mkdir()
+    project = source / source_dir
+    project.mkdir(exist_ok=True)
     document, base = documents(generator="Visual Studio 17 2022")
+    config = selected(build_config)
+    if source_dir != ".":
+        document.pop("testPresets")
+        config = replace(config, test_preset=None)
+        # The approved change is outside the selected CMake project.
+        (source / "source.cpp").write_text("// Git-root fixture\n")
     document["configurePresets"][0]["architecture"] = {"value": "x64", "strategy": "set"}
-    write_presets(source, document, base)
-    (source / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.24)\nproject(PresetFixture LANGUAGES CXX)\n'
+    write_presets(project, document, base)
+    (project / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.24)\nproject(PresetFixture LANGUAGES CXX)\n'
         'if(NOT ENABLED OR NOT MESSAGE STREQUAL "fixture")\nmessage(FATAL_ERROR "Preset cache semantics lost")\nendif()\n'
         'add_executable(check source.cpp)\nenable_testing()\nadd_test(NAME public COMMAND check)\n')
-    (source / "source.cpp").write_text("int main(){return 0;}\n")
+    (project / "source.cpp").write_text("int main(){return 0;}\n")
     git(git_exe, source, "init", "-q", "-b", "main")
     git(git_exe, source, "config", "user.name", "Fixture"); git(git_exe, source, "config", "user.email", "fixture@example.invalid")
     git(git_exe, source, "add", "--all"); git(git_exe, source, "commit", "-qm", "baseline")
@@ -158,7 +218,7 @@ async def test_supported_preset_runs_real_configure_build_ctest_only_in_controll
     (oracle / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.24)\nproject(PresetOracle LANGUAGES NONE)\n'
         'enable_testing()\nadd_test(NAME protected COMMAND "${CMAKE_COMMAND}" -E true)\n')
     validator = ValidationService(manager, profile, build_root=tmp_path / "validation", oracle=ProtectedOracle(oracle))
-    selection = Presets(root, {}).resolve_mission(selected(build_config))
+    selection = Presets(root, {}, cmake_source_dir=source_dir).resolve_mission(config)
     validator.bind_build_selection(task, selection)
     assert not (root / "out").exists()
     assert not (validator.guard.root / task / "build/CMakeCache.txt").exists()
@@ -183,6 +243,9 @@ async def test_supported_preset_runs_real_configure_build_ctest_only_in_controll
     assert report.status == "passed", report
     assert report.tests_passed == 1 and report.tests_failed == 0
     assert {item.kind for item in report.commands} >= {"configure", "build", "test"}
+    built = restarted.guard.root / task / "build"
+    assert ("CMAKE_HOME_DIRECTORY:INTERNAL=" + (root / source_dir).as_posix()) in (
+        built / "CMakeCache.txt").read_text(encoding="utf-8")
     assert not (root / "out").exists()
     assert (source / "source.cpp").read_bytes() == original
     (restarted.guard.root / task / "build-selection.json").unlink()

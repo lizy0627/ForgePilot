@@ -7,11 +7,14 @@ import math
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import subprocess
 
 from .errors import ForgePilotError
 from .path_identity import path_key, path_within, same_path
+from .process import safe_environment
 from .repository import excluded, is_link
 from .toolchain import validate_executable
+from .workspace_safety import Guard, validate_relative
 
 
 @dataclass(frozen=True)
@@ -93,11 +96,43 @@ def _object(pairs):
     return result
 
 
+def validated_cmake_source_dir(value: str) -> str:
+    if value == ".":
+        return value
+    try:
+        relative = validate_relative(value)
+    except ForgePilotError as exc:
+        raise ForgePilotError("cmake_source_dir", "Select a relative CMake source directory inside the Git worktree") from exc
+    if relative != value:
+        raise ForgePilotError("cmake_source_dir", "Use forward slashes in the relative CMake source directory")
+    return relative
+
+
+def cmake_source_path(root: Path, relative: str, *, missing: bool = False) -> Path:
+    relative = validated_cmake_source_dir(relative)
+    if any(excluded(part) for part in relative.split("/")):
+        raise ForgePilotError("cmake_source_dir", "Generated and protected directories cannot be CMake sources")
+    try:
+        path = Guard(root).path(relative, missing=missing)
+        if path.is_dir() or (missing and not path.exists()):
+            return path
+    except ForgePilotError:
+        pass
+    raise ForgePilotError("cmake_source_dir", "The selected CMake source must be an ordinary directory in the worktree")
+
+
 class Presets:
-    def __init__(self, root: Path, env: dict[str, str], *, overrides: dict[str, bytes | None] | None = None):
-        self.root = root
+    def __init__(self, root: Path, env: dict[str, str], *, overrides: dict[str, bytes | None] | None = None,
+                 cmake_source_dir: str = "."):
+        self.worktree = root
+        self.cmake_source_dir = validated_cmake_source_dir(cmake_source_dir)
         self.env = env
         self.overrides = dict(overrides or {})
+        if self.cmake_source_dir != ".":
+            virtual = any(path.startswith(self.cmake_source_dir + "/") and data is not None
+                          for path, data in self.overrides.items())
+            root = cmake_source_path(root, self.cmake_source_dir, missing=virtual)
+        self.root = root
         self.documents = {}
         self.files: dict[str, tuple[Path, str]] = {}
         self.raw = {kind: {} for kind in ("configure", "build", "test")}
@@ -107,11 +142,11 @@ class Presets:
                 self._load(root / name, set())
 
     def _input_exists(self, path: Path) -> bool:
-        relative = path.relative_to(self.root).as_posix()
+        relative = path.relative_to(self.worktree).as_posix()
         return self.overrides[relative] is not None if relative in self.overrides else path.exists()
 
     def _read_input(self, path: Path) -> bytes:
-        relative = path.relative_to(self.root).as_posix()
+        relative = path.relative_to(self.worktree).as_posix()
         if relative in self.overrides:
             data = self.overrides[relative]
             if not isinstance(data, bytes):
@@ -120,7 +155,7 @@ class Presets:
         return path.read_bytes()
 
     def file_identity(self) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
-        return (tuple(sorted((path.relative_to(self.root).as_posix(), digest) for path, digest in self.files.values())),
+        return (tuple(sorted((path.relative_to(self.worktree).as_posix(), digest) for path, digest in self.files.values())),
                 tuple(name for name in ("CMakePresets.json", "CMakeUserPresets.json") if self._input_exists(self.root / name)))
 
     def resolve_mission(self, config: BuildConfig) -> "MissionBuildSelection":
@@ -157,7 +192,7 @@ class Presets:
 
     def _load(self, path: Path, visiting: set[str]):
         try:
-            if (not same_path(self.root.resolve(strict=True), self.root)
+            if (not same_path(self.root.resolve(strict=not bool(self.overrides)), self.root)
                     or not path_within(path, self.root)):
                 raise ValueError()
             relative = path.relative_to(self.root)
@@ -334,18 +369,28 @@ class MissionBuildSelection:
     test_output_on_failure: bool = False
     preset_files: tuple[tuple[str, str], ...] = ()
     root_files: tuple[str, ...] = ()
-    version: int = 1
+    version: int = 2
     trusted_config_sha256: str = ""
     tool_files: tuple[tuple[str, str], ...] = ()
+    cmake_source_dir: str = "."
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        fields = asdict(self)
+        if self.version == 1:
+            # Existing snapshots hash the exact historical field set.
+            del fields["cmake_source_dir"]
+        return fields
 
     @classmethod
     def from_dict(cls, value: dict) -> "MissionBuildSelection":
         # This is a durable recovery boundary, not a second preset parser.
         try:
-            if not isinstance(value, dict) or set(value) != set(cls.__dataclass_fields__):
+            if not isinstance(value, dict):
+                raise ValueError()
+            expected = set(cls.__dataclass_fields__)
+            if value.get("version") == 1:
+                expected.remove("cmake_source_dir")
+            if set(value) != expected:
                 raise ValueError()
             item = dict(value)
             for name in ("cache_variables", "preset_files", "tool_files"):
@@ -353,7 +398,9 @@ class MissionBuildSelection:
             for name in ("root_files", "build_targets"):
                 item[name] = tuple(item[name])
             selection = cls(**item)
-            if type(selection.version) is not int or selection.version != 1 or selection.source not in {"preset", "default"}:
+            if (type(selection.version) is not int or selection.version not in (1, 2)
+                    or selection.source not in {"preset", "default"}
+                    or validated_cmake_source_dir(selection.cmake_source_dir) != selection.cmake_source_dir):
                 raise ValueError()
             for name in ("configure_preset", "build_preset", "test_preset", "generator", "architecture", "toolset", "binary_dir"):
                 field = getattr(selection, name)
@@ -389,7 +436,7 @@ class MissionBuildSelection:
                 if not isinstance(path, str) or not Path(path).is_absolute() or not re.fullmatch(r"[0-9a-f]{64}", digest):
                     raise ValueError()
             return selection
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, ForgePilotError):
             raise ForgePilotError("build_selection_changed", "Frozen Mission build selection is invalid or has an unsupported version") from None
 
     def matches_config(self, config: BuildConfig) -> bool:
@@ -408,15 +455,17 @@ class MissionBuildSelection:
             if current != expected:
                 raise ForgePilotError("build_selection_changed", "A frozen build executable changed since task confirmation")
 
-    def verify(self, root: Path) -> None:
+    def verify(self, root: Path) -> Path:
         if self.source != "preset":
-            return
+            return cmake_source_path(root, self.cmake_source_dir)
         try:
-            current = Presets(root, {}).file_identity()
+            presets = Presets(root, {}, cmake_source_dir=self.cmake_source_dir)
+            current = presets.file_identity()
         except ForgePilotError:
             raise ForgePilotError("build_selection_changed", "Frozen preset files are unavailable, changed, or contain links") from None
         if current != (self.preset_files, self.root_files):
             raise ForgePilotError("build_selection_changed", "Preset files changed after baseline confirmation; create and confirm a new task")
+        return presets.root
 
 
 def _config_hash(config: BuildConfig) -> str:
@@ -446,6 +495,11 @@ def _mission_text(value, kind, name, field):
 
 def _mission_expand(presets: Presets, value, kind, preset, field):
     value = _mission_text(value, kind, preset["name"], field)
+    if field == "cacheVariables.CMAKE_PREFIX_PATH" and value == "$env{FORGEPILOT_QT_KIT}":
+        kit = next((v for k, v in presets.env.items() if k.upper() == "FORGEPILOT_QT_KIT"), "")
+        if not Path(kit).is_absolute() or not (Path(kit) / "lib/cmake/Qt6/Qt6Config.cmake").is_file():
+            _preset_error(kind, preset["name"], field, "FORGEPILOT_QT_KIT must identify an installed Qt 6 kit")
+        return Path(kit).as_posix()
     for namespace, macro in re.findall(r"\$(env|penv|vendor)?\{([^}]+)\}", value):
         if namespace:
             _preset_error(kind, preset["name"], field, f"${namespace}{{{macro}}} depends on an external or mutable environment; use an explicit cache value")
@@ -512,38 +566,59 @@ def _resolve_mission(presets: Presets, config: BuildConfig) -> MissionBuildSelec
     if not any(requested):
         cache = (("CMAKE_MAKE_PROGRAM", None, config.make_program),) if config.make_program else ()
         return _freeze_tools(MissionBuildSelection("default", generator=config.generator, architecture=config.architecture,
-            configuration=config.configuration or "Debug", cache_variables=cache), config)
+            configuration=config.configuration or "Debug", cache_variables=cache,
+            cmake_source_dir=presets.cmake_source_dir), config)
     if config.generator or config.architecture or config.make_program:
         raise ForgePilotError("preset_override", "Mission preset selection cannot also override generator, architecture or make program")
+    minimum = (0, 0, 0)
     for key, document in presets.documents.items():
         path = presets.files[key][0]
         if not 2 <= document["version"] <= 10:
             _preset_error("file", path.name, "version", "Mission supports preset schema versions 2 through 10")
         if "cmakeMinimumRequired" in document:
-            _preset_error("file", path.name, "cmakeMinimumRequired", "preset-level version requirements cannot be proven without running CMake; use CMakeLists.txt cmake_minimum_required")
+            required = document["cmakeMinimumRequired"]
+            if (not isinstance(required, dict) or required.keys() - {"major", "minor", "patch"}
+                    or any(type(v) is not int or v < 0 for v in required.values())):
+                _preset_error("file", path.name, "cmakeMinimumRequired", "expected nonnegative integer version components")
+            minimum = max(minimum, tuple(required.get(k, 0) for k in ("major", "minor", "patch")))
         if document.get("include") and document["version"] < 4:
             _preset_error("file", path.name, "include", "includes require preset schema version 4 or later")
         if any(not isinstance(item, str) or "$" in item or Path(item).is_absolute() for item in document.get("include", [])):
             _preset_error("file", path.name, "include", "only literal repository-relative include paths are supported")
-        unknown = document.keys() - {"version", "$schema", "$comment", "include", "configurePresets", "buildPresets", "testPresets", "packagePresets", "workflowPresets", "vendor"}
+        unknown = document.keys() - {"version", "$schema", "$comment", "cmakeMinimumRequired", "include", "configurePresets", "buildPresets", "testPresets", "packagePresets", "workflowPresets", "vendor"}
         if unknown:
             _preset_error("file", path.name, sorted(unknown)[0], "unsupported preset document field")
+    if minimum != (0, 0, 0):
+        # Query only the trusted host binary in its own directory. No project is loaded.
+        cmake = validate_executable(config.cmake, expected="cmake")
+        try:
+            probe = subprocess.run([cmake, "--version"], cwd=cmake.parent, env=safe_environment(),
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            version = re.match(rb"cmake version (\d+)\.(\d+)\.(\d+)\b", probe.stdout)
+            if version is None or tuple(map(int, version.groups())) < minimum:
+                raise ValueError()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ForgePilotError("preset_unsupported",
+                f"cmakeMinimumRequired needs a trusted CMake {'.'.join(map(str, minimum))} or newer") from None
     candidates = []
     for c in presets.raw["configure"]:
         if requested[0] is not None and c != requested[0]: continue
         for b in presets.raw["build"]:
             if requested[1] is not None and b != requested[1]: continue
-            for t in presets.raw["test"]:
+            for t in presets.raw["test"] or (None,):
                 if requested[2] is not None and t != requested[2]: continue
-                configure, build, test = (_mission_effective(presets, kind, name) for kind, name in (("configure", c), ("build", b), ("test", t)))
+                configure = _mission_effective(presets, "configure", c)
+                build = _mission_effective(presets, "build", b)
+                test = _mission_effective(presets, "test", t) if t is not None else {}
                 if any(item.get("hidden", False) or item.get("condition") is False for item in (configure, build, test)): continue
-                if build.get("configurePreset") == c and test.get("configurePreset") == c:
+                if build.get("configurePreset") == c and (t is None or test.get("configurePreset") == c):
                     candidates.append((configure, build, test))
     if len(candidates) != 1:
         reason = "Choose one complete enabled configure/build/test combination" if candidates else "Requested configure/build/test presets are unavailable, hidden, disabled or do not reference the same configure preset"
         raise ForgePilotError("preset_ambiguous" if candidates else "preset_no_match", reason)
     configure, build, test = candidates[0]
-    c, b, t = configure["name"], build["name"], test["name"]
+    c, b, t = configure["name"], build["name"], test.get("name")
     generator = _mission_expand(presets, configure.get("generator"), "configure", configure, "generator")
     if generator not in {"Ninja", "Ninja Multi-Config", "Unix Makefiles", "NMake Makefiles", "MinGW Makefiles", "Visual Studio 16 2019", "Visual Studio 17 2022", "Xcode"}:
         _preset_error("configure", c, "generator", "generator is not in the explicitly supported Mission set")
@@ -621,5 +696,6 @@ def _resolve_mission(presets: Presets, config: BuildConfig) -> MissionBuildSelec
     selection = MissionBuildSelection("preset", c, b, t, generator, platform_value("architecture"), platform_value("toolset"),
         configuration, binary_dir,
         tuple(cache), targets, jobs(build.get("jobs"), "build", b, "jobs"), build.get("verbose", False), build.get("cleanFirst", False),
-        jobs(execution.get("jobs"), "test", t, "execution.jobs"), timeout, output.get("outputOnFailure", False), files, roots)
+        jobs(execution.get("jobs"), "test", t, "execution.jobs"), timeout, output.get("outputOnFailure", False), files, roots,
+        cmake_source_dir=presets.cmake_source_dir)
     return MissionBuildSelection.from_dict(_freeze_tools(selection, config).to_dict())

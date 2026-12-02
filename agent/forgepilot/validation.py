@@ -172,7 +172,7 @@ class ValidationService:
                 raise ValueError()
         except (ValueError, TypeError, KeyError):
             raise ForgePilotError("compile_database_stale", "Approved compilation database belongs to another task baseline") from None
-        return TrustedCompilationDirectory(root, Guard(build))
+        return TrustedCompilationDirectory(root, Guard(build), selection.cmake_source_dir if selection else ".")
 
     def bind_build_selection(self, task_id: str, selection: MissionBuildSelection) -> None:
         """Bind once after source-baseline confirmation; restoring never changes frozen options."""
@@ -226,7 +226,8 @@ class ValidationService:
     def _command(self, phase, values, *, hidden=False, selection=None):
         if selection is not None and not hidden:
             selection.verify_tools(self.profile.cmake, self.profile.ctest)
-            selection.verify(Path(values["source_dir"]))
+            source = selection.verify(Path(values["source_dir"]))
+            values = {**values, "source_dir": str(source)}
             return self.profile.resolve_mission(phase, values, selection)
         options = {"generator": bool(self.generator), "architecture": bool(self.architecture),
                    "make_program": bool(self.make_program),

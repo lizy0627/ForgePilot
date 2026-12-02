@@ -510,13 +510,41 @@ bool MissionProtocol::validEvent(const QJsonObject &o, const QString &event, con
     return (!d.contains("metrics") || (d.value("metrics").isObject() && metrics(d.value("metrics").toObject())))
         && (!d.contains("artifact_ids") || strings(d.value("artifact_ids")));
 }
+bool MissionProtocol::validCmakeSourceDir(const QJsonValue &value) {
+    if (!value.isString()) return false;
+    const auto path = value.toString();
+    if (path == ".") return true;
+    static const QRegularExpression forbidden(QStringLiteral("[\\\\:*?\"<>|\\x00-\\x1f\\x7f]"));
+    static const QRegularExpression reserved(QStringLiteral("^(?:con|prn|aux|nul|conin\\$|conout\\$|com[1-9]|lpt[1-9])$"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    if (!path.isValidUtf16() || path.toUcs4().size() > 4096 || path.contains(forbidden)) return false;
+    for (const auto &part : path.split('/')) {
+        if (part.isEmpty() || part.endsWith('.') || part.endsWith(' ') || part.compare(".git", Qt::CaseInsensitive) == 0
+            || reserved.match(part.section('.', 0, 0)).hasMatch()) return false;
+    }
+    return true;
+}
+
 bool MissionProtocol::validResponse(const QString &op, const QString &id, const QJsonObject &o) {
     if (op == "mission.recommendations") return recommendations(o.value("recommendations"));
     if (op == "mission.discard_preview") return o.value("discarded").isBool() && o.value("discarded").toBool();
-    if (op == "mission.preview") return validHash(o.value("preview_token"))
-        && text(o.value("base_commit")) && text(o.value("source_head"))
-        && strings(o.value("baseline_paths")) && strings(o.value("changed_files"))
-        && o.value("patch").isString() && o.value("build").isObject();
+    if (op == "mission.preview") {
+        if (!text(o.value("base_commit")) || !text(o.value("source_head"))
+            || !strings(o.value("baseline_paths")) || !strings(o.value("changed_files"))
+            || !o.value("patch").isString()) return false;
+        const bool ready = validHash(o.value("preview_token")) && o.value("build").isObject();
+        if (!o.contains("cmake_source_dir") && !o.contains("cmake_source_candidates")) return ready;
+        if (!o.value("cmake_source_candidates").isArray()) return false;
+        QSet<QString> choices;
+        for (const auto &entry : o.value("cmake_source_candidates").toArray()) {
+            if (!validCmakeSourceDir(entry) || choices.contains(entry.toString())) return false;
+            choices.insert(entry.toString());
+        }
+        if (o.value("cmake_source_dir").isNull())
+            return choices.size() > 1 && o.value("preview_token").isNull() && o.value("build").isNull();
+        return ready && validCmakeSourceDir(o.value("cmake_source_dir"))
+            && choices.contains(o.value("cmake_source_dir").toString());
+    }
     if (op == "mission.list") return validMissionPage(o);
     if (op == "mission.resume" || op == "mission.delivery") {
         if (!o.value("mission").isObject() || !validMission(o.value("mission").toObject())
@@ -540,9 +568,10 @@ bool MissionProtocol::validRequest(const QString &op, const QJsonObject &o) {
         && o.value("before").isString() && o.value("repository_path").isString()
         && o.value("status").isString() && (o.value("status").toString().isEmpty() || validState(o.value("status").toString()));
     if (op == "mission.discard_preview") return only(o, {"preview_token"}) && validHash(o.value("preview_token"));
-    if (op == "mission.preview") return only(o, {"repository_path", "base_ref", "baseline_paths", "configure_preset", "build_preset", "test_preset"})
+    if (op == "mission.preview") return only(o, {"repository_path", "base_ref", "baseline_paths", "configure_preset", "build_preset", "test_preset", "cmake_source_dir"})
         && text(o.value("repository_path")) && (!o.contains("base_ref") || text(o.value("base_ref")))
         && (!o.contains("baseline_paths") || strings(o.value("baseline_paths")))
+        && (!o.contains("cmake_source_dir") || o.value("cmake_source_dir").isNull() || validCmakeSourceDir(o.value("cmake_source_dir")))
         && (!o.contains("configure_preset") || text(o.value("configure_preset")))
         && (!o.contains("build_preset") || text(o.value("build_preset")))
         && (!o.contains("test_preset") || text(o.value("test_preset")));

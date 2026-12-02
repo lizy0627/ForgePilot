@@ -562,6 +562,20 @@
             ],
             "title": "Build Preset"
           },
+          "cmake_source_dir": {
+            "anyOf": [
+              {
+                "description": "Repository-relative CMake source directory, using '.' for the Git root.",
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cmake Source Dir"
+          },
           "configure_preset": {
             "anyOf": [
               {
@@ -3452,9 +3466,16 @@
             "type": "array"
           },
           "build": {
-            "additionalProperties": true,
-            "title": "Build",
-            "type": "object"
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build"
           },
           "changed_files": {
             "items": {
@@ -3463,14 +3484,45 @@
             "title": "Changed Files",
             "type": "array"
           },
+          "cmake_source_candidates": {
+            "items": {
+              "description": "Repository-relative CMake source directory, using '.' for the Git root.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Cmake Source Candidates",
+            "type": "array"
+          },
+          "cmake_source_dir": {
+            "anyOf": [
+              {
+                "description": "Repository-relative CMake source directory, using '.' for the Git root.",
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cmake Source Dir"
+          },
           "patch": {
             "title": "Patch",
             "type": "string"
           },
           "preview_token": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Preview Token",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Token"
           },
           "source_head": {
             "title": "Source Head",
@@ -3479,6 +3531,8 @@
         },
         "required": [
           "preview_token",
+          "cmake_source_dir",
+          "cmake_source_candidates",
           "base_commit",
           "source_head",
           "baseline_paths",
@@ -3668,6 +3722,20 @@
               }
             ],
             "title": "Build Preset"
+          },
+          "cmake_source_dir": {
+            "anyOf": [
+              {
+                "description": "Repository-relative CMake source directory, using '.' for the Git root.",
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cmake Source Dir"
           },
           "configure_preset": {
             "anyOf": [
