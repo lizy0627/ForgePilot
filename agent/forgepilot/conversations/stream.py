@@ -324,7 +324,8 @@ class ConversationStreamBroker:
     @classmethod
     def released_terminal(cls, conversation_id: str, request_id: str,
                           status: str, *, content: str | None = None,
-                          message_id: int | None = None) -> "ConversationStreamBroker":
+                          message_id: int | None = None,
+                          error_code: str | None = None) -> "ConversationStreamBroker":
         broker = cls(conversation_id, request_id)
         broker.status = status
         broker.draft = content or ""
@@ -339,7 +340,7 @@ class ConversationStreamBroker:
         if content is not None:
             values["content"] = content
         if event_type == "answer_failed":
-            values["error_code"] = "request_interrupted" if status == "interrupted" else "chat_internal"
+            values["error_code"] = "request_interrupted" if status == "interrupted" else (error_code or "chat_internal")
         broker._append(event_type, **values)
         broker._accepting = False
         broker.terminal = True

@@ -5,7 +5,7 @@ from time import monotonic
 from ..errors import ForgePilotError
 from .stream import ConversationStreamBroker
 from ..stream_metrics import StreamMetrics
-from .service import chat_tool_route,web_mcp_snapshots
+from .service import WebRetrievalError,chat_tool_route,web_mcp_snapshots
 from ..repository import RepositoryCache
 
 STOP_SUFFIX='\n\n[回答已由用户停止]'
@@ -140,6 +140,16 @@ class ConversationHost:
         broker=self._streams[rid]
         status,content,error='failed','回答未完成，请稍后重试。','chat_internal'
         error_code='chat_internal'
+        failure_message=None
+        web_pending=tool_mode=='web' or bool(snapshots)
+
+        def record_call(record):
+            nonlocal web_pending
+            self.store.record_mcp_call(request['conversation_id'],rid,record)
+            # Chat admission supplies only this request's authorized remote snapshots.
+            if record['status']=='succeeded':
+                web_pending=False
+
         started.set()
         try:
             service=self.chat_factory()
@@ -147,7 +157,7 @@ class ConversationHost:
                 service.bind_repository_cache(self.repository_cache)
             if hasattr(service,'configure_mcp'):
                 service.configure_mcp(snapshots,connection_factory=self.mcp_service.connection_factory,
-                    on_tool_event=lambda record:self.store.record_mcp_call(request['conversation_id'],rid,record))
+                    on_tool_event=record_call)
             history,notice=await self._prepare_context(request,broker.metrics)
             content=await service.answer(history,request['prompt'],request['repository_path'],notice,
                 background=lambda:self.store.memory_background(request['conversation_id'],request['repository_path']),
@@ -158,6 +168,8 @@ class ConversationHost:
         except ForgePilotError as exc:
             error_code=exc.code
             error=error_code
+            if isinstance(exc,WebRetrievalError):
+                failure_message=exc.message
         except Exception:
             error=error_code
         finally:
@@ -185,9 +197,11 @@ class ConversationHost:
                     except ForgePilotError:
                         status,error,error_code='failed','conversation_stream_state','conversation_stream_state'
                 if status=='cancelled':
-                    content=self._partial_content(broker.draft,STOP_SUFFIX,'已停止回答，可以继续提问。')
+                    empty='已停止回答，本轮未联网检索。' if web_pending else '已停止回答，可以继续提问。'
+                    content=self._partial_content(broker.draft,STOP_SUFFIX,empty)
                 elif status=='failed':
-                    content=self._partial_content(broker.draft,FAILURE_SUFFIX,'回答未完成，请稍后重试。')
+                    empty='本轮未联网检索，回答未完成，请稍后重试。' if web_pending else '回答未完成，请稍后重试。'
+                    content=failure_message or self._partial_content(broker.draft,FAILURE_SUFFIX,empty)
                 content=redactor.text(content)
                 persist_started=monotonic()
                 committed=None; persisted_status=None
@@ -258,7 +272,7 @@ class ConversationHost:
                 raise ForgePilotError('conversation_stream_unavailable','回答流当前不可用。')
             broker=ConversationStreamBroker.released_terminal(cid,rid,request['status'],
                 content=message['content'] if message else None,
-                message_id=message['message_id'] if message else None)
+                message_id=message['message_id'] if message else None,error_code=request['error'])
         return broker.subscribe(last_event_id)
 
     async def event_batches(self, cid, rid, last_event_id, *, heartbeat_seconds, idle_seconds):

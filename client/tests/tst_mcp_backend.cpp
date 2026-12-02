@@ -92,9 +92,29 @@ private slots:
         const bool liveModel=phase=="runtime-model" || phase=="runtime-model-restart";
         if(phase=="runtime" || phase=="runtime-restart" || liveModel) {
             auto closeTools=[&] { conversations.closeMcpTools(); return true; };
+            auto visibleAnswer=[&](const QString &content) {
+                std::function<bool(QQuickItem*)> visit=[&](QQuickItem *item) {
+                    if(!item->isVisible()) return false;
+                    if(item->property("readOnly").toBool() && item->property("text").toString()==content) {
+                        const auto bounds=item->mapRectToScene(item->boundingRect());
+                        if(bounds.intersects(window->contentItem()->boundingRect())) return true;
+                    }
+                    for(auto *child:item->childItems()) if(visit(child)) return true;
+                    return false;
+                };
+                return !content.isEmpty() && visit(window->contentItem());
+            };
             if(phase=="runtime-restart" || phase=="runtime-model-restart") {
                 QTRY_VERIFY(!conversations.conversationId().isEmpty() && !conversations.loading());
-                QCOMPARE(conversations.messages()->count(),liveModel ? 2 : 6);
+                QCOMPARE(conversations.messages()->count(),liveModel ? 2 : 8);
+                if(!liveModel) {
+                    const auto last=conversations.messages()->get(7);
+                    QVERIFY(last.value("content").toString().contains("未联网检索"));
+                    QTRY_VERIFY(visibleAnswer(last.value("content").toString()));
+                    conversations.showMcpTools(last.value("request_id").toString());
+                    QTRY_VERIFY(!conversations.mcpToolsLoading()); QVERIFY(conversations.mcpTools().isEmpty());
+                    QVERIFY(closeTools());
+                }
                 conversations.showMcpTools(conversations.messages()->get(1).value("request_id").toString());
                 QTRY_VERIFY(!conversations.mcpToolsLoading()); QCOMPARE(conversations.mcpTools().size(),1);
                 QCOMPARE(conversations.mcpTools().first().toMap().value("tool_name").toString(),QString("tavily-search"));
@@ -112,6 +132,7 @@ private slots:
             QSignalSpy saved(&mcp,&McpController::saved); QVERIFY(click("saveMcpButton")); QTRY_COMPARE(saved.count(),1);
             QVERIFY(click("closeSettingsButton"));
             QVERIFY(conversations.repositoryPath().isEmpty());
+            QVERIFY(choose("chatToolMode",2)); QCOMPARE(conversations.toolMode(),QString("web"));
             QVERIFY(input("conversationPrompt",liveModel
                 ? "这是隔离 MCP 验证。请调用 Search public fixture 搜索 Qt documentation，然后依据实际结果给出两句中文概括。无需项目。"
                 : "联网查询 Qt 文档 fixture")); QVERIFY(click("sendMessageButton"));
@@ -120,6 +141,7 @@ private slots:
             QVERIFY(!find("activeMcpToolsButton")); QVERIFY(!find("messageMcpToolsButton"));
             if(liveModel) QVERIFY(!conversations.messages()->get(1).value("content").toString().isEmpty());
             else QVERIFY(conversations.messages()->get(1).value("content").toString().contains("实际查询"));
+            QTRY_VERIFY(visibleAnswer(conversations.messages()->get(1).value("content").toString()));
             conversations.showMcpTools(conversations.messages()->get(1).value("request_id").toString()); QTRY_VERIFY(!conversations.mcpToolsLoading());
             QCOMPARE(conversations.mcpTools().size(),1);
             const auto sources=conversations.mcpTools().first().toMap().value("sources").toList(); QCOMPARE(sources.size(),1);
@@ -133,6 +155,7 @@ private slots:
             QVERIFY(input("conversationPrompt","失败查询 fixture")); QVERIFY(click("sendMessageButton"));
             QTRY_COMPARE_WITH_TIMEOUT(conversations.messages()->count(),4,12000); QTRY_VERIFY(!conversations.active());
             QCOMPARE(conversations.toolActivity().value("status").toString(),QString("failed"));
+            QTRY_VERIFY(visibleAnswer(conversations.messages()->get(3).value("content").toString()));
             conversations.showMcpTools(conversations.messages()->get(3).value("request_id").toString()); QTRY_VERIFY(!conversations.mcpToolsLoading());
             QCOMPARE(conversations.mcpTools().first().toMap().value("error_code").toString(),QString("mcp_tool_error"));
             QVERIFY(capture("runtime-failure")); QVERIFY(closeTools());
@@ -144,8 +167,29 @@ private slots:
             QTRY_COMPARE(http("POST","/fixture/control").value("business_call_count").toInt(),3);
             QVERIFY(click("stopAnswerButton")); QTRY_COMPARE_WITH_TIMEOUT(conversations.messages()->count(),6,12000);
             QTRY_VERIFY(!conversations.active()); QCOMPARE(conversations.toolActivity().value("status").toString(),QString("cancelled"));
+            QTRY_VERIFY(visibleAnswer(conversations.messages()->get(5).value("content").toString()));
             window->resize(860,640); conversations.showMcpTools(conversations.messages()->get(5).value("request_id").toString()); QTRY_VERIFY(!conversations.mcpToolsLoading());
             QVERIFY(capture("runtime-cancel-small")); QVERIFY(closeTools());
+            QVERIFY(control({{"mode","direct"}}));
+            bool exposed=false;
+            auto *messages=conversations.messages();
+            auto checkDraft=[&] {
+                for(int i=0;i<messages->count();++i)
+                    if(messages->get(i).value("content").toString().contains("UNVERIFIED_WEB_FIXTURE")) exposed=true;
+            };
+            QObject observer;
+            connect(messages,&QAbstractItemModel::rowsInserted,&observer,checkDraft);
+            connect(messages,&QAbstractItemModel::dataChanged,&observer,checkDraft);
+            QVERIFY(input("conversationPrompt","继续联网回答 fixture")); QVERIFY(click("sendMessageButton"));
+            QTRY_COMPARE_WITH_TIMEOUT(messages->count(),8,12000);
+            QTRY_VERIFY(!conversations.active());
+            const auto last=messages->get(7);
+            QVERIFY(last.value("content").toString().contains("未联网检索"));
+            QTRY_VERIFY(visibleAnswer(last.value("content").toString()));
+            QVERIFY(!exposed);
+            conversations.showMcpTools(last.value("request_id").toString());
+            QTRY_VERIFY(!conversations.mcpToolsLoading()); QVERIFY(conversations.mcpTools().isEmpty());
+            QVERIFY(closeTools()); QVERIFY(capture("runtime-unverified"));
             QVERIFY2(warnings.isEmpty(),qPrintable(warnings.join('\n'))); return;
         }
         QVERIFY(click("settingsButton")); QTRY_VERIFY(!mcp.loading()); QVERIFY(click("mcpSettingsTab"));

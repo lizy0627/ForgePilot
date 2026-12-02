@@ -524,10 +524,16 @@ async def test_chat_tool_modes_expose_only_the_selected_tool_classes(peers,datab
     alias=tool_alias(record['server_id'],'search'); peer.records.clear()
     names=[]; request_counts=[]; web_metrics=StreamMetrics(tool_mode='web')
     async def expose(mode,prompt,metrics=None):
-        model=LocalModel([reply('answer')])
+        expects_retrieval = mode == 'web' or mode == 'auto' and ('官网资料' in prompt or '联网' in prompt)
+        model=LocalModel([reply('answer'),reply('still no retrieval')])
         client=ChatService(model,rg_executable=rg_exe,git_executable=git_exe)
         client.configure_mcp(service.snapshots('chat'),connection_factory=create_mcp_connection)
-        try: await client.answer([],prompt,str(cpp_repo),tool_mode=mode,diagnostics=metrics)
+        try:
+            if expects_retrieval:
+                with pytest.raises(ForgePilotError, match='web_not_retrieved'):
+                    await client.answer([],prompt,str(cpp_repo),tool_mode=mode,diagnostics=metrics)
+            else:
+                await client.answer([],prompt,str(cpp_repo),tool_mode=mode,diagnostics=metrics)
         finally: await client.close()
         names.append({tool.name for tool in model.requests[0][1] or []})
         request_counts.append(len(model.requests))
@@ -539,7 +545,7 @@ async def test_chat_tool_modes_expose_only_the_selected_tool_classes(peers,datab
     await expose('auto','检查当前项目配置')
     await expose('auto','检查当前项目并联网搜索最新资料')
     assert names==[set(),{alias},set(READ_TOOLS),set(),{alias},set(READ_TOOLS),set(READ_TOOLS)|{alias}]
-    assert request_counts==[1]*7
+    assert request_counts==[1,2,1,1,2,1,2]
     assert web_metrics.snapshot()['tool_mode']==2 and web_metrics.snapshot()['exposed_tool_count']==1
     assert not peer.records
 
@@ -579,7 +585,7 @@ async def test_web_chat_hides_search_round_and_streams_final_answer(peers, datab
         assert await client.answer([], '请联网搜索', tool_mode='web', on_event=events.append) == '最终'
     finally:
         await client.close()
-    assert len(model.requests) == 2 and model.requests[0][1] is not None and model.requests[1][1] is None
+    assert len(model.requests) == 2 and model.requests[0][1] is not None
     assert [event.text for event in events if event.type == 'content'] == ['最', '终']
     assert len(methods(peer, 'tools/call')) == 1
 

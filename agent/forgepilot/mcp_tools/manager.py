@@ -158,7 +158,13 @@ class MCPManager:
         self.selected = {tool_alias(s.server_id, n): (s, n) for s in self.snapshots for n in s.config.selected_tools}
         self.budget_tools = set(self.selected)
         self.calls = 0
+        self._outcomes = {}
         self.on_tool_event = on_tool_event
+
+    def outcomes_since(self, sequence, allowed_tools):
+        """Final activity for the caller's admitted tools in this request."""
+        return tuple(dict(outcome) for index, (name, outcome) in sorted(self._outcomes.items())
+                     if index > sequence and name in allowed_tools)
 
     def include_legacy_tool(self, name):
         """The explicitly registered CLI compatibility tool shares the same budget."""
@@ -227,24 +233,27 @@ class MCPManager:
         record = {"sequence": reservation.sequence, "tool_call_id": call_id, **self.metadata(name), "status": "running",
                   "arguments_excerpt": plain_excerpt(self.redactor.data(arguments), 1024),
                   "result_excerpt": "", "duration_ms": 0, "error_code": None, "sources": []}
-        self._emit(record)
+        self._emit(name, record)
         try:
             result = preflight_result if preflight_result is not None else await registry.execute(name, arguments)
         except asyncio.CancelledError:
             await self.sessions[self.selected[name][0].server_id].close()
             record.update(status="cancelled", error_code="cancelled", duration_ms=int((perf_counter()-started)*1000))
-            self._emit(record)
+            self._emit(name, record)
             raise
         record.update(status="succeeded" if result.success else "failed", duration_ms=result.duration_ms,
                       result_excerpt=plain_excerpt(result.output or result.error or "", 2048),
                       error_code=result.error.split(":", 1)[0] if result.error else None)
         record["sources"] = result.mcp_sources
-        self._emit(record)
+        self._emit(name, record)
         return result
 
-    def _emit(self, record):
+    def _emit(self, name, record):
         if self.on_tool_event is not None:
             self.on_tool_event(self.redactor.data(record))
+        if record["status"] != "running":
+            outcome = {key: record[key] for key in ("sequence", "status", "error_code")}
+            self._outcomes[record["sequence"]] = (name, outcome)
 
     async def close(self):
         cancelled = False

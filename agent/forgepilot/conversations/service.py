@@ -18,6 +18,7 @@ from .context import MEMORY_RULES, SUMMARY_SYSTEM, with_background
 from ..llm import (AssistantMessage, ContentDelta, ModelClient, StreamFinished,
                   ToolCallDelta, context_size)
 from ..mcp_tools.manager import MCPManager, MCP_RULES
+from ..mcp_tools.records import MAX_CALLS
 from ..stream_metrics import StreamMetrics
 from ..tools.mcp_tools import bounded_output
 from ..policy import LEGACY_ALIASES
@@ -27,6 +28,7 @@ TOOL_RESPONSE_RESERVE = 8_192
 DEFAULT_TOOL_CONCURRENCY = 3
 HISTORY_NOTICE = '\n部分早期完整问答轮次因上下文预算已省略。'
 FINAL_NOTICE = '\n已到请求次数或上下文预算的收尾阶段；未容纳的工具批次没有执行。根据已有证据回答，明确说明省略和未知内容，不再请求工具。'
+WEB_CORRECTION = '\n本轮尚无成功的联网检索记录。请现在调用提供的联网工具检索用户的问题。'
 READ_TOOLS = frozenset({'repository_list_files', 'repository_read_range',
                         'repository_search_text', 'repository_read_cmake_target'})
 CHAT_TOOL_MODES = frozenset({'fast','web','project','auto'})
@@ -59,6 +61,27 @@ class ChatToolRoute:
     mode: str
     project: bool
     web: bool
+
+
+class WebRetrievalError(ForgePilotError):
+    """A retrieval failure with a safe, user-facing explanation."""
+
+
+def _web_retrieval_after_batch(records, previously_retrieved):
+    retrieved=previously_retrieved or any(record['status']=='succeeded' for record in records)
+    failures=[record['error_code'] for record in records if record['status']=='failed']
+    credentials=next((code for code in failures if code in {'mcp_auth','mcp_secret_unavailable'}),None)
+    if credentials or (failures and not retrieved):
+        code=credentials or failures[0] or 'mcp_tool_error'
+        reason={
+            'mcp_auth':'联网服务鉴权失败，请检查服务凭据和权限。',
+            'mcp_secret_unavailable':'无法读取联网服务凭据，请在设置中重新保存凭据。',
+            'mcp_timeout':'联网工具调用超时。',
+            'tool_timeout':'联网工具调用超时。',
+        }.get(code,'联网工具调用失败。')
+        prefix='部分联网检索已完成。' if retrieved else '本轮联网检索未成功。'
+        raise WebRetrievalError(code,prefix+reason)
+    return retrieved
 
 
 def chat_tool_route(mode: str, prompt: str, has_repository: bool) -> ChatToolRoute:
@@ -273,7 +296,8 @@ class ChatService:
             raise ForgePilotError('chat_event_publish','内部回答事件发布失败，本轮已停止。') from None
 
     async def _event_message(self, prepared, specs, segment_id, callback,
-                             diagnostics: StreamMetrics | None = None, defer_content=False):
+                             diagnostics: StreamMetrics | None = None, defer_content=False,
+                             require_tool_call=False):
         await self._publish(callback,ChatAnswerEvent('segment_started',segment_id))
         model_started=monotonic()
         if diagnostics: diagnostics.llm_started()
@@ -284,7 +308,7 @@ class ChatService:
         async def publish_content(chunks):
             for text in chunks:
                 safe_content.append(text)
-                if not defer_content:
+                if not defer_content and not require_tool_call:
                     await self._publish(callback,ChatAnswerEvent('content',segment_id,text=text))
 
         async def feed_content(text):
@@ -323,7 +347,7 @@ class ChatService:
                 raw_content=reply.message.content or ''
                 if raw_content:
                     await feed_content(raw_content)
-                if reply.message.tool_calls:
+                if reply.message.tool_calls or require_tool_call:
                     stream_redactor.discard(); redactor_closed=True
                     raw.pop('content',None)
                     message=self.redactor.data(raw)
@@ -388,8 +412,9 @@ class ChatService:
             if finished=='tool_calls' and not assembled.tool_calls:
                 raise ForgePilotError('llm_protocol','工具完成原因缺少工具调用。')
             message=self.redactor.data(assembled.model_dump(exclude_none=True))
-            if finished=='tool_calls':
+            if finished=='tool_calls' or require_tool_call:
                 stream_redactor.discard(); redactor_closed=True
+                message.pop('content',None)
                 await self._publish(callback,ChatAnswerEvent('segment_discarded',segment_id))
                 return message
             answer=await finish_content(raw_content)
@@ -535,11 +560,19 @@ class ChatService:
             project_available=True
         web_tools=web_search_tools({name:entry for name,entry in self.mcp.selected.items()
                     if getattr(entry[0].config,'transport',None)=='streamable_http'})
+        if route.mode=='web' and not web_tools:
+            raise WebRetrievalError('web_unavailable','本轮未联网检索。当前没有可用的联网工具，请在 MCP 设置中为聊天授权远程工具。')
+        verify_web=not legacy_tools and route.web and bool(web_tools)
+        web_retrieved=False
+        corrected=False
+        tool_batches=0
         allowed_tools=(None if legacy_tools else
             ((READ_TOOLS if project_available else frozenset()) | (web_tools if route.web else set())))
         access_notice='' if legacy_tools else _tool_access_notice(
             route,project_available=project_available,web_tool_count=len(web_tools) if route.web else 0)
-        web_style_notice=('联网问答先调用可用搜索工具，再给出最终回答。最终回答只写结论和必要解释，'
+        web_style_notice=('联网问答须依据本轮成功的联网工具调用。首批结果足够时立即回答；'
+            '只有仍需根据项目读取结果检索，或打开搜索结果中的网页时才使用第二批工具。'
+            '最终回答只写结论和必要解释，'
             '不要展示搜索步骤、原始结果、来源清单、来源链接或引文；用户明确要求来源时，只引用实际返回的来源。'
             if route.web and web_tools else '')
         messages=[{'role':'system','content':CHAT_SYSTEM+'\n'+MCP_RULES+'\n'+MEMORY_RULES+
@@ -554,6 +587,7 @@ class ChatService:
         def outgoing(extra=(), *, closing=False):
             system={**messages[0], 'content':messages[0]['content']
                     +(HISTORY_NOTICE if len(history)<history_length else '')
+                    +(WEB_CORRECTION if corrected and not web_retrieved and not closing else '')
                     +(FINAL_NOTICE if closing else '')}
             # Include redaction expansion and nested JSON escaping in every fit.
             return self.redactor.data(with_background([system,*history,*messages[1:],*extra],current_background))
@@ -569,7 +603,7 @@ class ChatService:
         for request_index in range(8):
             await asyncio.sleep(0)
             current_background=background() if background else {}
-            finishing=finishing or request_index==7 or self.mcp.calls>=8
+            finishing=finishing or request_index==7 or self.mcp.calls>=MAX_CALLS
             available_specs=self.registry.get_specs()
             if allowed_tools is not None:
                 available_specs=[spec for spec in available_specs if spec.name in allowed_tools]
@@ -590,6 +624,9 @@ class ChatService:
             prepared=outgoing(closing=finishing)
             if context_size(prepared,specs)>MAX_CHAT_CONTEXT:
                 raise context_error()
+            needs_retrieval=verify_web and not web_retrieved
+            if needs_retrieval and not specs:
+                raise WebRetrievalError('web_not_retrieved','本轮未联网检索。可用工具批次或上下文预算已用尽。')
             if on_event is None:
                 model_started=monotonic()
                 if diagnostics: diagnostics.llm_started()
@@ -601,9 +638,15 @@ class ChatService:
                 message=self.redactor.data(reply.message.model_dump(exclude_none=True))
             else:
                 message=await self._event_message(prepared,specs,f'segment-{request_index+1}',on_event,
-                    diagnostics,defer_content=bool(route.web and not legacy_tools and specs))
+                    diagnostics,defer_content=bool(route.web and not legacy_tools and specs),
+                    require_tool_call=needs_retrieval)
             calls=message.get('tool_calls') or []
             if not calls:
+                if needs_retrieval:
+                    if corrected:
+                        raise WebRetrievalError('web_not_retrieved','本轮未联网检索。模型未调用已授权的联网工具。')
+                    corrected=True
+                    continue
                 return message.get('content') or '模型未返回回答，请重新提问。'
             if finishing:
                 raise ForgePilotError('step_limit','无工具收尾请求仍返回工具调用，本轮已结束；未执行这些调用。')
@@ -619,8 +662,13 @@ class ChatService:
             target=MAX_CHAT_CONTEXT-TOOL_RESPONSE_RESERVE
             if size(batch,closing=True)>target:
                 target=MAX_CHAT_CONTEXT
+            before_batch=self.mcp.calls
             results=await self._execute_tool_batch(calls,allowed_tools,
                 f'segment-{request_index+1}',on_event,diagnostics)
+            if verify_web:
+                tool_batches+=1
+                records=self.mcp.outcomes_since(before_batch,web_tools)
+                web_retrieved=_web_retrieval_after_batch(records,web_retrieved)
             for index,(call,result) in enumerate(zip(calls,results)):
                 observation=batch[index+1]
                 value=result.model_dump()
@@ -642,7 +690,7 @@ class ChatService:
                     finishing=True
                 observation['content']=json.dumps(fitted,ensure_ascii=False)
             messages.extend(batch)
-            if route.web and not legacy_tools:
+            if not legacy_tools and route.web and (not web_tools or tool_batches>=2):
                 finishing=True
         raise ForgePilotError('step_limit','本轮已达到 8 次模型请求上限，请缩小问题范围后继续提问。')
 

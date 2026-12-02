@@ -49,13 +49,14 @@ def run(root,output_root,*,live_model=False):
             async def chat(self,messages,tools=None):
                 self.calls+=1
                 await asyncio.sleep(.2)
+                if peer.mode=='direct':
+                    return reply('UNVERIFIED_WEB_FIXTURE')
                 if self.calls==1:
                     assert len(tools)==2 and all(set(t.model_dump())=={'name','description','input_schema'} for t in tools)
                     selected=next(t for t in tools if t.description.startswith('Search public fixture'))
                     return reply(calls=[call(selected.name,'{"query":"Qt documentation"}')])
                 result=json.loads(messages[-1]['content'])
                 assert secret not in messages[-1]['content']
-                assert tools is None
                 if result['success']:
                     assert 'TRUNCATED' in result['output']
                     evidence['long_results_sources_retained']=True
@@ -110,10 +111,13 @@ def run(root,output_root,*,live_model=False):
                 with serving(Path(folder),configure=configure,chat_factory=chat_factory) as (url,app,store):
                     qt(url,'runtime-model' if live_model else 'runtime')
                     requests=store._db.execute('SELECT request_id,conversation_id,status,mcp_calls_json FROM conversation_requests ORDER BY created_at').fetchall()
-                    assert len(requests)==(1 if live_model else 3)
-                    assert [r['status'] for r in requests]==(['completed'] if live_model else ['completed','completed','cancelled'])
+                    assert len(requests)==(1 if live_model else 4)
+                    assert [r['status'] for r in requests]==(['completed'] if live_model else ['completed','failed','cancelled','failed'])
                     records=[json.loads(r['mcp_calls_json']) for r in requests]
-                    assert [r[0]['status'] for r in records]==(['succeeded'] if live_model else ['succeeded','failed','cancelled'])
+                    assert [[record['status'] for record in batch] for batch in records]==(
+                        [['succeeded']] if live_model else [['succeeded'],['failed'],['cancelled'],[]])
+                    if not live_model:
+                        assert models[0].calls==2 and models[-1].calls==2
                     assert [r['tool_name'] for r in records[0]]==['tavily-search']
                     assert len(records[0][0]['sources'])==1
                     assert not store.list() and all(c.owner.done() and c.transport.closed for c in clients)

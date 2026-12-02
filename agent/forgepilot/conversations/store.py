@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from ..errors import ForgePilotError
 from ..history_cursor import encode_cursor, decode_cursor
-from ..mcp_tools.records import bounded_records
+from ..mcp_tools.records import MAX_CALLS, bounded_records
 
 HISTORY_CHARS = 32_000
 HISTORY_MESSAGES = 40
@@ -246,11 +246,12 @@ class ConversationStore:
         with self._transaction():
             row=self._db.execute("SELECT * FROM conversation_requests WHERE conversation_id=? AND request_id=? AND mode='chat' AND status='running'",(cid,rid)).fetchone()
             if row is None: return
-            records=json.loads(row['mcp_calls_json'])
             sequence=record['sequence']
-            if not 1<=sequence<=8 or sequence>len(records)+1: return
-            if sequence<=len(records): records[sequence-1]=self.redactor.data(record)
-            else: records.append(self.redactor.data(record))
+            if not 1<=sequence<=MAX_CALLS: return
+            # Another server may finish while an earlier reservation waits for its session.
+            by_sequence={item['sequence']:item for item in json.loads(row['mcp_calls_json'])}
+            by_sequence[sequence]=self.redactor.data(record)
+            records=[by_sequence[key] for key in sorted(by_sequence)]
             self._db.execute('UPDATE conversation_requests SET mcp_calls_json=?,updated_at=? WHERE request_id=?',
                              (bounded_records(records),stamp(),rid))
 

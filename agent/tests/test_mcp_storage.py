@@ -2,6 +2,7 @@
 import sqlite3
 import subprocess
 import sys
+from uuid import uuid4
 
 import pytest
 
@@ -14,6 +15,24 @@ from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION
 from forgepilot.windows_secrets import protect_secrets, unprotect_secrets
 import forgepilot.sqlite_store as sqlite_store
+
+
+def test_chat_call_records_follow_reservations_across_parallel_servers(database):
+    cid = database.create_conversation()["conversation_id"]
+    rid = str(uuid4())
+    database.begin_conversation_request(cid, rid, "chat", "query", "")
+    records = [{"sequence": i, "tool_call_id": f"call-{i}", "server_id": str(uuid4()),
+                "server_name": "server", "tool_name": "search", "status": "running",
+                "arguments_excerpt": "{}", "result_excerpt": "", "duration_ms": 0,
+                "error_code": None, "sources": []} for i in range(1, 4)]
+    records[1]["server_id"] = records[0]["server_id"]
+    for index, status in [(0, "running"), (2, "running"), (2, "succeeded"), (0, "failed"),
+                          (1, "running"), (1, "succeeded")]:
+        database.record_mcp_call(cid, rid, {**records[index], "status": status})
+    history = database.conversation_mcp_tools(cid, rid)
+    assert history["request_id"] == rid
+    assert [(r["tool_call_id"], r["status"]) for r in history["items"]] == [
+        ("call-1", "failed"), ("call-2", "succeeded"), ("call-3", "succeeded")]
 
 
 def test_real_dpapi_roundtrip_current_user_another_process_and_tamper():
