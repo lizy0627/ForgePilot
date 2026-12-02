@@ -33,10 +33,16 @@ function artifactById(model, id) {
 function lines(list) { return list && list.length ? list.join("、") : "无"; }
 function isBootstrap(snapshot) {
     var context = snapshot && snapshot.project_context;
-    return !!context && context.mode === "bootstrap" && context.initial_file_count === 0
-        && typeof context.base_commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(context.base_commit);
+    return !!context && context.mode === "bootstrap";
+}
+function initializationNotice(snapshot) {
+    if (!isBootstrap(snapshot)) return "";
+    var count = snapshot.project_context.initial_file_count;
+    return count ? "新建项目 · 保留 " + count + " 个起步文件" : "新建项目 · 空文件基线";
 }
 function emptyEvidenceText(snapshot) {
+    if (isBootstrap(snapshot) && snapshot.project_context.initial_file_count > 0)
+        return "当前基线仅含起步文件。以下为项目结构与测试方案分析。";
     return isBootstrap(snapshot) ? "当前基线为空，无既有代码证据。以下为项目结构与测试方案分析。"
         : "分析证据为空，请检查分析结果与执行状态。";
 }

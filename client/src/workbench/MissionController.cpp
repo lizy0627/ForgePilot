@@ -442,14 +442,20 @@ void MissionController::creationFailed(quint64 request, int status, const QStrin
     const bool unsupported = status == 404 || status == 405 || (status == 422 && code == "invalid_request");
     const bool refreshChoices = submission.withSkills && (changed || code == "invalid_skill_selection" || unsupported);
     const bool adjustSelection = submission.withSkills && (code == "skill_route_denied" || code == "skill_budget_exceeded");
+    const bool uncertain = submittedPreviewIsCurrent(submission) && m_creationPreview.value("initialization").isObject()
+        && (code == "network_error" || code == "invalid_response" || code == "response_limit" || status >= 500);
     // A skill conflict can occur on either side of the backend's preview claim.
-    if (submittedPreviewIsCurrent(submission) && (changed || (!refreshChoices && !adjustSelection)))
+    if (!uncertain && submittedPreviewIsCurrent(submission) && (changed || (!refreshChoices && !adjustSelection)))
         releaseCreationPreview();
     if (sameDraft) {
-        if (refreshChoices && unsupported)
+        if (uncertain)
+            m_creationError = tr("尚未收到明确的创建结果。保留当前输入并再次提交，可用同一预览找回或创建任务。");
+        else if (refreshChoices && unsupported)
             m_creationError = tr("后端拒绝了含技能的创建请求。请检查输入，重新选择技能或确认按普通任务创建。");
         else if (adjustSelection)
             m_creationError = MissionProtocol::errorMessage(code, status) + tr(" 请调整勾选后重新创建。");
+        else if (code == "baseline_changed" && m_creationPreview.value("initialization").isObject())
+            m_creationError = tr("项目预览已失效。请重新预览目录、分支与暂存内容，核对初始化操作后再创建任务。");
         else if (code == "baseline_approval" || code == "baseline_changed" || code == "build_selection_changed")
             m_creationError = tr("请重新预览基线和构建配置，确认所选改动后再创建任务。") + '\n' + message;
         else

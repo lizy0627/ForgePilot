@@ -12,6 +12,7 @@ struct MissionDraft {
     QString request;
     QString taskType = QStringLiteral("auto");
     bool baselineConfirmed = false;
+    bool initializationConfirmed = false;
     QStringList mcpServerIds;
     bool useRag = false;
 

@@ -81,9 +81,26 @@ bool projectContext(const QJsonValue &value) {
     if (!value.isObject()) return false;
     const auto context = value.toObject();
     static const QRegularExpression hash("^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
-    return only(context, {"mode", "base_commit", "initial_file_count"})
-        && context.value("mode") == "bootstrap" && hash.match(context.value("base_commit").toString()).hasMatch()
-        && integer(context.value("initial_file_count")) && context.value("initial_file_count").toInteger() == 0;
+    if (!only(context, {"mode", "base_commit", "initial_file_count", "initial_file_hashes"})
+        || context.value("mode") != "bootstrap" || !hash.match(context.value("base_commit").toString()).hasMatch()
+        || !integer(context.value("initial_file_count"))) return false;
+    const auto files = context.value("initial_file_hashes");
+    if (files.isUndefined()) return context.value("initial_file_count").toInteger() == 0;
+    const auto hashes = files.toObject();
+    if (!files.isObject() || hashes.size() != context.value("initial_file_count").toInteger()) return false;
+    for (auto it = hashes.begin(); it != hashes.end(); ++it)
+        if (it.key().isEmpty() || it.value().toString().size() != 64 || !MissionProtocol::validHash(it.value())) return false;
+    return true;
+}
+bool initializationPreview(const QJsonObject &plan) {
+    if (!text(plan.value("target_path")) || !nullableText(plan.value("original_branch"))
+        || !strings(plan.value("preserved_files")) || !strings(plan.value("operations"))) return false;
+    const auto kind = plan.value("kind");
+    const auto actions = plan.value("operations").toArray();
+    if (kind == "directory") return plan.value("original_branch").isNull()
+        && actions == QJsonArray{"git_init", "empty_commit"};
+    if (kind == "unborn") return text(plan.value("original_branch")) && actions == QJsonArray{"empty_commit"};
+    return (kind == "starter" || kind == "existing") && actions.isEmpty();
 }
 bool skillIdentity(const QJsonObject &skill) {
     static const QRegularExpression idPattern(QRegularExpression::anchoredPattern("[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}"));
@@ -529,7 +546,11 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
     if (op == "mission.recommendations") return recommendations(o.value("recommendations"));
     if (op == "mission.discard_preview") return o.value("discarded").isBool() && o.value("discarded").toBool();
     if (op == "mission.preview") {
-        if (!text(o.value("base_commit")) || !text(o.value("source_head"))
+        const auto initialization = o.value("initialization");
+        if (!initialization.isUndefined() && !initialization.isNull()
+            && (!initialization.isObject() || !initializationPreview(initialization.toObject()))) return false;
+        const bool firstCommit = !initialization.toObject().value("operations").toArray().isEmpty();
+        if (!text(o.value("base_commit"), firstCommit) || !text(o.value("source_head"), firstCommit)
             || !strings(o.value("baseline_paths")) || !strings(o.value("changed_files"))
             || !o.value("patch").isString()) return false;
         const bool ready = validHash(o.value("preview_token")) && o.value("build").isObject();

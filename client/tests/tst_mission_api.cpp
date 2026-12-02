@@ -63,6 +63,17 @@ private slots:
         const QJsonObject context{{"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}};
         body["project_context"] = context;
         QVERIFY(MissionProtocol::validMission(body));
+        auto starter = context;
+        starter["initial_file_hashes"] = QJsonObject{{"README.md", QString(64, 'a')}};
+        starter["initial_file_count"] = 1;
+        body["project_context"] = starter;
+        QVERIFY(MissionProtocol::validMission(body));
+        starter["initial_file_count"] = 2;
+        body["project_context"] = starter;
+        QVERIFY(!MissionProtocol::validMission(body));
+        starter["initial_file_hashes"] = QJsonObject{{"README.md", QString(64, 'a')}, {".gitignore", "bad"}};
+        body["project_context"] = starter;
+        QVERIFY(!MissionProtocol::validMission(body));
         for (const auto &invalid : {QJsonObject{{"mode", "bootstrap"}},
                 QJsonObject{{"mode", "bootstrap"}, {"base_commit", "HEAD"}, {"initial_file_count", 0}},
                 QJsonObject{{"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", false}},
@@ -71,6 +82,31 @@ private slots:
             body["project_context"] = invalid;
             QVERIFY(!MissionProtocol::validMission(body));
         }
+    }
+    void emptyCommitPreviewRequiresAnInitializationPlan() {
+        const QJsonObject preview{{"preview_token", QString(64, 'b')}, {"base_commit", ""}, {"source_head", ""},
+            {"baseline_paths", QJsonArray{}}, {"changed_files", QJsonArray{}}, {"patch", ""}, {"build", QJsonObject{}}};
+        QVERIFY(!MissionProtocol::validResponse("mission.preview", {}, preview));
+        QJsonObject plan{{"kind", "directory"}, {"target_path", "D:/new"}, {"original_branch", QJsonValue::Null},
+            {"preserved_files", QJsonArray{}}, {"operations", QJsonArray{"git_init", "empty_commit"}}};
+        auto response = preview;
+        response["initialization"] = plan;
+        QVERIFY(MissionProtocol::validResponse("mission.preview", {}, response));
+        plan["kind"] = "unborn"; plan["original_branch"] = "topic";
+        plan["operations"] = QJsonArray{"empty_commit"}; plan["preserved_files"] = QJsonArray{"README.md"};
+        response["initialization"] = plan;
+        QVERIFY(MissionProtocol::validResponse("mission.preview", {}, response));
+        plan["operations"] = QJsonArray{"unsupported"};
+        response["initialization"] = plan;
+        QVERIFY(!MissionProtocol::validResponse("mission.preview", {}, response));
+        plan["kind"] = "starter"; plan["operations"] = QJsonArray{};
+        response["initialization"] = plan;
+        QVERIFY(!MissionProtocol::validResponse("mission.preview", {}, response));
+        response["base_commit"] = QString(40, 'c'); response["source_head"] = QString(40, 'c');
+        QVERIFY(MissionProtocol::validResponse("mission.preview", {}, response));
+        plan["kind"] = "existing"; plan["preserved_files"] = QJsonArray{"main.cpp"};
+        response["initialization"] = plan;
+        QVERIFY(MissionProtocol::validResponse("mission.preview", {}, response));
     }
     void cmakeSourceDirIsRepositoryRelative() {
         const QJsonObject preview{{"repository_path", "D:/repo"}};

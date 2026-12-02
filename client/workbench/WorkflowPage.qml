@@ -248,7 +248,7 @@ Item {
                 }
                 Label {
                     objectName: "missionInitializationNotice"; visible: W.isBootstrap(root.mission.snapshot)
-                    text: "空仓库：将创建新项目"; color: Theme.accent; Layout.fillWidth: true
+                    text: W.initializationNotice(root.mission.snapshot); color: Theme.accent; Layout.fillWidth: true
                     wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                 }
             }

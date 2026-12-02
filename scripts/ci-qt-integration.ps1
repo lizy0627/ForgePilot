@@ -36,6 +36,7 @@ $cases = @(
     @{ name = 'mcp management'; args = @('--mcp') },
     @{ name = 'mcp runtime'; args = @('--mcp-runtime') },
     @{ name = 'workbench plan'; runner = 'client\tests\run_workbench_plan_integration.py'; args = @() },
+    @{ name = 'project start'; runner = 'client\tests\run_project_start_integration.py'; args = @() },
     @{ name = 'mission skills'; runner = 'client\tests\run_mission_skills_integration.py'; args = @() }
 )
 if ($Only -and $Only -notin @($cases | ForEach-Object { $_.name })) {

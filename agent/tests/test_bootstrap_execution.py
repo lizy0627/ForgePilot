@@ -59,12 +59,7 @@ class CalculatorAnalysis(BootstrapProvider):
         return reply(json.dumps(content), usage=response.usage)
 
 
-@asynccontextmanager
-async def calculator_mission(tmp_path, git_exe, rg_exe, *, files=None, repair=()):
-    root = repository(tmp_path, git_exe)
-    original_head = git(git_exe, root, "rev-parse", "HEAD").decode().strip()
-    manager = WorkspaceManager(tmp_path / "controlled", git_executable=git_exe)
-    events = SqliteEventStore(tmp_path / "missions.sqlite3", artifact_root=tmp_path / "artifacts", workspace_backend=manager)
+def calculator_models(files=None, repair=()):
     review = review_response()
     review_content = json.loads(review.message.content)
     review_content["test_review"] = "Public CTest covers addition; Protected Oracle was not configured or run"
@@ -81,6 +76,16 @@ async def calculator_mission(tmp_path, git_exe, rg_exe, *, files=None, repair=()
                            provider_factory=lambda profile, _: providers[profile.profile_id])
     build_config = BuildConfig(executable(None, "cmake"), executable(None, "ctest"),
         generator="Visual Studio 17 2022", architecture="x64", configuration="Debug")
+    return providers, gateway, build_config
+
+
+@asynccontextmanager
+async def calculator_mission(tmp_path, git_exe, rg_exe, *, files=None, repair=()):
+    root = repository(tmp_path, git_exe)
+    original_head = git(git_exe, root, "rev-parse", "HEAD").decode().strip()
+    manager = WorkspaceManager(tmp_path / "controlled", git_executable=git_exe)
+    events = SqliteEventStore(tmp_path / "missions.sqlite3", artifact_root=tmp_path / "artifacts", workspace_backend=manager)
+    providers, gateway, build_config = calculator_models(files, repair)
     commands = []
 
     async def real_process(argv, cwd, **kwargs):

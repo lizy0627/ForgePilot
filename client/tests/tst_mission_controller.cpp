@@ -445,6 +445,42 @@ private slots:
         QTRY_COMPARE(f.discardedPreviews, QStringList{token});
         QCOMPARE(f.posts("/missions"), 0);
     }
+    void droppedCreateResponseCanBeRetriedWithTheSameConfirmation()
+    {
+        Fixture fixture;
+        const QString token(64, 'd');
+        QList<QJsonObject> creations;
+        fixture.intercept = [&](const Request &request) {
+            if (request.path == "/api/v2/missions/preview") {
+                auto preview = sourcePreview(token);
+                preview["base_commit"] = ""; preview["source_head"] = "";
+                preview["initialization"] = QJsonObject{{"kind", "directory"}, {"original_branch", QJsonValue::Null},
+                    {"target_path", "D:/new"}, {"preserved_files", QJsonArray{}}, {"operations", QJsonArray{"git_init", "empty_commit"}}};
+                Source::json(request, preview);
+                return true;
+            }
+            if (request.method != "POST" || request.path != "/api/v2/missions") return false;
+            creations.append(request.body);
+            if (creations.size() == 1) request.socket->disconnectFromHost();
+            else Source::json(request, fixture.current, 202);
+            return true;
+        };
+        MissionController controller;
+        controller.setBaseUrl(fixture.source.url());
+        const QVariantMap form{{"repositoryPath", "D:/new"}, {"request", "create calculator"}, {"initializationConfirmed", true}};
+        controller.previewDraft(form);
+        QTRY_VERIFY(controller.creationReady());
+        controller.submitDraft(form);
+        QTRY_VERIFY(!controller.busy() && !controller.creationError().isEmpty());
+        QCOMPARE(creations.size(), 1);
+        QVERIFY(controller.creationReady());
+        QCOMPARE(controller.creationPreview().value("preview_token").toString(), token);
+        controller.submitDraft(form);
+        QTRY_COMPARE(controller.taskId(), A);
+        QCOMPARE(creations.size(), 2);
+        QCOMPARE(creations.first(), creations.last());
+        QCOMPARE(creations.first().value("initialization_confirmed"), QJsonValue(true));
+    }
     void creationPreviewInvalidationDisposesLateResultsAndRequiresReconfirmation_data()
     {
         QTest::addColumn<QString>("conflictCode");

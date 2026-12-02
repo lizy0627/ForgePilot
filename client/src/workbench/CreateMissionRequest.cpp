@@ -120,6 +120,7 @@ MissionDraft MissionDraft::fromForm(const QVariantMap &form)
     draft.request = form.value("request").toString().trimmed();
     draft.taskType = form.value("taskType", draft.taskType).toString();
     draft.baselineConfirmed = form.value("baselineConfirmed").toBool();
+    draft.initializationConfirmed = form.value("initializationConfirmed").toBool();
     draft.mcpServerIds = form.value("mcpServerIds").toStringList();
     draft.useRag = form.value("useRag").toBool();
     return draft;
@@ -143,6 +144,7 @@ QJsonObject MissionDraft::createRequest(const QString &previewToken) const
     body.insert("task_type", taskType);
     if (!previewToken.isEmpty()) body.insert("preview_token", previewToken);
     body.insert("baseline_confirmed", baselineConfirmed);
+    if (initializationConfirmed) body.insert("initialization_confirmed", true);
     body.insert("mcp_server_ids", QJsonArray::fromStringList(mcpServerIds));
     body.insert("use_rag", useRag);
     return body;

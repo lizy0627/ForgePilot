@@ -32,12 +32,12 @@ Controls.Panel {
           + "\n当前目标提交：" + preview.current_target_commit
           + "\n合并前提交：" + preview.parent_commit
           + "\n预期合并提交：" + preview.delivery_commit
-          + "\n目标工作区干净：" + (preview.target_clean ? "是" : "否")
+          + "\n目标与确认的基线一致：" + (preview.target_clean ? "是" : "否")
           + (preview.reason ? "\n原因：" + preview.reason : "")
         : "目标：" + (preview.target_branch || mission.delivery.previewTarget || "默认交付目标")
         + "\n任务提交：" + (preview.head_commit || "—")
         + "\n目标提交：" + (preview.target_commit || "—")
-        + "\n目标干净：" + (preview.target_clean ? "是" : "否")
+        + "\n目标与确认的基线一致：" + (preview.target_clean ? "是" : "否")
         + " · 验证匹配：" + (preview.validated ? "是" : "否")
         + "\n当前修订：" + mission.revision
     readonly property string resultDetails: result.outcome

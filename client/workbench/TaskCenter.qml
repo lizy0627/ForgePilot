@@ -16,6 +16,24 @@ Rectangle {
     readonly property string draftRepositoryPath: repositoryInput.text.trim()
     readonly property string draftTaskType: ["auto", "bug_fix", "feature"][kind.currentIndex] || "auto"
     readonly property bool hasCmakePreset: mission.creationReady && mission.creationPreview.build?.source === "preset"
+    readonly property var initialization: mission.creationReady ? mission.creationPreview.initialization || null : null
+    readonly property bool requiresInitialization: !!initialization && initialization.operations.length > 0
+    readonly property var preservedFiles: initialization ? initialization.preserved_files : []
+    function baselineSummary() {
+        if (!mission.creationReady) return "请预览项目目录，核对基线、文件和构建配置。"
+        var baseline = "实际基线：HEAD " + mission.creationPreview.base_commit
+        var selected = baselinePaths.length ? " + " + baselinePaths.length + " 个选定文件" : "（不纳入未提交改动）"
+        if (!initialization) return baseline + selected
+        var branch = initialization.original_branch || (initialization.kind === "directory" ? "无" : "分离的 HEAD")
+        var files = preservedFiles.length > 8 ? preservedFiles.length + " 个（见完整清单）" : preservedFiles.join("、") || "无"
+        var actions = initialization.operations.map(function(action) {
+            return action === "git_init" ? "创建 Git 仓库" : "创建首个空提交，保留暂存内容"
+        }).join("，然后")
+        var lines = ["目标目录：" + initialization.target_path, "原分支：" + branch,
+                     "保留文件：" + files, "初始化操作：" + (actions || "无需初始化")]
+        if (!actions) lines.push(initialization.kind === "existing" ? baseline + selected : baseline)
+        return lines.join("\n")
+    }
     property bool formReady: false
     property string committedRepositoryPath: ""
     property var ragOverride: null
@@ -44,6 +62,7 @@ Rectangle {
             baseRef: "HEAD",
             baselinePaths: baselinePaths,
             baselineConfirmed: baselineConfirmation.checked,
+            initializationConfirmed: requiresInitialization && initializationConfirmation.checked,
             taskType: draftTaskType,
             mcpServerIds: selectedMcpIds,
             useRag: useRag.checked
@@ -65,6 +84,7 @@ Rectangle {
         function onBaseUrlChanged() { root.updateRecommendations() }
         function onCreationChanged() {
             if (baselineConfirmation && !root.mission.creationReady) baselineConfirmation.checked = false
+            if (initializationConfirmation && !root.mission.creationReady) initializationConfirmation.checked = false
             if (root.mission.creationReady && root.mission.previewCmakeSourceDir)
                 root.cmakeSourceDir = root.mission.previewCmakeSourceDir
         }
@@ -113,7 +133,7 @@ Rectangle {
         updateRecommendations()
     }
     FolderDialog {
-        id: folder; title: "选择任务仓库"; options: FolderDialog.DontUseNativeDialog
+        id: folder; title: "选择项目目录"; options: FolderDialog.DontUseNativeDialog
         onAccepted: {
             repositoryInput.text = root.mission.localPath(selectedFolder)
             root.commitRepository(repositoryInput.text.trim())
@@ -145,7 +165,7 @@ Rectangle {
             Label {
                 visible: root.composerMode
                 Layout.fillWidth: true
-                text: "描述目标并选择工作仓库，预览基线后即可创建任务。"
+                text: "选择已有工程或新项目目录。预览会列出任务基线与需要确认的初始化操作。"
                 color: Theme.secondary
                 wrapMode: Text.WrapAnywhere
             }
@@ -153,7 +173,7 @@ Rectangle {
                 id: contextPreview
                 objectName: "missionContextPreview"
                 visible: !root.composerMode || !!root.selectedContext
-                text: root.selectedContext || "创建任务仅使用下方文本与仓库路径。"
+                text: root.selectedContext || "创建任务时将使用下方目标与项目目录。"
                 color: Theme.secondary; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere
                 maximumLineCount: 3; elide: Text.ElideRight; textFormat: Text.PlainText
                 font.pixelSize: Theme.fontSizeSm
@@ -201,7 +221,7 @@ Rectangle {
                     Label {
                         visible: root.composerMode
                         Layout.topMargin: Theme.spaceXs
-                        text: "工作仓库"
+                        text: "项目目录"
                         color: Theme.text
                         font.weight: Font.DemiBold
                     }
@@ -212,8 +232,8 @@ Rectangle {
                         Controls.AppTextField {
                             id: repositoryInput; objectName: "missionRepositoryInput"
                             Layout.fillWidth: true; Layout.minimumWidth: 0
-                            placeholderText: "本地仓库绝对路径"
-                            Accessible.name: "仓库路径"
+                            placeholderText: "工程、空目录或起步仓库的绝对路径"
+                            Accessible.name: "项目目录"
                             onTextChanged: {
                                 root.resetBaseline()
                                 if (!activeFocus) root.commitRepository(text.trim())
@@ -222,7 +242,7 @@ Rectangle {
                         }
                         Controls.ActionButton {
                             objectName: "missionBrowseRepository"
-                            text: "选择仓库"; icon.source: Theme.icon("folder"); Layout.fillWidth: !root.composerMode
+                            text: "选择目录"; icon.source: Theme.icon("folder"); Layout.fillWidth: !root.composerMode
                             flat: root.composerMode; horizontalPadding: Theme.spaceSm
                             onClicked: folder.open()
                         }
@@ -413,9 +433,30 @@ Rectangle {
                         objectName: "missionBaselineSummary"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                         visible: !root.composerMode || root.mission.creationReady
                         color: Theme.secondary
-                        text: root.mission.creationReady
-                            ? "实际基线：HEAD " + root.mission.creationPreview.base_commit + (root.baselinePaths.length ? " + " + root.baselinePaths.length + " 个选定文件" : "（不纳入未提交改动）")
-                            : "默认基线：HEAD。请先预览实际提交、文件选择和构建配置。"
+                        text: root.baselineSummary()
+                    }
+                    Controls.LongText {
+                        objectName: "missionPreservedFiles"; visible: root.preservedFiles.length > 8
+                        Layout.fillWidth: true; title: "保留文件完整清单"; text: root.preservedFiles.join("\n")
+                        maximumHeight: 180
+                    }
+                    Label {
+                        objectName: "missionInitializationWarning"
+                        visible: root.requiresInitialization
+                        Layout.fillWidth: true; color: Theme.warning; wrapMode: Text.WrapAnywhere
+                        text: "确认初始化并创建任务后，即使取消后续编码，目标目录中的初始提交仍会保留。"
+                    }
+                    Controls.AppCheckBox {
+                        id: initializationConfirmation; objectName: "missionInitializationConfirmation"
+                        text: "我确认在上述目录执行初始化"
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        visible: root.requiresInitialization; enabled: !root.mission.busy
+                    }
+                    Controls.ActionButton {
+                        objectName: "missionCancelPreviewButton"
+                        text: "取消预览"; flat: true
+                        visible: root.mission.creationReady; enabled: !root.mission.busy
+                        onClicked: root.mission.invalidateCreationPreview(true)
                     }
                     Label {
                         visible: !!root.mission.creationError; objectName: "missionCreationError"
@@ -478,11 +519,12 @@ Rectangle {
                     }
                     Controls.ActionButton {
                         objectName: "missionCreateButton"
-                        text: root.mission.busy ? "创建中…" : "创建 Agent 任务"
+                        text: root.mission.busy ? "创建中…" : root.requiresInitialization ? "初始化并创建任务" : "创建 Agent 任务"
                         visible: !root.composerMode || root.mission.creationReady
                         highlighted: true; Layout.fillWidth: parent.columns === 1
                         enabled: !root.mission.busy && root.mission.creationReady && !!requestInput.text.trim()
                             && !!repositoryInput.text.trim() && (!root.baselinePaths.length || baselineConfirmation.checked)
+                            && (!root.requiresInitialization || initializationConfirmation.checked)
                         onClicked: root.submitMission()
                     }
                 }

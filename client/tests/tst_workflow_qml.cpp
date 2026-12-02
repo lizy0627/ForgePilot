@@ -409,17 +409,20 @@ class WorkflowQmlTests : public QObject {
 private slots:
     void initializationAnalysisAndFailureDetails_data()
     {
-        QTest::addColumn<bool>("bootstrap");
-        QTest::newRow("bootstrap") << true;
-        QTest::newRow("legacy") << false;
+        QTest::addColumn<int>("initialFiles");
+        QTest::newRow("bootstrap") << 0;
+        QTest::newRow("starter") << 1;
+        QTest::newRow("legacy") << -1;
     }
     void initializationAnalysisAndFailureDetails()
     {
-        QFETCH(bool, bootstrap);
+        QFETCH(int, initialFiles);
         Fixture fixture;
-        if (bootstrap) fixture.mission["project_context"] = QJsonObject{
-            {"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}};
-        else fixture.mission.remove("project_context");
+        if (initialFiles >= 0) {
+            QJsonObject context{{"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", initialFiles}};
+            if (initialFiles) context["initial_file_hashes"] = QJsonObject{{"README.md", QString(64, 'a')}};
+            fixture.mission["project_context"] = context;
+        } else fixture.mission.remove("project_context");
         const QString summary = "项目结构建议\n来源一：创建 CMake 项目\n来源二：注册加法测试";
         auto items = fixture.artifacts.value("items").toArray();
         for (int i = 0; i < items.size(); ++i) {
@@ -435,10 +438,12 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
         auto *notice = ui.find("missionInitializationNotice"); QVERIFY(notice);
-        QCOMPARE(notice->isVisible(), bootstrap);
+        QCOMPARE(notice->isVisible(), initialFiles >= 0);
+        if (initialFiles > 0) QVERIFY(notice->property("text").toString().contains("1 个起步文件"));
         QVERIFY(ui.expandStage("analysis")); QVERIFY(ui.chooseNode("root_cause_analysis"));
         QTRY_VERIFY(showsText(ui.find("workflowDetails"), summary));
-        QVERIFY(showsText(ui.find("workflowDetails"), bootstrap
+        QVERIFY(showsText(ui.find("workflowDetails"), initialFiles > 0
+            ? "当前基线仅含起步文件。以下为项目结构与测试方案分析。" : initialFiles == 0
             ? "当前基线为空，无既有代码证据。以下为项目结构与测试方案分析。"
             : "分析证据为空，请检查分析结果与执行状态。"));
         auto failed = nodeResult({});
@@ -2446,6 +2451,98 @@ print(json.dumps(result))
         QFile receipt(qEnvironmentVariable("FORGEPILOT_SKILLS_RECEIPT"));
         QVERIFY(!ui.missions.taskId().isEmpty() && receipt.open(QIODevice::WriteOnly));
         QCOMPARE(receipt.write(ui.missions.taskId().toUtf8()), ui.missions.taskId().size());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void realWorkbenchProjectStart()
+    {
+        const auto url = qEnvironmentVariable("FORGEPILOT_START_URL");
+        if (url.isEmpty()) QSKIP("Run the project-start desktop integration with a local Mission backend");
+        const auto mode = qEnvironmentVariable("FORGEPILOT_START_MODE");
+        const auto path = qEnvironmentVariable("FORGEPILOT_START_REPO");
+        QVERIFY(QStringList({"directory", "starter", "unborn", "existing"}).contains(mode));
+        const bool needsCommit = mode == "directory" || mode == "unborn";
+        Ui ui{QUrl(url)};
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.find("missionRequestInput")->setProperty("text", "用 C++ 和 CMake 创建命令行计算器，注册并运行 CTest。");
+        ui.find("missionRepositoryInput")->setProperty("text", path);
+        QVERIFY(ui.click("missionPreviewButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(ui.missions.creationReady() || !ui.missions.creationError().isEmpty(), 30000);
+        QVERIFY2(ui.missions.creationReady(), qPrintable(ui.missions.creationError()));
+        const auto firstPreview = ui.missions.creationPreview();
+        const auto plan = firstPreview.value("initialization").toMap();
+        auto *confirm = ui.find("missionInitializationConfirmation");
+        auto *create = ui.find("missionCreateButton");
+        QVERIFY(confirm && create);
+        QCOMPARE(confirm->isVisible(), needsCommit);
+        QCOMPARE(plan.value("kind").toString(), mode);
+        const auto summary = ui.find("missionBaselineSummary")->property("text").toString();
+        QVERIFY(summary.contains(plan.value("target_path").toString()));
+        for (const auto &file : plan.value("preserved_files").toStringList())
+            QVERIFY2(summary.contains(file), qPrintable(file));
+        if (mode == "existing") QVERIFY(summary.contains("实际基线：HEAD"));
+        if (mode != "directory") QVERIFY(summary.contains(plan.value("original_branch").toString()));
+        if (mode == "directory") {
+            QVERIFY(!QFileInfo::exists(path + "/.git"));
+            QVERIFY(!create->isEnabled());
+            QVERIFY(ui.click(confirm));
+            QVERIFY(ui.click("missionCancelPreviewButton"));
+            QTRY_VERIFY(!ui.missions.creationReady());
+            QVERIFY(!QFileInfo::exists(path + "/.git"));
+            QVERIFY(ui.click("missionPreviewButton"));
+            QTRY_VERIFY_WITH_TIMEOUT(ui.missions.creationReady(), 30000);
+            QVERIFY(!QFileInfo::exists(path + "/.git"));
+        }
+        if (needsCommit) {
+            QVERIFY(!confirm->property("checked").toBool());
+            QVERIFY(!create->isEnabled());
+            QVERIFY(ui.find("missionInitializationWarning")->isVisible());
+            QVERIFY(ui.click(confirm));
+        }
+        QTRY_VERIFY(create->isEnabled());
+        QVERIFY(ui.click(create));
+        QTRY_VERIFY_WITH_TIMEOUT(!ui.missions.taskId().isEmpty() || !ui.missions.creationError().isEmpty(), 30000);
+        QVERIFY2(!ui.missions.taskId().isEmpty(), qPrintable(ui.missions.creationError()));
+        QJsonObject receipt{{"task_id", ui.missions.taskId()}, {"preview", QJsonObject::fromVariantMap(firstPreview)}};
+        if (mode == "directory") {
+            QFile head(path + "/.git/HEAD");
+            QVERIFY(head.open(QIODevice::ReadOnly));
+            const auto ref = head.readAll().trimmed();
+            QVERIFY(ref.startsWith("ref: refs/heads/"));
+            const auto branch = QString::fromUtf8(ref.sliced(QByteArrayLiteral("ref: refs/heads/").size()));
+            QTRY_VERIFY_WITH_TIMEOUT(ui.missions.approval()->available() || ui.missions.status() == "failed", 60000);
+            QVERIFY2(ui.missions.approval()->available(), qPrintable(ui.missions.error()));
+            QVERIFY(ui.click("workflowAttentionButton"));
+            QTRY_VERIFY(ui.find("missionApproveButton") && ui.find("missionApproveButton")->isEnabled());
+            QVERIFY(ui.click("missionApproveButton"));
+            QTRY_VERIFY_WITH_TIMEOUT(ui.missions.status() == "succeeded" || ui.missions.status() == "failed", 150000);
+            QCOMPARE(ui.missions.status(), QString("succeeded"));
+            QTRY_VERIFY(ui.missions.synchronized());
+            if (auto *close = ui.find("workflowDetailsClose"); close && close->isVisible())
+                QVERIFY(ui.click(close));
+            // The delivery stage selects its single node. The final SSE refresh can
+            // replace the stage delegate while the viewport is scrolling to it.
+            QTRY_VERIFY_WITH_TIMEOUT([&] {
+                if (auto *mode = ui.find("missionDeliveryMode"); mode && mode->isVisible()) return true;
+                auto *stage = ui.find("workflowStage", "stageId", "delivery");
+                if (stage && stage->isVisible()) ui.click(stage);
+                return false;
+            }(), 10000);
+            ui.find("missionDeliveryMode")->setProperty("currentIndex", 3);
+            ui.find("missionDeliveryTarget")->setProperty("text", branch);
+            QVERIFY(ui.click("missionDeliveryPreviewButton"));
+            QTRY_VERIFY_WITH_TIMEOUT(ui.missions.delivery()->canConfirm(), 20000);
+            QCOMPARE(ui.missions.delivery()->preview().value("target_branch").toString(), branch);
+            QVERIFY(ui.click("missionDeliveryConfirmButton"));
+            QTRY_VERIFY(ui.find("missionDeliveryDialogConfirmButton"));
+            QVERIFY(ui.click("missionDeliveryDialogConfirmButton"));
+            QTRY_COMPARE_WITH_TIMEOUT(ui.missions.delivery()->result().value("mode").toString(), QString("squash"), 30000);
+            receipt["delivery"] = QJsonObject::fromVariantMap(ui.missions.delivery()->result());
+        }
+        receipt["status"] = ui.missions.status();
+        QFile file(qEnvironmentVariable("FORGEPILOT_UI_OUTPUT") + "/" + mode + ".json");
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(QJsonDocument(receipt).toJson()) > 0);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void realWorkbenchPlanDecision_data()
