@@ -1591,13 +1591,14 @@ private slots:
     }
     void conversationControllerStreamsThrottleDiscardAndReplace() {
         Source source; Request stream; bool running=true;
+        const auto answer = QString(1000, 'x') + '!';
         auto detail=[&] {
             QJsonObject request{{"conversation_id",A},{"request_id",B},{"mode","chat"},
                 {"status",running?"running":"completed"},{"task_id",QJsonValue::Null},{"context_notice",""}};
             QJsonArray messages{QJsonObject{{"message_id",1},{"conversation_id",A},{"request_id",B},
                 {"role","user"},{"content","question"}}};
             if(!running) messages.append(QJsonObject{{"message_id",2},{"conversation_id",A},{"request_id",B},
-                {"role","assistant"},{"content",QString(1000,'x')}});
+                {"role","assistant"},{"content",answer}});
             return QJsonObject{{"conversation_id",A},{"title","stream"},{"messages",messages},{"next_before",0},
                 {"context_notice",""},{"last_request",request},{"active_request",running?QJsonValue(request):QJsonValue::Null}};
         };
@@ -1628,12 +1629,21 @@ private slots:
             deltas+=conversationSse(revision,"answer_delta",{{"segment_id","s2"},{"previous_revision",revision-1},{"text","x"}});
         stream.socket->write(deltas); QTRY_COMPARE_WITH_TIMEOUT(controller.messages()->get(1).value("content").toString().size(),1000,5000);
         QVERIFY2(updates.size()<=4,qPrintable(QString("1000 deltas caused %1 model updates").arg(updates.size())));
+        updates.clear();
+        const auto beforeCommit = controller.uiModelUpdates();
+        // The last delta and commit arrive before the 40 ms flush. A replay follows the commit.
+        stream.socket->write(conversationSse(1009,"answer_delta",{{"segment_id","s2"},{"previous_revision",1008},{"text","!"}})
+            +conversationSse(1010,"answer_segment_committed",{{"segment_id","s2"},{"content",answer}})
+            +conversationSse(1010,"answer_snapshot",{{"segment_id","s2"},{"content",answer},{"status","streaming"},{"terminal",false}}));
+        QTRY_COMPARE(controller.messages()->get(1).value("revision").toInt(),1010);
+        QCOMPARE(controller.messages()->get(1).value("content").toString(), answer);
+        QCOMPARE(updates.size(), 1);
+        QCOMPARE(controller.uiModelUpdates() - beforeCommit, updates.size());
         running=false;
-        stream.socket->write(conversationSse(1009,"answer_segment_committed",{{"segment_id","s2"},{"content",QString(1000,'x')}})
-            +conversationSse(1010,"answer_completed",{{"segment_id","s2"},{"content",QString(1000,'x')},{"message_id",2}}));
+        stream.socket->write(conversationSse(1011,"answer_completed",{{"segment_id","s2"},{"content",answer},{"message_id",2}}));
         QTRY_COMPARE_WITH_TIMEOUT(controller.messages()->count(),2,5000);
         QTRY_COMPARE(controller.messages()->get(1).value("message_id").toLongLong(),qint64(2));
-        QCOMPARE(controller.messages()->get(1).value("content").toString(),QString(1000,'x'));
+        QCOMPARE(controller.messages()->get(1).value("content").toString(),answer);
         QVERIFY(!controller.messages()->get(1).value("streaming").toBool());
     }
     void protocolAcceptsAllPublicEvents() {

@@ -148,7 +148,6 @@ private:
     QTimer m_poll;
     QTimer m_streamFlush;
     RecordListModel m_messages;
-    QMap<qint64,QVariantMap> m_rows;
     QHash<QString,ChatApi::Message> m_pending;
     QSet<QString> m_sending;
     QSet<QString> m_deleted,m_removing;

@@ -13,6 +13,8 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int,QByteArray> roleNames() const override { return {{Qt::UserRole+1,"record"}}; }
     void upsert(const QString &key, const QVariantMap &record);
+    // Merge full records by ascending numeric id. Unkeyed presentation rows stay at the end.
+    void mergePage(const QMap<qint64,QVariantMap> &page, const QString &idField);
     bool remove(const QString &key);
     void clear();
     Q_INVOKABLE QVariantMap get(int row) const;

@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJSValue>
 #include <QQmlApplicationEngine>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSaveFile>
@@ -419,6 +420,101 @@ struct Ui {
 class WorkflowQmlTests : public QObject {
     Q_OBJECT
 private slots:
+    void longConversationUpdatesAndPaging_data()
+    {
+        QTest::addColumn<int>("anchorIndex");
+        QTest::newRow("top") << 0;
+        QTest::newRow("middle") << 12;
+    }
+    void longConversationUpdatesAndPaging()
+    {
+        QFETCH(int, anchorIndex);
+        constexpr int pageSize = 50;
+        constexpr int latest = 500;
+        QString edited;
+        int newest = latest;
+        Fixture fixture;
+        ChatAdmissionFixture chat;
+        fixture.intercept = [&](const Request &r) {
+            if (!r.path.startsWith("/api/v1/conversations/" + A.toUtf8())) return chat.handle(r);
+            const auto before = QUrlQuery(QUrl::fromEncoded(r.path)).queryItemValue("before").toInt();
+            const int end = before ? before - 1 : newest;
+            const int start = end - pageSize + 1;
+            QJsonArray messages;
+            for (int id = start; id <= end; ++id) {
+                const auto content = QString("Message %1 ").arg(id).repeated(1 + id % 14);
+                messages.append(QJsonObject{{"message_id", id}, {"role", id % 2 ? "user" : "assistant"},
+                    {"content", id == latest && !edited.isEmpty() ? edited : content}});
+            }
+            Source::json(r, {{"conversation_id", A}, {"messages", messages}, {"next_before", start > 1 ? start : 0}});
+            return true;
+        };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        auto *model = ui.conversations.messages();
+        QTRY_COMPARE(model->count(), pageSize);
+        auto *panel = ui.find("conversationView");
+        auto *view = ui.find("conversationMessages");
+        auto *prompt = ui.find("conversationPrompt");
+        QVERIFY(panel && view && prompt);
+        prompt->setProperty("text", "unsent draft");
+        panel->setProperty("followLatest", false);
+        for (int count = 2 * pageSize; count < latest; count += pageSize) {
+            ui.conversations.refresh(true);
+            QTRY_COMPARE(model->count(), count);
+        }
+        auto eval = [&](const QString &code) {
+            QQmlExpression expression(qmlContext(view), view, code);
+            const auto value = expression.evaluate();
+            if (expression.hasError()) qWarning() << expression.error();
+            return value;
+        };
+        if (anchorIndex) {
+            eval(QString("positionViewAtIndex(%1, ListView.Beginning); contentY += 9; forceLayout()").arg(anchorIndex));
+        } else {
+            eval("positionViewAtBeginning(); forceLayout()");
+        }
+        const auto anchorY = eval(QString("itemAtIndex(%1).y - contentY").arg(anchorIndex)).toReal();
+        QSignalSpy updates(model, &QAbstractItemModel::dataChanged);
+        QSignalSpy inserts(model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy resets(model, &QAbstractItemModel::modelReset);
+        edited = "edited message";
+        ui.conversations.refresh();
+        QTRY_COMPARE(model->get(model->count() - 1).value("content").toString(), edited);
+        const int editNotifications = updates.count();
+        ui.conversations.refresh();
+        QTRY_VERIFY(!ui.conversations.loading());
+        const int repeatNotifications = updates.count() - editNotifications;
+        ui.conversations.refresh(true);
+        QTRY_COMPARE(model->count(), latest);
+        eval("forceLayout()");
+        const auto anchorExpression = QString("itemAtIndex(%1) ? itemAtIndex(%1).y - contentY : undefined")
+            .arg(anchorIndex + pageSize);
+        QVariant newY;
+        const bool anchorRestored = QTest::qWaitFor([&] {
+            newY = eval(anchorExpression);
+            return newY.isValid() && qAbs(anchorY - newY.toReal()) <= 1;
+        }, 1000);
+        const int pageInserts = inserts.count();
+        ++newest;
+        ui.conversations.refresh();
+        QTRY_COMPARE(model->count(), newest);
+        const int appendChanges = updates.count() - repeatNotifications - editNotifications;
+        const int appendInserts = inserts.count() - pageInserts;
+        qInfo() << "Changed / repeat dataChanged:" << editNotifications << repeatNotifications
+                << "page insert / reset:" << pageInserts << resets.count() << "anchor Y:" << anchorY << newY
+                << "append changed / insert:" << appendChanges << appendInserts;
+        QCOMPARE(prompt->property("text").toString(), QString("unsent draft"));
+        QCOMPARE(editNotifications, 1);
+        QCOMPARE(repeatNotifications, 0);
+        QCOMPARE(pageInserts, 1);
+        QCOMPARE(resets.count(), 0);
+        QCOMPARE(inserts.first()[1].toInt(), 0);
+        QCOMPARE(inserts.first()[2].toInt(), pageSize - 1);
+        QVERIFY(anchorRestored);
+        QCOMPARE(appendChanges, 0);
+        QCOMPARE(appendInserts, 1);
+    }
     void chatSendRecovery_data()
     {
         QTest::addColumn<bool>("existing");

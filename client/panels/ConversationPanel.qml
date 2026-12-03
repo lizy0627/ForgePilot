@@ -92,6 +92,30 @@ Item {
             visible: count > 0; Layout.preferredWidth: root.columnWidth; Layout.alignment: Qt.AlignHCenter; Layout.fillHeight: true
             clip: true; spacing: Theme.spaceXl; topMargin: Theme.spaceMd; bottomMargin: Theme.spaceLg
             model: root.conversations.messages
+            Connections {
+                target: messages.model
+                property var firstRowOffset
+                function onRowsAboutToBeInserted(parent, first, last) {
+                    firstRowOffset = undefined
+                    if (first !== 0 || root.followLatest) return
+                    const item = messages.itemAtIndex(0)
+                    if (item && item.y + item.height > messages.contentY && item.y < messages.contentY + messages.height)
+                        firstRowOffset = item.y - messages.contentY
+                }
+                function onRowsInserted(parent, first, last) {
+                    if (firstRowOffset === undefined) return
+                    const offset = firstRowOffset
+                    firstRowOffset = undefined
+                    // The ListView applies this insertion after the model's signal.
+                    Qt.callLater(function() {
+                        if (root.followLatest || messages.moving) return
+                        messages.forceLayout()
+                        messages.positionViewAtIndex(last + 1, ListView.Beginning)
+                        const item = messages.itemAtIndex(last + 1)
+                        if (item) messages.contentY = item.y - offset
+                    })
+                }
+            }
             delegate: Item {
                 id: row; required property var record
                 readonly property bool fromUser: record.role === "user"

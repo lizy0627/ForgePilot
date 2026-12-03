@@ -155,7 +155,7 @@ void ConversationController::selectConversation(const QString &id)
 void ConversationController::resetSelection(const QString &id)
 {
     stopAnswerStream(true);
-    ++m_generation; m_id=id; m_mode="chat"; m_detail={}; m_rows.clear(); m_messages.clear(); m_before=0;
+    ++m_generation; m_id=id; m_mode="chat"; m_detail={}; m_messages.clear(); m_before=0;
     resetRequestPolling(); m_finishedRequest.clear();
     closeMcpTools();
     m_loading=false; m_editing=false; m_error.clear(); m_submissionError.clear();
@@ -277,9 +277,11 @@ void ConversationController::stopAnswerStream(bool removeRow)
 void ConversationController::updateStreamRow()
 {
     if(m_streamKey.isEmpty()) return;
-    m_messages.upsert(m_streamKey,{{"role","assistant"},{"content",m_streamDraft},
+    const QVariantMap record{{"role","assistant"},{"content",m_streamDraft},
         {"request_id",m_streamRequest},{"segment_id",m_streamSegment},
-        {"revision",m_streamRevision},{"streaming",true},{"stream_key",m_streamKey}});
+        {"revision",m_streamRevision},{"streaming",true},{"stream_key",m_streamKey}};
+    if (m_messages.get(m_messages.count() - 1) == record) return;
+    m_messages.upsert(m_streamKey, record);
     ++m_uiModelUpdates;
 }
 
@@ -335,7 +337,10 @@ void ConversationController::applyStreamEvent(const QString &type,const QJsonObj
             m_answerStatus="正在生成回答…"; updateStreamRow();
         } else if(type=="answer_segment_committed") {
             if(segment!=m_streamSegment) return;
-            flushStreamBuffer(); m_streamRevision=revision; updateStreamRow();
+            m_streamFlush.stop();
+            m_streamDraft += m_streamBuffer;
+            m_streamBuffer.clear();
+            m_streamRevision=revision; updateStreamRow();
         } else if(type=="tool_activity") {
             m_streamRevision=revision; m_answerStatus="正在生成回答…";
             m_streamToolActivity={{"request_id",m_streamRequest},{"segment_id",segment},
@@ -377,12 +382,13 @@ void ConversationController::applyDetail(const QJsonObject &body,bool older)
     const auto pending=m_pending.value(pendingKey());
     bool confirmed=pending.requestId==last.value("request_id").toString()
         || pending.requestId==activeRequest.value("request_id").toString();
-    const bool initial=m_rows.isEmpty(); bool changedRows=false;
+    const bool initial = !m_messages.get(0).contains("message_id");
     const auto messages=body.value("messages").toArray();
+    QMap<qint64,QVariantMap> page;
     for(const auto &value:messages) {
         auto row=value.toObject(); const auto key=row.value("message_id").toInteger();
         if(row.value("request_id").toString()==pending.requestId) confirmed=true;
-        if(m_rows.value(key)!=row.toVariantMap()) { m_rows[key]=row.toVariantMap(); changedRows=true; }
+        if (row.value("message_id").isDouble()) page.insert(key, row.toVariantMap());
     }
     if(!pending.requestId.isEmpty() && confirmed) {
         m_pending.remove(pendingKey());
@@ -390,15 +396,8 @@ void ConversationController::applyDetail(const QJsonObject &body,bool older)
         emit submitted(m_id,pending.prompt);
     }
     if(initial || older) m_before=body.value("next_before").toInteger();
-    // SSE can publish a draft before the detail response inserts its user message.
-    const bool restoreDraft = changedRows && !m_streamKey.isEmpty() && m_messages.remove(m_streamKey);
-    if(changedRows) {
-        if(older) m_messages.clear();
-        for(auto it=m_rows.cbegin();it!=m_rows.cend();++it) m_messages.upsert(QString::number(it.key()),it.value());
-    }
     const bool reconciled=reconcileStreamMessage(messages);
-    if(!reconciled && !m_streamRequest.isEmpty() && !m_streamKey.isEmpty()
-       && (restoreDraft || !m_streamSegment.isEmpty())) updateStreamRow();
+    m_messages.mergePage(page, QStringLiteral("message_id"));
     m_tasks->setRepositoryPath(repositoryPath());
     if(!activeRequest.isEmpty()) {
         bindRequestTask(oldActive,activeRequest);
