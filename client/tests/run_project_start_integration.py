@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import httpx
 
-from run_mission_tools_integration import ROOT, serve_app
+from run_mission_tools_integration import ROOT, WORKFLOW_TEST_BINARY, serve_app
 from conftest import reply
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
@@ -97,7 +97,7 @@ def scenario(parent, output):
                 env = dict(os.environ, QT_QPA_PLATFORM="offscreen", FORGEPILOT_START_MODE=mode,
                     FORGEPILOT_START_URL=url, FORGEPILOT_START_REPO=str(root), FORGEPILOT_UI_OUTPUT=str(output),
                     PATH=str(kit / "bin") + os.pathsep + os.environ["PATH"])
-                subprocess.run([ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe",
+                subprocess.run([WORKFLOW_TEST_BINARY,
                     "realWorkbenchProjectStart", "-o", str(output / (mode + "-qt.txt")) + ",txt", "-o", "-,txt"],
                     check=True, env=env, timeout=300)
                 receipt = json.loads((output / (mode + ".json")).read_text(encoding="utf-8"))

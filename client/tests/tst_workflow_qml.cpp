@@ -3192,7 +3192,11 @@ print(json.dumps(result))
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionId);
         QTRY_VERIFY(ui.missions.synchronized());
-        QVERIFY(ui.click("workflowAttentionButton"));
+        // WorkflowPage derives the button's visibility in a deferred snapshot refresh.
+        auto *attention = ui.find("workflowAttentionButton");
+        QVERIFY(attention);
+        QTRY_VERIFY(attention->isVisible() && attention->isEnabled());
+        QVERIFY(ui.click(attention));
         auto *retry = ui.find("workflowRetryNode");
         auto *resume = ui.find("workflowRecoveryPreview");
         QVERIFY(retry && resume);

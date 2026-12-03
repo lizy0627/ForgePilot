@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import httpx
 
-from run_mission_tools_integration import ROOT, serve_app
+from run_mission_tools_integration import ROOT, WORKFLOW_TEST_BINARY, serve_app
 
 from closed_loop_support import ORIGINAL, create, done, make_loop_case, patch, response
 from forgepilot.mission_events import publish_mission_event
@@ -57,11 +57,9 @@ async def scenario(mode, root, output):
                 kit = Path(env.get("FORGEPILOT_QT_KIT", "D:/Qt/6.8.3/msvc2022_64"))
                 env["PATH"] = str(kit / "bin") + os.pathsep + env.get("PATH", "")
                 log = output / "qt-results.txt"
-                binary = ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe"
-                result = subprocess.run([str(binary), "scopeExpansionFromMain", "-v1", "-o", str(log) + ",txt"],
-                                        capture_output=True, timeout=180, env=env)
-                print(log.read_text(encoding="utf-8") if log.exists() else result.stderr, flush=True)
-                result.check_returncode()
+                # Approval runs real validation both before the scope request and after repair.
+                subprocess.run([WORKFLOW_TEST_BINARY, "scopeExpansionFromMain", "-v1",
+                                "-o", str(log) + ",txt", "-o", "-,txt"], check=True, timeout=300, env=env)
                 task_id = decisions[0][0]
                 assert all(row[0] == task_id for row in decisions), decisions
                 assert decisions[0][1]["approval_type"] == "execution" and decisions[0][2] == 202, decisions

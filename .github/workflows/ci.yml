@@ -123,7 +123,7 @@ jobs:
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: |
-          ctest --test-dir client/build -C Release --output-on-failure -R '^client_(mission_api|mission_sse|workbench_models|mission_controller|workbench_qml)$'
+          ctest --test-dir client/build -C Release --output-on-failure --no-tests=error -R '^client_(mission_api|mission_sse|workbench_models|mission_controller|workbench_qml|workflow_qml_fast)$'
           if ($LASTEXITCODE -ne 0) { throw 'Qt fast tests failed' }
           # Keep the full communication suite in full checks; run its RAG regressions on PRs.
           & ./client/build/Release/ForgePilotClientTests.exe protocolAcceptsAllPublicEvents controllerRagUsageDoesNotInterruptTaskStream -o client/build/rag-events-results.txt,txt

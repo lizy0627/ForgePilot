@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from run_mission_tools_integration import ROOT, serve_app, wait_plan
+from run_mission_tools_integration import ROOT, WORKFLOW_TEST_BINARY, serve_app, wait_plan
 from closed_loop_support import make_loop_case
 from forgepilot.agents.prompts import get_prompt
 from forgepilot.process import executable
@@ -37,8 +37,7 @@ def run_qt(phase, output, url, repo, *, source="", digest="", artifact=None):
     report = output / (phase + ".xml")
     receipt = output / (phase + "-task.txt")
     env["FORGEPILOT_SKILLS_RECEIPT"] = str(receipt)
-    binary = ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe"
-    process = subprocess.run([str(binary), QT_CASE, "-o", str(report) + ",xml", "-o", "-,txt"],
+    process = subprocess.run([str(WORKFLOW_TEST_BINARY), QT_CASE, "-o", str(report) + ",xml", "-o", "-,txt"],
                              cwd=ROOT, env=env, capture_output=True, timeout=120)
     diagnostics = (process.stdout + process.stderr).decode("utf-8", errors="replace").strip()
     if diagnostics:

@@ -106,7 +106,7 @@ if(BUILD_TESTING)
     qt_add_executable(ForgePilotClientTests tests/tst_communication.cpp)
     target_link_libraries(ForgePilotClientTests PRIVATE ForgePilotCommunication Qt6::Test Qt6::Quick Qt6::Qml)
     target_compile_definitions(ForgePilotClientTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-    add_test(NAME client_communication COMMAND ForgePilotClientTests -o "${CMAKE_CURRENT_BINARY_DIR}/communication-results.txt,txt")
+    add_test(NAME client_communication COMMAND ForgePilotClientTests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/communication-results.txt,txt")
     # The communication executable intentionally contains the complete network,
     # controller, and streaming regression suite.  It exceeds one minute on
     # Windows debug/CI hosts even when every individual case is healthy.
@@ -117,7 +117,7 @@ if(BUILD_TESTING)
     target_compile_options(ForgePilotRuntimeConfigTests PRIVATE /utf-8)
     target_compile_definitions(ForgePilotRuntimeConfigTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_target_properties(ForgePilotRuntimeConfigTests PROPERTIES WIN32_EXECUTABLE FALSE)
-    add_test(NAME client_runtime_config COMMAND ForgePilotRuntimeConfigTests -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_config-results.txt,txt")
+    add_test(NAME client_runtime_config COMMAND ForgePilotRuntimeConfigTests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_config-results.txt,txt")
     set_tests_properties(client_runtime_config PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     foreach(suite mission_api mission_sse workbench_models mission_controller mission_snapshot)
         qt_add_executable(ForgePilot_${suite}_tests tests/tst_${suite}.cpp)
@@ -125,7 +125,7 @@ if(BUILD_TESTING)
         target_compile_options(ForgePilot_${suite}_tests PRIVATE /utf-8)
         target_compile_definitions(ForgePilot_${suite}_tests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_target_properties(ForgePilot_${suite}_tests PROPERTIES WIN32_EXECUTABLE FALSE)
-        add_test(NAME client_${suite} COMMAND ForgePilot_${suite}_tests -o "${CMAKE_CURRENT_BINARY_DIR}/${suite}-results.txt,txt")
+        add_test(NAME client_${suite} COMMAND ForgePilot_${suite}_tests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/${suite}-results.txt,txt")
         set_tests_properties(client_${suite} PROPERTIES TIMEOUT 120)
     endforeach()
     function(forgepilot_backend_test target source)
@@ -148,12 +148,22 @@ if(BUILD_TESTING)
     add_dependencies(ForgePilotWorkflowQmlTests ForgePilotClient)
     target_compile_options(ForgePilotWorkflowQmlTests PRIVATE /utf-8)
     target_compile_definitions(ForgePilotWorkflowQmlTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-    add_test(NAME client_workflow_qml COMMAND ForgePilotWorkflowQmlTests -o "${CMAKE_CURRENT_BINARY_DIR}/workflow_qml-results.txt,txt")
-    set_tests_properties(client_workflow_qml PROPERTIES TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    foreach(group fast timing runtime)
+        add_test(NAME client_workflow_qml_${group}
+            COMMAND "${CMAKE_COMMAND}" "-DWORKFLOW_BINARY=$<TARGET_FILE:ForgePilotWorkflowQmlTests>"
+                "-DGROUP=${group}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_workflow_qml.cmake")
+        set_tests_properties(client_workflow_qml_${group} PROPERTIES
+            TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endforeach()
+    # The restart alone may wait 180s before the remaining helper checks run.
+    set_tests_properties(client_workflow_qml_runtime PROPERTIES TIMEOUT 360)
     target_compile_definitions(ForgePilotWorkbenchQmlTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
     set(qt_test_deploy_args --test --include-plugins qoffscreen)
-    add_test(NAME client_workbench_qml COMMAND ForgePilotWorkbenchQmlTests -o "${CMAKE_CURRENT_BINARY_DIR}/workbench_qml-results.txt,txt")
+    add_test(NAME client_workbench_qml COMMAND ForgePilotWorkbenchQmlTests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/workbench_qml-results.txt,txt")
     set_tests_properties(client_workbench_qml PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # Qt on Windows otherwise routes text output to the debugger under CTest.
+    get_property(client_tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${client_tests} APPEND PROPERTY ENVIRONMENT "QT_ASSUME_STDERR_HAS_CONSOLE=1")
 endif()
 
 # Every executable uses the same output directory and communication library.

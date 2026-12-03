@@ -18,6 +18,8 @@ import httpx
 import uvicorn
 
 ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_TEST_BINARY = Path(os.environ.get("FORGEPILOT_WORKFLOW_TEST_BINARY",
+                                           ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe"))
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "agent/tests"))
 
@@ -71,7 +73,7 @@ def run_qt(url, source, sid, output, *, task_id=None):
     qt_bin = os.environ.get("FORGEPILOT_QT_KIT", "D:/Qt/6.8.3/msvc2022_64")
     env["PATH"] = str(Path(qt_bin) / "bin") + os.pathsep + env.get("PATH", "")
     report = output / "qt-results.txt"
-    result = subprocess.run([str(ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe"),
+    result = subprocess.run([str(WORKFLOW_TEST_BINARY),
         "missionToolsFromMainUsesFrozenSelection", "-v1", "-o", str(report) + ",txt"],
         env=env, capture_output=True, timeout=90)
     detail = (report.read_bytes() if report.exists() else b"") + result.stdout + result.stderr

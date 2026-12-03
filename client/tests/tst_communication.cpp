@@ -501,17 +501,25 @@ private slots:
     }
     void requestPollingTenTicksLeavesMessagesAlone() {
         PollSource source; source.state.remove("task_id"); source.state["mode"]="chat";
+        const auto handle = source.handle;
+        source.handle = [&](const Request &request) {
+            // A non-SSE 200 triggers one detail refresh before fallback polling.
+            if (request.path.endsWith("/events")) Source::json(request, {});
+            else handle(request);
+        };
+        source.holdPoll = true;
         BackendConnection connection; connection.setBaseUrl(source.url());
         TaskController tasks(connection); ConversationController c(connection,&tasks);
         c.selectConversation(A); QTRY_VERIFY(!c.loading()); QCOMPARE(c.messages()->count(),1);
         QSignalSpy resets(c.messages(),&QAbstractItemModel::modelReset);
         QSignalSpy updates(c.messages(),&QAbstractItemModel::dataChanged);
         QSignalSpy inserts(c.messages(),&QAbstractItemModel::rowsInserted);
-        c.showMcpTools(B); QTRY_COMPARE(source.records,1);
-        // This fixture returns a non-SSE 200 response for /events.  R7 treats
-        // that as a protocol error, performs one authoritative detail refresh,
-        // then falls back to the existing status poller.
         QTRY_COMPARE(source.details.size(),2);
+        QTRY_VERIFY(!c.loading());
+        c.showMcpTools(B); QTRY_COMPARE(source.records,1); QTRY_VERIFY(!c.mcpToolsLoading());
+        // If a timer tick arrived during setup, deliver it only after the initial MCP read.
+        source.holdPoll = false;
+        if (!source.polls.isEmpty()) Source::json(source.polls.first(), source.state);
         QTRY_COMPARE_WITH_TIMEOUT(c.toolActivity().value("sequence").toInt(),10,12000);
         QCOMPARE(source.polls.size(),10); QCOMPARE(source.details.size(),2); QCOMPARE(source.histories,0);
         QCOMPARE(c.contextNotice(),QString("notice-10")); QCOMPARE(c.messages()->count(),1);

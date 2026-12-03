@@ -22,6 +22,7 @@ foreach ($name in @(
 $output = Join-Path $root 'artifacts\qt-integration'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $env:PYTHONIOENCODING = 'utf-8'
+$env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
 $env:HTTP_PROXY = 'http://127.0.0.1:9'
 $env:HTTPS_PROXY = 'http://127.0.0.1:9'
 $env:ALL_PROXY = 'http://127.0.0.1:9'
@@ -37,7 +38,8 @@ $cases = @(
     @{ name = 'mcp runtime'; args = @('--mcp-runtime') },
     @{ name = 'workbench plan'; runner = 'client\tests\run_workbench_plan_integration.py'; args = @() },
     @{ name = 'project start'; runner = 'client\tests\run_project_start_integration.py'; args = @() },
-    @{ name = 'mission skills'; runner = 'client\tests\run_mission_skills_integration.py'; args = @() }
+    @{ name = 'mission skills'; runner = 'client\tests\run_mission_skills_integration.py'; args = @() },
+    @{ name = 'scope expansion'; runner = 'client\tests\run_scope_expansion_integration.py'; args = @() }
 )
 if ($Only -and $Only -notin @($cases | ForEach-Object { $_.name })) {
     throw "Unknown Qt integration case: $Only"
@@ -46,8 +48,10 @@ foreach ($case in $cases) {
     if ($Only -and $case.name -ne $Only) { continue }
     Write-Output "Qt offline integration: $($case.name)"
     $caseRunner = if ($case.runner) { Join-Path $root $case.runner } else { $runner }
-    $binaryName = if ($case.runner) { 'ForgePilotWorkflowQmlTests.exe' } else { 'ForgePilotBackendTests.exe' }
-    foreach ($path in @($caseRunner, (Join-Path $root "client\build\Release\$binaryName"))) {
+    $binary = if ($case.runner -and $env:FORGEPILOT_WORKFLOW_TEST_BINARY) { $env:FORGEPILOT_WORKFLOW_TEST_BINARY }
+        elseif ($case.runner) { Join-Path $root 'client\build\Release\ForgePilotWorkflowQmlTests.exe' }
+        else { Join-Path $root 'client\build\Release\ForgePilotBackendTests.exe' }
+    foreach ($path in @($caseRunner, $binary)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Qt integration input: $path" }
     }
     $caseOutput = if ($case.runner) { Join-Path $output ([Guid]::NewGuid().ToString('N')) } else { $output }

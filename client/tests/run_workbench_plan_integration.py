@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 
-from run_mission_tools_integration import ROOT, serve_app
+from run_mission_tools_integration import ROOT, WORKFLOW_TEST_BINARY, serve_app
 from closed_loop_support import make_loop_case
 from forgepilot.process import executable
 from test_mission_scope_expansion import HASHES, scope_app
@@ -38,8 +38,7 @@ async def scenario(root, output):
                 env = dict(os.environ, QT_QPA_PLATFORM="offscreen", FORGEPILOT_PLAN_URL=url,
                            FORGEPILOT_PLAN_REPO=str(case.root), FORGEPILOT_UI_OUTPUT=str(output),
                            PATH=str(kit / "bin") + os.pathsep + os.environ["PATH"])
-                binary = ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe"
-                subprocess.run([binary, "realWorkbenchPlanDecision", "-o", str(output / "qt.txt") + ",txt",
+                subprocess.run([WORKFLOW_TEST_BINARY, "realWorkbenchPlanDecision", "-o", str(output / "qt.txt") + ",txt",
                                 "-o", "-,txt"], env=env, check=True, timeout=240)
                 assert [status for _, _, status in decisions] == [409, 409, 202, 202], decisions
                 evidence = {}
