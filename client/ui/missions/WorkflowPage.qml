@@ -19,6 +19,8 @@ Item {
     property bool selectionPinned: false
     property bool detailsVisible: false
     property string currentTaskId: ""
+    property double viewRevision: 0
+    readonly property bool currentView: currentTaskId === mission.taskId && viewRevision === mission.revision
     property var stages: []
     property var nodeRecords: []
     property var activityEvents: []
@@ -50,11 +52,13 @@ Item {
         if (activityDialog) activityDialog.close()
         if (draftPanel) draftPanel.close()
     }
-    readonly property string attentionNodeId: {
-        for (var i = 0; i < nodeRecords.length; ++i)
-            if (nodeRecords[i].status === "awaiting_human") return nodeRecords[i].nodeId
-        return Flow.activeNodeId(mission.graph)
-    }
+    readonly property var attentionNode: nodeRecords.find(function(n) { return n.status === "awaiting_human" }) || activeRecord
+    readonly property string attentionNodeId: Flow.idOf(attentionNode)
+    readonly property var attentionProposal: Flow.scopeProposal(mission, attentionNode)
+    readonly property bool plainPause: mission.status === "awaiting_human" && attentionNode.status === "awaiting_human"
+        && attentionNode.nodeType !== "human_gate" && !attentionProposal.status
+    readonly property bool previewRecovery: !attentionProposal.status && ((attentionNode.actions || []).indexOf("resume") >= 0
+        || (!!mission.snapshot.recovery_required && !plainPause))
     readonly property bool needsAttention: hasTask && (mission.status === "awaiting_human" || mission.status === "interrupted"
         || mission.status === "failed" || mission.snapshot.recovery_required || nodeRecords.some(function(n) { return ["retryable", "interrupted", "failed"].indexOf(n.status) >= 0 }))
     function fallbackText(reasons) {
@@ -96,6 +100,7 @@ Item {
         if (!selectionPinned || !nodeRecords.some(function(n) { return n.nodeId === selectedNodeId }))
             selectedNodeId = Flow.activeNodeId(mission.graph)
         updateDetails()
+        viewRevision = mission.graph.revision
         if (!selectionPinned) Qt.callLater(function() { graph.revealNode(root.selectedNodeId) })
     }
     function updateDetails() {
@@ -148,7 +153,10 @@ Item {
     Component.onCompleted: refreshView()
     Connections {
         target: root.mission
-        function onMissionChanged() { Qt.callLater(root.refreshView) }
+        function onMissionChanged() {
+            if (!root.currentView && root.mission.synchronized) root.refreshView()
+            else Qt.callLater(root.refreshView)
+        }
         function onEventReceived(id, event) {
             if (event.task_id !== root.mission.taskId) return
             root.activityEvents = W.appendActivity(root.activityEvents, event)
@@ -341,8 +349,26 @@ Item {
             objectName: "workflowAttention"; visible: root.demandCollapsed && root.needsAttention
             Layout.fillWidth: true; implicitHeight: attentionRow.implicitHeight + Theme.spaceSm * 2; color: Theme.accentSubtle
             RowLayout { id: attentionRow; anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; anchors.margins: Theme.spaceLg
-                Label { Layout.fillWidth: true; text: root.mission.status === "awaiting_human" && root.attentionNodeId === "execution_approval" && !root.mission.snapshot.recovery_required ? "方案已准备好，请查看并确认后继续。" : "任务需要处理，请查看对应步骤。"; color: Theme.warning; wrapMode: Text.WrapAnywhere }
-                Controls.ActionButton { objectName: "workflowAttentionButton"; text: root.mission.status === "awaiting_human" ? "查看待确认事项" : "查看待处理步骤"; highlighted: true; onClicked: root.selectNode(root.attentionNodeId) }
+                Label {
+                    objectName: "workflowAttentionText"; Layout.fillWidth: true
+                    color: Theme.warning; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                    maximumLineCount: 2; elide: Text.ElideRight
+                    text: !root.currentView ? "正在同步任务…"
+                        : root.attentionProposal.status === "pending" ? "文件扩围待审批。请核对新增文件及已有改动，再决定是否批准。"
+                        : root.attentionProposal.status === "rejected" ? "扩围申请已拒绝。任务保持暂停，可查看已保存的改动或取消任务。"
+                        : root.plainPause ? "暂停原因：" + Flow.pauseReason(root.attentionNode)
+                        : root.previewRecovery ? "请检查恢复预览，查看可复用的检查点和阻塞原因。"
+                        : root.attentionNode.pendingAction === "execution" ? "方案已准备好，请查看并确认后继续。"
+                        : "任务需要处理，请查看对应步骤。"
+                }
+                Controls.ActionButton {
+                    objectName: "workflowAttentionButton"; highlighted: true; enabled: root.currentView && !!root.attentionNodeId
+                    text: root.attentionProposal.status === "pending" ? "查看扩围申请"
+                        : root.previewRecovery ? "查看恢复详情"
+                        : root.plainPause || root.attentionProposal.status === "rejected" ? "查看暂停详情"
+                        : root.attentionNode.pendingAction === "execution" ? "查看执行方案" : "查看待处理步骤"
+                    onClicked: root.selectNode(root.attentionNodeId)
+                }
             }
         }
         MissionForm {
@@ -406,6 +432,9 @@ Item {
                     objectName: "workflowDetails"
                     anchors.fill: parent
                     mission: root.mission; node: root.selectedNode; artifacts: root.nodeArtifacts; compact: root.compactLayout
+                    enabled: root.currentView
+                    recoveryAvailable: root.currentView && !root.terminalTask && (root.selectedNodeId === root.attentionNodeId
+                        ? root.previewRecovery : (root.selectedNode.actions || []).indexOf("resume") >= 0)
                     onCloseRequested: root.closeDetails()
                     onCancelRequested: cancelDialog.open()
                 }
@@ -479,13 +508,26 @@ Item {
         }
     }
     Controls.AppDialog {
-        id: cancelDialog; title: "取消当前任务"; modal: true; anchors.centerIn: Overlay.overlay
+        id: cancelDialog; objectName: "workflowCancelDialog"; title: "取消当前任务"; modal: true; anchors.centerIn: Overlay.overlay
+        property string reviewedTask: ""
+        property double reviewedRevision: 0
+        readonly property bool current: reviewedTask === root.mission.taskId && reviewedRevision === root.mission.revision
+        onAboutToShow: {
+            reviewedTask = root.mission.taskId
+            reviewedRevision = root.mission.revision
+        }
+        onCurrentChanged: if (visible && !current) close()
         width: Math.min(420, root.width - Theme.spaceLg * 2)
         padding: Theme.spaceLg
         contentItem: Label { text: "取消后停止继续执行，隔离工作区保留已完成的改动。"; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText }
         footer: Controls.AppDialogButtonBox {
             Controls.ActionButton { text: "返回"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Controls.ActionButton { objectName: "workflowCancelConfirm"; text: "确认取消"; danger: true; enabled: root.mission.synchronized && !root.mission.busy; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole; onClicked: root.mission.cancel() }
+            Controls.ActionButton {
+                objectName: "workflowCancelConfirm"; text: "确认取消"; danger: true
+                enabled: cancelDialog.current && root.mission.synchronized && !root.mission.busy
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                onClicked: if (cancelDialog.current) root.mission.cancel()
+            }
         }
     }
 }

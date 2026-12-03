@@ -145,7 +145,7 @@ signals:
     void artifactLoaded(const QVariantMap &artifact);
     void eventReceived(const QString &eventId, const QJsonObject &event);
 private:
-    enum class RequestKind { Mutation, Create, Artifact };
+    enum class RequestKind { Mutation, RecoveryPreview, Create, Artifact };
     struct CreationSubmission {
         QString token;
         quint64 previewGeneration;

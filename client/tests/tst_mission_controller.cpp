@@ -1017,6 +1017,51 @@ private slots:
         Source::json(heldGraph, graph(f.current)); QTRY_VERIFY(c.synchronized());
         c.confirmRecovery(); QTRY_COMPARE(c.status(), "running"); QCOMPARE(f.posts("/resume"), 2);
     }
+    void reconnectAtSameRevisionInvalidatesRecoveryPreview_data()
+    {
+        QTest::addColumn<bool>("pending");
+        QTest::newRow("displayed-preview") << false;
+        QTest::newRow("in-flight-preview") << true;
+    }
+    void reconnectAtSameRevisionInvalidatesRecoveryPreview()
+    {
+        QFETCH(bool, pending);
+        Fixture f;
+        f.current = mission(A, 8, "interrupted");
+        f.current["recovery_required"] = true;
+        MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A);
+        QTRY_COMPARE(f.streams.size(), 1);
+        const QJsonObject plan{{"task_id", A}, {"revision", 8}, {"token", QString(64, 'a')},
+                               {"blocked_reason", QJsonValue::Null}};
+        const QJsonObject reply{{"mission", f.current}, {"recovery", plan}};
+        Request held;
+        f.intercept = [&](const Request &r) {
+            if (!r.path.endsWith("/resume")) return false;
+            if (pending) held = r;
+            else Source::json(r, reply, 202);
+            return true;
+        };
+        c.prepareRecovery();
+        QTRY_COMPARE(f.posts("/resume"), 1);
+        if (pending) {
+            QVERIFY(held.socket);
+            QVERIFY(c.busy());
+        } else {
+            QTRY_VERIFY(c.synchronized() && !c.recovery().isEmpty());
+            c.refresh();
+            QTRY_VERIFY(c.synchronized());
+            QCOMPARE(c.recovery(), plan.toVariantMap());
+        }
+        f.streams.last().socket->disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(f.streams.size(), 2, 5000);
+        if (pending) Source::json(held, reply, 202);
+        QTRY_VERIFY(c.synchronized() && !c.busy());
+        QCOMPARE(c.revision(), 8);
+        QVERIFY(c.recovery().isEmpty());
+        c.confirmRecovery();
+        QVERIFY(!c.busy());
+        QCOMPARE(f.posts("/resume"), 1);
+    }
     void deliveryPreviewOnlyExpiresOnNewerRevision()
     {
         Fixture f; f.current = mission(A, 8, "succeeded");

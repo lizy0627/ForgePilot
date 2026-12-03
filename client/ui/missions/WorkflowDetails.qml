@@ -14,6 +14,11 @@ Item {
     property var node: ({})
     property var artifacts: []
     property bool compact: false
+    property bool recoveryAvailable: false
+    readonly property var recoveryPlan: {
+        var plan = mission.recovery
+        return recoveryAvailable && plan.task_id === mission.taskId && plan.revision === mission.revision ? plan : ({})
+    }
     readonly property string nodeId: node.nodeId || node.node_id || ""
     readonly property var result: node.result || ({})
     readonly property var visual: Flow.visualStatus(node, artifacts)
@@ -22,7 +27,8 @@ Item {
         || (node.status !== "awaiting_human" && nodeId === "execution_approval")
     readonly property bool deliveryNode: nodeId === "delivery_bundle" || node.nodeType === "delivery"
     readonly property bool pausedNode: mission.status === "awaiting_human" && node.status === "awaiting_human"
-        && !approvalNode
+        && !approvalNode && node.nodeType !== "human_gate"
+    readonly property bool plainPause: pausedNode && !scopePanel.structured
     signal closeRequested()
     signal cancelRequested()
     implicitWidth: 420
@@ -244,10 +250,16 @@ Item {
                 }
                 ReadableBlock {
                     Layout.fillWidth: true; visible: !!root.nodeId
-                    heading: root.result.decision_summary ? "节点摘要" : "节点职责"
-                    value: root.visual.needsRepair ? root.visual.description + (root.result.decision_summary ? "\n" + root.result.decision_summary : "")
+                    heading: root.pausedNode ? "暂停原因" : root.result.decision_summary ? "节点摘要" : "节点职责"
+                    value: root.pausedNode ? Flow.pauseReason(root.node)
+                        : root.visual.needsRepair ? root.visual.description + (root.result.decision_summary ? "\n" + root.result.decision_summary : "")
                         : root.result.decision_summary || Flow.nodeDescription(root.node)
                     maximumHeight: 150
+                }
+                Label {
+                    objectName: "workflowPauseGuidance"; visible: root.plainPause
+                    Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: Theme.secondary
+                    text: "此节点没有可审批的文件扩围申请。可查看节点记录" + (root.recoveryAvailable ? "、检查恢复方案" : "") + "或取消任务。"
                 }
                 ReadableBlock {
                     objectName: "workflowNodeError"
@@ -402,11 +414,7 @@ Item {
                     objectName: "workflowScopePanel"
                     visible: structured
                     Layout.fillWidth: true
-                    readonly property var proposal: {
-                        var p = root.mission.approval.scopeExpansion
-                        return root.pausedNode && p && p.task_id === root.mission.taskId
-                            && p.node_id === root.nodeId && p.attempt === root.node.attempt ? p : ({})
-                    }
+                    readonly property var proposal: Flow.scopeProposal(root.mission, root.node)
                     readonly property bool structured: !!proposal.status
                     readonly property var reviewedRevision: proposal.revision
                     onReviewedRevisionChanged: {
@@ -439,8 +447,8 @@ Item {
                         heading: "原文件范围"
                         value: scopePanel.structured ? (scopePanel.originalSpec.content
                             ? root.list(scopePanel.originalSpec.content.allowed_scope.path_patterns) : "正在读取原范围…")
-                            + "\n文件数量上限：" + scopePanel.proposal.previous_max_changed_files
-                            + " → " + scopePanel.proposal.max_changed_files : ""
+                            + "\n原文件数量上限：" + scopePanel.proposal.previous_max_changed_files
+                            + "\n申请的文件数量上限：" + scopePanel.proposal.max_changed_files : ""
                     }
                     ReadableBlock {
                         objectName: "workflowScopeFiles"; visible: scopePanel.structured; Layout.fillWidth: true
@@ -455,8 +463,9 @@ Item {
                     }
                     ReadableBlock {
                         objectName: "workflowScopeReplay"; visible: scopePanel.structured; Layout.fillWidth: true
-                        heading: "批准后的执行方式"
-                        value: scopePanel.structured ? "从进入此节点时的检查点重新执行，保留先前已完成的节点。"
+                        heading: scopePanel.rejected ? "原申请的检查点" : "批准后的执行方式"
+                        value: scopePanel.rejected ? scopePanel.proposal.checkpoint_id
+                            : scopePanel.structured ? "从进入此节点时的检查点重新执行，保留先前已完成的节点。"
                             + (scopePanel.proposal.partial_change_set_artifact_id
                                 ? "\n本轮部分改动会从工作区撤回，已保存的差异仍可查看。" : "\n本轮没有已保存的部分改动。")
                             + "\n检查点：" + scopePanel.proposal.checkpoint_id : ""
@@ -584,21 +593,44 @@ Item {
                     }
                 }
                 Controls.Panel {
-                    visible: root.hasAction("resume") || root.mission.snapshot.recovery_required || !!root.mission.recovery.token
-                    Layout.fillWidth: true; title: "恢复执行"
+                    visible: root.recoveryAvailable
+                    Layout.fillWidth: true; title: "任务恢复"
                     Label { text: "先检查恢复方案，核对当前修订与恢复动作后再确认。"; color: Theme.secondary; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                     Controls.ActionButton { objectName: "workflowRecoveryPreview"; text: "检查恢复方案"; enabled: root.mission.synchronized && !root.mission.busy; onClicked: root.mission.prepareRecovery() }
                     ReadableBlock {
-                        visible: !!root.mission.recovery.revision; Layout.fillWidth: true; heading: "恢复预览"
-                        value: "当前修订：" + root.mission.recovery.revision + "\n检查：\n" + root.list(root.mission.recovery.checks)
-                            + "\n动作：\n" + root.list((root.mission.recovery.actions || []).map(function(action) { return action.action || action.kind || action.type || "检查" }))
-                            + "\n阻塞原因：" + (root.mission.recovery.blocked_reason || "无")
+                        objectName: "workflowRecoveryPlan"; visible: !!root.recoveryPlan.revision
+                        Layout.fillWidth: true; heading: "恢复预览"
+                        value: {
+                            var plan = root.recoveryPlan
+                            if (!plan.revision) return ""
+                            var lines = ["当前修订：" + plan.revision]
+                            if (plan.blocked_reason) {
+                                if (plan.blocked_node_id) lines.push("阻塞节点：" + Flow.nodeTitle({nodeId: plan.blocked_node_id}) + "（" + plan.blocked_node_id + "）")
+                                lines.push("阻塞原因：" + (plan.blocked_detail || plan.blocked_reason))
+                                if (plan.blocked_detail) lines.push("原因代码：" + plan.blocked_reason)
+                            }
+                            if (plan.checkpoint_id) lines.push("检查点：" + plan.checkpoint_id)
+                            if ((plan.checks || []).length) lines.push("已检查：" + plan.checks.join("、"))
+                            var actionLabels = {reuse_checkpoint:"复用检查点", complete_intent:"补全检查点",
+                                adopt_changes:"采用已验证的改动", rerun_validation:"重新验证", rollback_writer:"回到检查点并重新执行",
+                                retry_frozen:"按原计划重试", delivery_approval:"再次确认交付"}
+                            for (var action of (plan.actions || [])) {
+                                lines.push(Flow.nodeTitle({nodeId: action.node_id}) + " · " + (actionLabels[action.action] || action.action)
+                                    + (action.checkpoint_id ? "（" + action.checkpoint_id + "）" : ""))
+                            }
+                            return lines.join("\n")
+                        }
                     }
                     Controls.ActionButton {
-                        objectName: "workflowRecoveryConfirm"; text: "确认恢复"; visible: !!root.mission.recovery.token
-                        enabled: root.mission.synchronized && !root.mission.busy && !root.mission.recovery.blocked_reason
-                            && root.mission.recovery.task_id === root.mission.taskId && root.mission.recovery.revision === root.mission.revision
-                        onClicked: root.mission.confirmRecovery()
+                        objectName: "workflowRecoveryConfirm"; text: "确认恢复"; visible: !!root.recoveryPlan.token && !root.recoveryPlan.blocked_reason
+                        enabled: root.mission.synchronized && !root.mission.busy && visible
+                        property string pressedToken: ""
+                        onPressed: pressedToken = root.recoveryPlan.token
+                        onCanceled: pressedToken = ""
+                        onClicked: {
+                            if (pressedToken && pressedToken === root.recoveryPlan.token) root.mission.confirmRecovery()
+                            pressedToken = ""
+                        }
                     }
                 }
                 Controls.ActionButton {

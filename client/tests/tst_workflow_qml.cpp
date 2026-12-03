@@ -3106,6 +3106,7 @@ print(json.dumps(result))
         // The QML graph publishes its stages after the controller snapshot commits.
         QTRY_COMPARE(page->property("attentionNodeId").toString(), writer);
         if (repair) {
+            QTRY_VERIFY(ui.find("workflowAttentionButton")->isEnabled());
             QVERIFY(ui.click("workflowAttentionButton"));
         } else {
             if (page->property("detailsVisible").toBool()) {
@@ -3128,9 +3129,17 @@ print(json.dumps(result))
         };
         if (mode == "legacy") {
             QTRY_VERIFY(ui.find("workflowReadableText", "text", "Please allow clamp.hpp for STEP-1"));
+            QVERIFY(showsText(ui.find("workflowAttention"), "Please allow clamp.hpp for STEP-1"));
+            QVERIFY(findVisible("workflowPauseGuidance"));
+            QVERIFY(findVisible("workflowScopeCancel"));
             QVERIFY(!findVisible("workflowScopeApprove"));
+            QVERIFY(!findVisible("workflowScopeReject"));
+            QVERIFY(!findVisible("workflowRecoveryPreview"));
         } else {
             QTRY_VERIFY(findVisible("workflowScopeApprove"));
+            QVERIFY(showsText(ui.find("workflowAttention"), "文件扩围待审批"));
+            QVERIFY(findVisible("workflowScopeReject"));
+            QVERIFY(!findVisible("workflowRecoveryPreview"));
             auto displayed = [&](const QString &id) {
                 auto *block = ui.find(id);
                 return block && block->isVisible() ? block->property("value").toString() : QString{};
@@ -3182,6 +3191,10 @@ print(json.dumps(result))
             } else {
                 QTRY_COMPARE_WITH_TIMEOUT(approval->scopeExpansion().value("status").toString(), QString("rejected"), 15000);
                 QVERIFY(!approval->scopeAvailable());
+                QTRY_VERIFY(showsText(ui.find("workflowAttention"), "扩围申请已拒绝"));
+                QVERIFY(!findVisible("workflowScopeApprove"));
+                QVERIFY(!findVisible("workflowScopeReject"));
+                QVERIFY(!findVisible("workflowRecoveryPreview"));
                 QVERIFY(displayed("workflowScopeDiff").contains("// awaiting approval for header"));
                 QVERIFY(ui.capture("rejected"));
             }
@@ -3252,6 +3265,91 @@ print(json.dumps(result))
         QTRY_VERIFY(resume->isVisible() && resume->isEnabled());
         QVERIFY(!retry->isVisible());
         QCOMPARE(retries.size(), 1);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void plainPauseCannotAuthorizeFilesOrCancelAnotherRevision()
+    {
+        Fixture fixture;
+        const QString reason = "请批准修改 include/math.hpp，完成 STEP-2。";
+        auto pause = [&](int revision) {
+            fixture.setPhase("awaiting_human", "implementer", revision);
+            fixture.mission["review"] = QJsonValue::Null;
+            fixture.mission["recovery_required"] = true;
+            for (auto entry : fixture.nodes) {
+                auto node = entry.toObject();
+                if (node["node_id"] != "implementer") continue;
+                auto result = nodeResult({});
+                result["status"] = "awaiting_human";
+                result["decision_summary"] = reason;
+                node["result"] = result;
+                node["pending_action"] = QJsonValue::Null;
+                entry = node;
+            }
+        };
+        pause(8);
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId);
+        QTRY_VERIFY(ui.missions.synchronized());
+        QTRY_VERIFY(showsText(ui.find("workflowAttention"), reason));
+        QVERIFY(ui.click("workflowAttentionButton"));
+        QTRY_VERIFY(showsText(ui.find("workflowDetails"), reason));
+        QVERIFY(!ui.find("workflowScopeApprove")->isVisible());
+        QVERIFY(!ui.find("workflowScopeReject")->isVisible());
+        QVERIFY(!ui.find("workflowRecoveryPreview")->isVisible());
+        QVERIFY(ui.click("workflowScopeCancel"));
+        QTRY_VERIFY(ui.find("workflowCancelConfirm")->isVisible());
+        pause(9);
+        ui.missions.refresh();
+        QTRY_COMPARE(ui.missions.revision(), 9);
+        QTRY_VERIFY(!ui.find("workflowCancelConfirm") || !ui.find("workflowCancelConfirm")->isVisible()
+                    || !ui.find("workflowCancelConfirm")->isEnabled());
+        for (const auto &request : fixture.source.requests) {
+            if (request.path.startsWith("/api/v2/missions/"))
+                QCOMPARE(request.method, "GET");
+        }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void blockedModelRecoveryExplainsWhyOnlyAfterPreview()
+    {
+        Fixture fixture;
+        const QString analyst = "root_cause_analysis";
+        fixture.setPhase("interrupted", analyst);
+        fixture.mission["recovery_required"] = true;
+        for (auto entry : fixture.nodes) {
+            auto node = entry.toObject();
+            if (node["node_id"] != analyst) continue;
+            node["status"] = "interrupted";
+            node["retry_actions"] = QJsonArray{"resume"};
+            entry = node;
+        }
+        const QString reason = "无法确定剩余模型预算，请重新创建任务。";
+        QList<QJsonObject> resumePosts;
+        fixture.intercept = [&](const Request &request) {
+            if (!request.path.endsWith("/resume")) return false;
+            resumePosts.append(request.body);
+            Source::json(request, {{"mission", fixture.mission}, {"recovery", QJsonObject{
+                {"task_id", MissionId}, {"revision", fixture.revision()}, {"token", ""},
+                {"blocked_reason", "model_budget_unavailable"}, {"blocked_detail", reason},
+                {"blocked_node_id", analyst}, {"requires_confirmation", false},
+                {"checks", QJsonArray{}}, {"actions", QJsonArray{}}}}}, 202);
+            return true;
+        };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId);
+        QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.click("workflowAttentionButton"));
+        QVERIFY(!showsText(ui.find("workflowDetails"), "重新创建任务"));
+        QVERIFY(resumePosts.isEmpty());
+        QVERIFY(ui.click("workflowRecoveryPreview"));
+        QTRY_VERIFY(showsText(ui.find("workflowDetails"), reason));
+        QVERIFY(ui.find("workflowRecoveryPlan")->property("value").toString().contains(analyst));
+        QVERIFY(!ui.find("workflowRecoveryConfirm")->isVisible());
+        QCOMPARE(resumePosts, (QList<QJsonObject>{{{"expected_revision", 8}}}));
+        QVERIFY(fixture.approvals.isEmpty());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void interruptedApprovalCanPreviewAndConfirmRecoveryWithoutResumeAction()

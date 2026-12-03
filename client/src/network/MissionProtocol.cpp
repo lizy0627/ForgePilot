@@ -352,6 +352,8 @@ bool recovery(const QJsonValue &v, const QString &id, qint64 revision) {
     if (!MissionProtocol::validHash(o.value("token"))
         && !(text(o.value("blocked_reason")) && o.value("token").isString() && o.value("token").toString().isEmpty())) return false;
     if ((o.contains("checkpoint_id") && !nullableText(o.value("checkpoint_id")))
+        || (o.contains("blocked_node_id") && !nullableText(o.value("blocked_node_id")))
+        || (o.contains("blocked_detail") && !nullableText(o.value("blocked_detail")))
         || (o.contains("checks") && !strings(o.value("checks")))
         || (o.contains("requires_confirmation") && !o.value("requires_confirmation").isBool())
         || (o.contains("evidence") && !o.value("evidence").isNull() && !o.value("evidence").isObject())) return false;

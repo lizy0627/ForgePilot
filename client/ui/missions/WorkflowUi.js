@@ -13,7 +13,7 @@ var stageDefinitions = [
 ];
 
 var statusLabels = {
-    pending: "待执行", ready: "待执行", running: "执行中", awaiting_human: "等待确认",
+    pending: "待执行", ready: "待执行", running: "执行中", awaiting_human: "已暂停",
     succeeded: "已完成", failed: "执行失败", interrupted: "已中断", retryable: "等待重试",
     skipped: "已跳过", cancelled: "已取消", needs_repair: "需要修复"
 };
@@ -29,6 +29,19 @@ function list(model) {
 
 function nodes(graph) { return list(graph); }
 function idOf(record) { return record ? (record.nodeId || record.node_id || "") : ""; }
+function scopeProposal(mission, node) {
+    var proposal = mission.approval.scopeExpansion;
+    if (mission.status === "awaiting_human" && node.status === "awaiting_human" && proposal
+            && proposal.task_id === mission.taskId && proposal.revision === mission.revision
+            && proposal.node_id === idOf(node) && proposal.attempt === node.attempt
+            && (proposal.status === "pending" || proposal.status === "rejected")) return proposal;
+    return {};
+}
+
+function pauseReason(node) {
+    var result = node.result || {};
+    return result.decision_summary || result.error_summary || "节点未提供暂停原因。";
+}
 function artifactId(record) { return record.artifactId || record.artifact_id || ""; }
 function artifactType(record) { return record.artifactType || record.artifact_type || ""; }
 

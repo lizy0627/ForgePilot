@@ -125,7 +125,22 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
     connect(&m_sse, &SseClient::connectionStateChanged, this, [this] {
         const auto current = continuation();
         if (m_sse.connectionState() == "recovering" || m_sse.connectionState() == "error") {
-            m_synchronized = false; m_delivery.invalidatePreview();
+            m_synchronized = false;
+            // A restarted backend can keep the revision but discard its preview.
+            // Detach a pending preview too, so a late reply cannot restore its token.
+            if (m_requests.value(m_mutation) == RequestKind::RecoveryPreview) {
+                const auto request = m_mutation;
+                m_mutation = 0;
+                m_requests.remove(request);
+                m_api.abortRequest(request);
+                if (!current()) return;
+            }
+            if (!m_recovery.isEmpty()) {
+                m_recovery = {};
+                emit missionChanged();
+                if (!current()) return;
+            }
+            m_delivery.invalidatePreview();
             if (!current()) return;
             updateAvailability();
             if (!current()) return;
@@ -547,7 +562,7 @@ void MissionController::loadMissionSkills()
 void MissionController::track(quint64 request, RequestKind kind)
 {
     m_requests.insert(request, kind);
-    if (kind == RequestKind::Mutation || kind == RequestKind::Create) m_mutation = request;
+    if (kind != RequestKind::Artifact) m_mutation = request;
     updateAvailability();
 }
 void MissionController::refresh()
@@ -604,12 +619,10 @@ void MissionController::received(quint64 request, const QString &task, const QJs
         if (request == m_artifactRequest) { m_artifactRequest = 0; emit artifactLoaded(body.toVariantMap()); }
         return;
     }
-    if (kind == RequestKind::Mutation) {
-        m_mutation = 0;
-        const auto mission = body.contains("mission") ? body.value("mission").toObject() : body;
-        if (body.contains("recovery")) m_recovery = body.value("recovery").toObject();
-        mutationSnapshot(mission); return;
-    }
+    m_mutation = 0;
+    const auto mission = body.contains("mission") ? body.value("mission").toObject() : body;
+    if (body.contains("recovery")) m_recovery = body.value("recovery").toObject();
+    mutationSnapshot(mission);
 }
 void MissionController::commitSnapshot(const MissionSnapshot &snapshot)
 {
@@ -665,11 +678,9 @@ void MissionController::failed(quint64 request, int status, const QString &code)
     setError(MissionProtocol::errorMessage(code, status));
     if (!current()) return;
     if (kind == RequestKind::Artifact) { m_artifactRequest = 0; return; }
-    if (kind == RequestKind::Mutation) {
-        m_mutation = 0; m_synchronized = false; m_recovery = {}; m_delivery.invalidatePreview();
-        if (!current()) return;
-        m_loader.invalidate(); scheduleRefresh(0); return;
-    }
+    m_mutation = 0; m_synchronized = false; m_recovery = {}; m_delivery.invalidatePreview();
+    if (!current()) return;
+    m_loader.invalidate(); scheduleRefresh(0);
 }
 void MissionController::cancel()
 {
@@ -684,7 +695,11 @@ void MissionController::retry(const QString &nodeId)
 void MissionController::prepareRecovery()
 {
     if (!canControl() || MissionProtocol::terminal(status())) return;
-    m_recovery = {}; track(m_api.resumeMission(m_task, revision()), RequestKind::Mutation);
+    const auto current = continuation();
+    const bool hadPreview = !m_recovery.isEmpty();
+    m_recovery = {};
+    track(m_api.resumeMission(m_task, revision()), RequestKind::RecoveryPreview);
+    if (hadPreview && current()) emit missionChanged();
 }
 void MissionController::confirmRecovery()
 {
