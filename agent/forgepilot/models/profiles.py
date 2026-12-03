@@ -128,6 +128,23 @@ class ModelConfiguration(BaseModel):
         return ModelRouter(self)
 
     @classmethod
+    def for_mission_roles(cls, *, base_url: str, models: Mapping[str, str],
+                          review_model: str, task_family: str, review_family: str, timeout: float):
+        """Build the strict mission configuration for the selected task and optional chat roles."""
+        selected = {**models, "review": review_model}
+        profiles = tuple(ModelProfile(
+            profile_id="desktop-" + purpose, base_url=base_url,
+            api_key_ref="env:FORGEPILOT_API_KEY", model=model,
+            family=review_family if purpose == "review" else task_family,
+            timeout_seconds=timeout,
+        ) for purpose, model in selected.items())
+        routes = [ModelRoute(route_id=route, primary="desktop-task")
+                  for route in ("task", "orchestration", "analysis", "implementation", "repair")]
+        routes.extend(ModelRoute(route_id=purpose, primary="desktop-" + purpose)
+                      for purpose in selected if purpose != "task")
+        return cls(profiles=profiles, routes=tuple(routes), enforce_review_family_separation=True)
+
+    @classmethod
     def from_json(cls, raw: str | bytes, *, preserve_output_limits: bool = False):
         try:
             if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > MAX_CONFIGURATION_BYTES:

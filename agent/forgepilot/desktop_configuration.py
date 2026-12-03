@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from .errors import ForgePilotError
 from .models.contracts import ContentDelta, StreamFinished, ToolSpec
 from .models.gateway import ModelGateway
-from .models.profiles import ModelConfiguration, ModelProfile, ModelRoute, SecretResolver
+from .models.profiles import ModelConfiguration, ModelProfile, SecretResolver
 from .models.tool_call_parser import parse_arguments
 from .security import Redactor
 from .settings import checked_model_id, resolve_models, resolve_task_model
@@ -644,15 +644,12 @@ def model_configuration(fields: dict, server_args: list[str]) -> ModelConfigurat
             except (ValueError, IndexError):
                 raise ConfigurationError("model_timeout", "模型超时配置无效，请检查本机启动参数。") from None
     try:
-        profiles = tuple(ModelProfile(profile_id="desktop-" + purpose, base_url=fields["base_url"],
-            api_key_ref="env:FORGEPILOT_API_KEY", model=fields[purpose + "_model"],
-            family=fields["review_model_family"] if purpose == "review" else fields["task_model_family"],
-            timeout_seconds=timeout) for purpose in ("chat", "task", "review", "summary"))
-        routes = tuple(ModelRoute(route_id=route, primary="desktop-task")
-            for route in ("task", "orchestration", "analysis", "implementation", "repair"))
-        routes += tuple(ModelRoute(route_id=purpose, primary="desktop-" + purpose)
-                        for purpose in ("chat", "review", "summary"))
-        return ModelConfiguration(profiles=profiles, routes=routes, enforce_review_family_separation=True)
+        return ModelConfiguration.for_mission_roles(
+            base_url=fields["base_url"],
+            models={role: fields[role + "_model"] for role in ("chat", "task", "summary")},
+            review_model=fields["review_model"], task_family=fields["task_model_family"],
+            review_family=fields["review_model_family"], timeout=timeout,
+        )
     except ValueError:
         raise ConfigurationError("model_configuration", "模型路由配置无效，请检查模型、家族或超时。") from None
 

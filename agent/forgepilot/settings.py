@@ -69,7 +69,7 @@ def model_gateway_from_args(args, *, task_only=False, transport=None):
     established environment and purpose-specific model fallback stay intact.
     """
     from .models.gateway import ModelGateway
-    from .models.profiles import ModelConfiguration, ModelProfile, ModelRoute
+    from .models.profiles import ModelConfiguration
 
     path = getattr(args, "model_config", None)
     if path:
@@ -96,27 +96,10 @@ def model_gateway_from_args(args, *, task_only=False, transport=None):
         if review_model == selected["task"] or task_family.casefold() == review_family.casefold():
             raise ForgePilotError("llm_config", "Reviewer must use a different model and model family")
         try:
-            profiles = [ModelProfile(profile_id="desktop-task", base_url=args.base_url,
-                api_key_ref="env:FORGEPILOT_API_KEY", model=selected["task"],
-                family=task_family, timeout_seconds=args.timeout)]
-            profiles.append(ModelProfile(profile_id="desktop-review", base_url=args.base_url,
-                api_key_ref="env:FORGEPILOT_API_KEY", model=review_model,
-                family=review_family, timeout_seconds=args.timeout))
-            routes = [ModelRoute(route_id="task", primary="desktop-task"),
-                ModelRoute(route_id="orchestration", primary="desktop-task"),
-                ModelRoute(route_id="analysis", primary="desktop-task"),
-                ModelRoute(route_id="implementation", primary="desktop-task"),
-                ModelRoute(route_id="repair", primary="desktop-task"),
-                ModelRoute(route_id="review", primary="desktop-review")]
-            for use_case in ("chat", "summary") if not task_only else ():
-                profile_id = "desktop-" + use_case
-                profiles.append(ModelProfile(profile_id=profile_id, base_url=args.base_url,
-                    api_key_ref="env:FORGEPILOT_API_KEY", model=selected[use_case],
-                    family=task_family,
-                    timeout_seconds=args.timeout))
-                routes.append(ModelRoute(route_id=use_case, primary=profile_id))
-            config = ModelConfiguration(profiles=tuple(profiles), routes=tuple(routes),
-                                        enforce_review_family_separation=True)
+            config = ModelConfiguration.for_mission_roles(
+                base_url=args.base_url, models=selected, review_model=review_model,
+                task_family=task_family, review_family=review_family, timeout=args.timeout,
+            )
         except (ValueError, TypeError):
             raise ForgePilotError("llm_config", "Invalid strict Reviewer model configuration") from None
         return ModelGateway(config, transport_factory=(lambda _: transport)

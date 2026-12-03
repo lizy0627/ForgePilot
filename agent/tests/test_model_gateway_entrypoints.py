@@ -129,6 +129,22 @@ def test_optional_strict_reviewer_routes_keep_legacy_launch_compatible(monkeypat
         asyncio.run(strict.aclose())
 
 
+def test_strict_task_only_uses_the_mission_routes_without_chat_profiles(monkeypatch):
+    monkeypatch.setenv("FORGEPILOT_API_KEY", "offline-profile-key")
+    monkeypatch.delenv("FORGEPILOT_MODEL_CONFIG", raising=False)
+    args = parser().parse_args(["--base-url", "https://fake.test/v1", "--task-model", "writer",
+        "--review-model", "critic", "--task-model-family", "writer", "--review-model-family", "critic"])
+    gateway = model_gateway_from_args(args, task_only=True)
+    try:
+        assert {route.route_id: route.primary for route in gateway.configuration.routes} == {
+            "task": "desktop-task", "orchestration": "desktop-task", "analysis": "desktop-task",
+            "implementation": "desktop-task", "repair": "desktop-task", "review": "desktop-review",
+        }
+        assert {profile.profile_id for profile in gateway.configuration.profiles} == {"desktop-task", "desktop-review"}
+    finally:
+        asyncio.run(gateway.aclose())
+
+
 @pytest.mark.parametrize("extra", [
     ["--review-model", "review-model"],
     ["--review-model", "task-model", "--task-model-family", "task-family",

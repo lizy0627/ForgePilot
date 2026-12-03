@@ -7,6 +7,7 @@
 #include "workbench/MissionController.h"
 #include "HttpFixture.h"
 #include "ChatAdmissionFixture.h"
+#include <QClipboard>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -2359,8 +2360,15 @@ print(json.dumps(result))
         QTRY_COMPARE(panel->property(selectionProperty.toUtf8()).toInt(), 1);
         QCOMPARE(selector->property("currentIndex").toInt(), 1);
         QPointer<QQuickItem> output = ui.find(outputName); QVERIFY(output);
+        const QString fullOutput = output->property("value").toString();
+        auto *pageText = ui.find("workflowPagedOutput", {}, {}, output);
+        QVERIFY(pageText);
+        QCOMPARE(pageText->property("text").toString(), fullOutput.left(12000));
         QVERIFY(ui.click(ui.find("workflowNextOutput", {}, {}, output)));
         QTRY_COMPARE(output->property("offset").toInt(), output->property("pageSize").toInt());
+        QCOMPARE(pageText->property("text").toString(), fullOutput.mid(12000, 12000));
+        QVERIFY(ui.click(ui.find("workflowCopyOutput", {}, {}, output)));
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), fullOutput.mid(12000, 12000));
         const auto offset = output->property("offset").toInt();
         auto *scroll = ui.find("workflowDetailsScroll"); QVERIFY(scroll);
         QPointer<QQuickItem> viewport = qobject_cast<QQuickItem *>(scroll->property("contentItem").value<QObject *>());

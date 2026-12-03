@@ -10,7 +10,6 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QElapsedTimer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -20,7 +19,6 @@
 #include <QtTest>
 #include <algorithm>
 #include <functional>
-#include <memory>
 
 namespace {
 const QString MissionA = "10000000-0000-4000-a000-000000000001";
@@ -79,17 +77,22 @@ QJsonObject mission(const QString &id, const QString &status, int revision = 8)
 QJsonObject graph(const QJsonObject &m)
 {
     const auto status = m.value("status");
-    const auto nodeId = m.value("test_graph_node_id").toString("execution_approval");
-    const QJsonObject node{{"node_id", nodeId}, {"node_type", "human_gate"},
-        {"status", status}, {"attempt", 1}, {"result", QJsonValue::Null}};
-    const QJsonObject definition{{"node_id", nodeId}, {"node_type", "human_gate"},
-        {"handler", nodeId}, {"dependencies", QJsonArray{}},
-        {"agent_id", QJsonValue::Null}, {"agent_definition_hash", QJsonValue::Null}, {"settings", QJsonObject{}}};
+    QJsonArray nodes, definitions;
+    auto addNode = [&](const QString &id, const QString &type, const QJsonValue &state) {
+        nodes.append(QJsonObject{{"node_id", id}, {"node_type", type}, {"status", state},
+            {"attempt", 1}, {"result", QJsonValue::Null}});
+        definitions.append(QJsonObject{{"node_id", id}, {"node_type", type}, {"handler", id},
+            {"dependencies", QJsonArray{}}, {"settings", QJsonObject{}},
+            {"agent_id", QJsonValue::Null}, {"agent_definition_hash", QJsonValue::Null}});
+    };
+    addNode("execution_approval", "human_gate", status);
+    addNode("delivery_bundle", "delivery", status == "succeeded" ? "succeeded" : "pending");
+    addNode(m.value("test_graph_node_id").toString("test-node"), "agent", "succeeded");
     return {{"task_id", m.value("task_id")}, {"graph_id", m.value("graph_id")},
         {"graph_version", 1}, {"definition_hash", QString(64, 'a')}, {"status", status},
-        {"current_revision", m.value("current_revision")}, {"nodes", QJsonArray{node}},
+        {"current_revision", m.value("current_revision")}, {"nodes", nodes},
         {"definition", QJsonObject{{"graph_id", m.value("graph_id")}, {"version", 1},
-            {"nodes", QJsonArray{definition}}, {"edges", QJsonArray{}}}}};
+            {"nodes", definitions}, {"edges", QJsonArray{}}}}};
 }
 
 struct Fixture {
@@ -176,13 +179,7 @@ struct Ui {
     }
     bool load()
     {
-        const auto mainPath = QString(FORGEPILOT_SOURCE_DIR) + "/client/Main.qml";
-        QFile mainFile(mainPath);
-        if (!mainFile.open(QIODevice::ReadOnly)) return false;
-        // Retain the legacy panel regressions; tst_workflow_qml exercises the
-        // production Main.qml with the new graph-first workbench.
-        engine.loadData(mainFile.readAll().replace("Workbench.WorkflowPage", "Workbench.WorkbenchPage"),
-                        QUrl::fromLocalFile(mainPath));
+        engine.load(QUrl::fromLocalFile(QString(FORGEPILOT_SOURCE_DIR) + "/client/Main.qml"));
         if (engine.rootObjects().isEmpty()) return false;
         window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         return window && QTest::qWaitForWindowExposed(window);
@@ -196,6 +193,11 @@ struct Ui {
             return nullptr;
         };
         return visit(window->contentItem());
+    }
+    bool openNode(const QString &id) const
+    {
+        auto *page = find("workflowPage");
+        return page && QMetaObject::invokeMethod(page, "selectNode", Q_ARG(QVariant, id));
     }
     QQuickItem *taskRow(const QString &id) const
     {
@@ -211,6 +213,7 @@ struct Ui {
     {
         if (!root) return nullptr;
         std::function<QQuickItem *(QQuickItem *)> visit = [&](QQuickItem *item) -> QQuickItem * {
+            if (!item->isVisible()) return nullptr;
             if (item->property("text").toString().contains(needle)) return item;
             for (auto *child : item->childItems()) if (auto *found = visit(child)) return found;
             return nullptr;
@@ -235,7 +238,8 @@ struct Ui {
     {
         auto *item = find(name);
         if (!item || !item->isVisible() || !item->isEnabled()) return false;
-        window->update(); QTest::qWait(30);
+        window->update(); QTest::qWait(20); reveal(item);
+        window->update(); QTest::qWait(20);
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
             item->mapToScene(QPointF(item->width()/2, item->height()/2)).toPoint());
         return true;
@@ -249,45 +253,6 @@ private slots:
     void initTestCase()
     {
         configureClientUi(*qobject_cast<QGuiApplication *>(QCoreApplication::instance()));
-    }
-    void emptyEvidencePreservesAnalysis_data()
-    {
-        QTest::addColumn<bool>("bootstrap");
-        QTest::newRow("bootstrap") << true;
-        QTest::newRow("legacy") << false;
-    }
-    void emptyEvidencePreservesAnalysis()
-    {
-        QFETCH(bool, bootstrap);
-        Fixture f;
-        if (bootstrap) f.snapshots[MissionA]["project_context"] = QJsonObject{
-            {"mode", "bootstrap"}, {"base_commit", QString(40, 'a')}, {"initial_file_count", 0}};
-        else f.snapshots[MissionA].remove("project_context");
-        auto items = f.artifacts.value("items").toArray();
-        const QString summary = "项目结构建议\n来源一：创建 CMake 项目\n来源二：注册加法测试";
-        for (int i = 0; i < items.size(); ++i) {
-            auto artifact = items[i].toObject();
-            if (artifact.value("artifact_type") != "EvidenceBundle") continue;
-            artifact["content"] = QJsonObject{{"summary", summary}, {"items", QJsonArray{}}};
-            items[i] = artifact;
-        }
-        f.artifacts["items"] = items;
-        Ui ui(f, 1400, 900);
-        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
-        QVERIFY(ui.click("agentWorkbenchModeButton"));
-        ui.missions.selectMission(MissionA); QTRY_VERIFY(ui.missions.synchronized());
-        auto *notice = ui.find("missionInitializationNotice"); QVERIFY(notice);
-        QCOMPARE(notice->isVisible(), bootstrap);
-        ui.find("workbenchDetailTabs")->setProperty("currentIndex", 1);
-        QTRY_VERIFY(ui.find("missionEmptyEvidenceNotice"));
-        auto *empty = ui.find("missionEmptyEvidenceNotice"); QVERIFY(empty);
-        QVERIFY(empty->isVisible());
-        QCOMPARE(empty->property("text").toString(), bootstrap
-            ? QString("当前基线为空，无既有代码证据。以下为项目结构与测试方案分析。")
-            : QString("分析证据为空，请检查分析结果与执行状态。"));
-        auto *analysis = ui.find("missionEvidenceSummary"); QVERIFY(analysis);
-        QCOMPARE(analysis->property("text").toString(), summary);
-        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void chatDraftsStayWithTheirBackend()
     {
@@ -400,43 +365,12 @@ private slots:
         QTRY_VERIFY([&] { auto *item = ui.find("settingsPanel"); return !item || !item->isVisible(); }());
 
         QVERIFY(ui.click("agentWorkbenchModeButton"));
-        QTRY_VERIFY(requireInside("workbenchCenterScroll"));
-        auto *taskCenter = ui.find("missionTaskCenter"); QVERIFY(taskCenter);
-        if (windowWidth < 1080) {
-            QTRY_VERIFY(!taskCenter->isVisible());
-            QTRY_VERIFY(requireInside("workbenchCompactBar"));
-            QTRY_VERIFY(requireInside("workbenchTaskCenterToggle"));
-            QVERIFY(ui.click("workbenchTaskCenterToggle"));
-            QTRY_VERIFY(requireInside("missionTaskCenter"));
-            QTRY_VERIFY(requireInside("missionRequestInput"));
-            QVERIFY(noOverlap("missionTaskCenter", "workbenchCenterScroll"));
-        } else {
-            QTRY_VERIFY(requireInside("missionTaskCenter"));
-            QVERIFY(noOverlap("missionTaskCenter", "workbenchCenterScroll"));
-        }
+        QTRY_VERIFY(requireInside("missionTaskCenter"));
+        QTRY_VERIFY(requireInside("missionRequestInput"));
         QVERIFY(capture("workbench"));
-
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        if (!details->isVisible()) QVERIFY(ui.click("workbenchDetailsToggle"));
-        QTRY_VERIFY(requireInside("workbenchDetails"));
-        QTRY_VERIFY(requireInside("workbenchTabStripScroll"));
-        QTRY_VERIFY(requireInside("workbenchDetailScroll"));
-        auto *tabStrip = ui.find("workbenchTabStripScroll"); QVERIFY(tabStrip);
-        if (tabStrip->property("contentWidth").toReal() > tabStrip->width() + 1) {
-            auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-            tabs->setProperty("currentIndex", 7);
-            QTRY_VERIFY(tabStrip->property("contentX").toReal() > 0);
-        }
-        QVERIFY(noOverlap("missionTaskCenter", "workbenchDetails"));
-        QVERIFY(capture("details"));
-        if (windowWidth < 1300) {
-            QTRY_VERIFY(requireInside("workbenchReturnButton"));
-            QVERIFY(ui.click("workbenchReturnButton"));
-            QTRY_VERIFY(requireInside("workbenchCenterScroll"));
-        }
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
-    void populatedDetailPages_data()
+    void approvalAtSupportedWindowSizes_data()
     {
         QTest::addColumn<int>("windowWidth");
         QTest::addColumn<int>("windowHeight");
@@ -444,7 +378,7 @@ private slots:
         QTest::newRow("desktop-1280x720") << 1280 << 720;
         QTest::newRow("desktop-1600x900") << 1600 << 900;
     }
-    void populatedDetailPages()
+    void approvalAtSupportedWindowSizes()
     {
         QFETCH(int, windowWidth);
         QFETCH(int, windowHeight);
@@ -453,96 +387,25 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        auto *center = ui.find("workbenchCenterScroll"); QVERIFY(center);
-        if (windowWidth < 1300 && details->isVisible()) {
-            QVERIFY(ui.click("workbenchReturnButton"));
-            QTRY_VERIFY(!details->isVisible());
-        }
-        QTRY_VERIFY(insideWindow(center, ui.window));
-        auto *graph = ui.find("taskGraphView"); QVERIFY(graph);
-        QVERIFY(graph->isVisible());
-        const auto captureDir = qEnvironmentVariable("FORGEPILOT_UI_OUTPUT");
-        if (!captureDir.isEmpty()) {
-            QVERIFY(QDir().mkpath(captureDir));
-            QVERIFY(ui.window->grabWindow().save(captureDir + "/task-graph-"
-                + QString::number(windowWidth) + 'x' + QString::number(windowHeight) + ".png"));
-        }
-        if (!details->isVisible()) QVERIFY(ui.click("workbenchDetailsToggle"));
-        QTRY_VERIFY(insideWindow(details, ui.window));
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        auto *tabScroll = ui.find("workbenchTabStripScroll"); QVERIFY(tabScroll);
-        auto *detailScroll = ui.find("workbenchDetailScroll"); QVERIFY(detailScroll);
-        const QStringList pages = {"task", "evidence", "plan", "approval", "diff",
-                                   "validation", "review", "delivery"};
-        const QStringList panels = {"taskSpecPanel", "evidencePanel", "executionPlanPanel",
-                                    "approvalPanel", "missionDiffPanel", "validationPanel",
-                                    "reviewPanel", "deliveryPanel"};
-        auto fullyInDetailViewport = [&](QQuickItem *item) {
-            const auto rect = sceneBounds(item);
-            const auto viewport = sceneBounds(detailScroll);
-            return item->isVisible() && rect.left() >= viewport.left() - 1
-                && rect.right() <= viewport.right() + 1
-                && rect.top() >= viewport.top() - 1
-                && rect.bottom() <= viewport.bottom() + 1;
-        };
-        for (int index = 0; index < pages.size(); ++index) {
-            tabs->setProperty("currentIndex", index);
-            QTRY_COMPARE(tabs->property("currentIndex").toInt(), index);
-            QQuickItem *panel = nullptr;
-            QTRY_VERIFY((panel = ui.find(panels.at(index))) && panel->isVisible());
-            QTRY_VERIFY(insideWindow(tabScroll, ui.window));
-            QTRY_VERIFY(insideWindow(detailScroll, ui.window));
-            if (!captureDir.isEmpty()) {
-                QTest::qWait(30);
-                QVERIFY(ui.window->grabWindow().save(captureDir + '/' + pages.at(index) + '-'
-                    + QString::number(windowWidth) + 'x' + QString::number(windowHeight) + ".png"));
-            }
-            if (index == 3 || index == 7) {
-                auto *flickable = qobject_cast<QQuickItem *>(
-                    detailScroll->property("contentItem").value<QObject *>());
-                QVERIFY(flickable);
-                const auto maxY = std::max(0.0,
-                    flickable->property("contentHeight").toReal() - flickable->height());
-                QVERIFY(flickable->setProperty("contentY", maxY));
-                if (index == 3) {
-                    auto *approve = ui.find("missionApproveButton"); QVERIFY(approve);
-                    auto *reject = ui.find("missionRejectButton"); QVERIFY(reject);
-                    QTRY_VERIFY(fullyInDetailViewport(approve));
-                    QTRY_VERIFY(fullyInDetailViewport(reject));
-                    QVERIFY(approve->isEnabled() && reject->isEnabled());
-                } else {
-                    auto *preview = ui.find("missionDeliveryPreviewButton"); QVERIFY(preview);
-                    QTRY_VERIFY(fullyInDetailViewport(preview));
-                }
-            }
-        }
-        tabs->setProperty("currentIndex", 3);
+        QVERIFY(ui.click("workflowAttentionButton"));
         auto *approve = ui.find("missionApproveButton"); QVERIFY(approve);
-        auto *flickable = qobject_cast<QQuickItem *>(
-            detailScroll->property("contentItem").value<QObject *>());
-        QVERIFY(flickable);
-        QVERIFY(flickable->setProperty("contentY", std::max(0.0,
-            flickable->property("contentHeight").toReal() - flickable->height())));
-        QTRY_VERIFY(fullyInDetailViewport(approve));
+        auto *reject = ui.find("missionRejectButton"); QVERIFY(reject);
+        QTRY_VERIFY(([&] { ui.reveal(reject); return insideWindow(reject, ui.window); })());
+        QVERIFY(reject->isEnabled());
         QVERIFY(ui.click("missionApproveButton"));
         QTRY_COMPARE(f.approvalPosts, 1);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void longWorkbenchProseWraps_data()
     {
-        QTest::addColumn<int>("tab");
-        QTest::addColumn<QString>("panel");
         QTest::addColumn<QString>("artifactType");
-        QTest::newRow("task") << 0 << QString("taskSpecPanel") << QString("TaskSpec");
-        QTest::newRow("evidence") << 1 << QString("evidencePanel") << QString("EvidenceBundle");
-        QTest::newRow("plan") << 2 << QString("executionPlanPanel") << QString("ExecutionPlan");
-        QTest::newRow("review") << 6 << QString("reviewPanel") << QString("ReviewReport");
+        QTest::newRow("task") << QString("TaskSpec");
+        QTest::newRow("evidence") << QString("EvidenceBundle");
+        QTest::newRow("plan") << QString("ExecutionPlan");
+        QTest::newRow("review") << QString("ReviewReport");
     }
     void longWorkbenchProseWraps()
     {
-        QFETCH(int, tab);
-        QFETCH(QString, panel);
         QFETCH(QString, artifactType);
         Fixture f;
         const auto token = QString("GeneratedSymbol") + QString(160, 'W') + ".cpp";
@@ -569,12 +432,9 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        if (!details->isVisible()) QVERIFY(ui.click("workbenchDetailsToggle"));
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", tab);
+        QVERIFY(ui.openNode("test-node"));
         QQuickItem *label = nullptr;
-        QTRY_VERIFY((label = ui.textItem(ui.find(panel), token)) && label->isVisible());
+        QTRY_VERIFY((label = ui.textItem(ui.find("workflowDetails"), token)) && label->isVisible());
         QTRY_VERIFY(label->width() > 0 && label->property("contentWidth").toReal() > 0);
         QTRY_VERIFY(label->property("lineCount").toInt() > 1);
         const auto captureDir = qEnvironmentVariable("FORGEPILOT_UI_OUTPUT");
@@ -605,26 +465,10 @@ private slots:
         QTRY_COMPARE(ui.window->height(), 900);
         QTRY_VERIFY(sidebar->isVisible());
         QVERIFY(ui.click("agentWorkbenchModeButton"));
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        if (details->isVisible()) {
-            QVERIFY(ui.click("workbenchDetailsToggle"));
-            QTRY_VERIFY(!details->isVisible());
-        }
-        QVERIFY(ui.click("workbenchDetailsToggle"));
-        QTRY_VERIFY(details->isVisible());
-        ui.window->resize(860, 640);
-        QTRY_COMPARE(ui.window->width(), 860);
-        QTRY_COMPARE(ui.window->height(), 640);
-        QTest::qWait(100);
-        qInfo() << "NARROW DETAILS" << details->isVisible() << sceneBounds(details)
-            << "workbench" << sceneBounds(ui.find("agentWorkbenchPage"));
-        QTRY_VERIFY(within("workbenchDetails"));
-        QTRY_VERIFY(within("workbenchReturnButton"));
-        QVERIFY(ui.click("workbenchReturnButton"));
-        QTRY_VERIFY(within("workbenchCenterScroll"));
-        QTRY_VERIFY(within("workbenchTaskCenterToggle"));
-        QVERIFY(ui.click("workbenchTaskCenterToggle"));
         QTRY_VERIFY(within("missionTaskCenter"));
+        ui.window->resize(860, 640);
+        QTRY_VERIFY(within("missionTaskCenter"));
+        QTRY_VERIFY(within("missionRequestInput"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void mcpEditorFooterFitsMinimumWindow()
@@ -679,11 +523,10 @@ private slots:
         QTest::qWait(100);
         if (!captureDir.isEmpty()) QVERIFY(ui.window->grabWindow().save(captureDir + "/settings.png"));
         QTest::keyClick(ui.window, Qt::Key_Escape);
-        auto *workbench = ui.find("agentWorkbenchPage"); QVERIFY(workbench);
         QVERIFY(ui.click("agentWorkbenchModeButton"));
+        auto *workbench = ui.find("workflowPage"); QVERIFY(workbench);
         QTRY_VERIFY(workbench->isVisible());
-        auto *detailTabs = ui.find("workbenchDetailTabs"); QVERIFY(detailTabs);
-        QVERIFY2(detailTabs->width() >= 8 * 60, "Workbench detail tabs must retain readable widths");
+        QTRY_VERIFY(ui.find("missionRequestInput")->isVisible());
         if (!captureDir.isEmpty()) QVERIFY(ui.window->grabWindow().save(captureDir + "/agent-workbench.png"));
         QCOMPARE(ui.conversations.mode(), QString("chat"));
         QCOMPARE(prompt->property("text").toString(), QString("Draft stays in free chat"));
@@ -755,43 +598,31 @@ private slots:
         QVERIFY(!status->property("text").toString().isEmpty());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
-    void longWorkbenchHeaderCanExpandScrollAndCopy()
+    void selectedTaskHistoryExpandsAndCopiesLongTitleAndPath()
     {
         Fixture f;
-        const QString longRequest = QStringLiteral("逐项检查构建、验证与交付路径，保留全部上下文。")
-            + QStringLiteral("详细任务说明与连续中文内容").repeated(80);
-        const QString longPath = QStringLiteral("D:/Development/ForgePilot/")
-            + QStringLiteral("very_long_nested_directory/").repeated(16) + "source.cpp";
-        auto snapshot = f.snapshots.value(MissionA);
-        snapshot["request"] = longRequest;
-        snapshot["repository_path"] = longPath;
-        f.snapshots[MissionA] = snapshot;
-        Ui ui(f);
+        const QString request = QStringLiteral("详细任务说明与连续中文内容").repeated(100);
+        const QString path = "D:/project/" + QString("very_long_nested_directory/").repeated(16);
+        f.snapshots[MissionA]["request"] = request;
+        f.snapshots[MissionA]["repository_path"] = path;
+        Ui ui(f, 1400, 900);
         QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        QVERIFY(ui.click("workbenchReturnButton"));
-        auto *titleViewer = ui.find("missionHeaderTitleFullText"); QVERIFY(titleViewer);
-        QTRY_VERIFY(titleViewer->isVisible());
-        auto *titleToggle = ui.find("missionHeaderTitleFullTextToggle"); QVERIFY(titleToggle);
-        QVERIFY(QMetaObject::invokeMethod(titleToggle, "clicked"));
-        QTRY_VERIFY(titleViewer->property("expanded").toBool());
-        auto *titleLoader = ui.find("missionHeaderTitleFullTextLoader"); QVERIFY(titleLoader);
-        QTRY_VERIFY(titleLoader->property("item").value<QObject *>());
-        auto *loaded = qobject_cast<QQuickItem *>(titleLoader->property("item").value<QObject *>());
-        QVERIFY(loaded);
-        auto *fullText = ui.textItem(loaded, longRequest); QVERIFY(fullText);
-        QCOMPARE(fullText->property("text").toString(), longRequest);
-        QTRY_VERIFY(loaded->property("contentHeight").toReal() > loaded->height());
-        auto *titleCopy = ui.find("missionHeaderTitleFullTextCopy"); QVERIFY(titleCopy);
-        QVERIFY(QMetaObject::invokeMethod(titleCopy, "clicked"));
-        QTRY_COMPARE(QGuiApplication::clipboard()->text(), longRequest);
-        auto *pathViewer = ui.find("missionRepositoryPathFullText"); QVERIFY(pathViewer);
-        QVERIFY(pathViewer->isVisible());
-        auto *pathCopy = ui.find("missionRepositoryPathFullTextCopy"); QVERIFY(pathCopy);
-        QVERIFY(QMetaObject::invokeMethod(pathCopy, "clicked"));
-        QTRY_COMPARE(QGuiApplication::clipboard()->text(), longPath);
+        auto *full = ui.find("missionTaskFull"); QVERIFY(full);
+        QTRY_VERIFY(full->isVisible());
+        QVERIFY(ui.click("missionTaskFullToggle"));
+        QTRY_VERIFY(full->property("expanded").toBool());
+        auto *loader = ui.find("missionTaskFullLoader"); QVERIFY(loader);
+        auto *viewer = qobject_cast<QQuickItem *>(loader->property("item").value<QObject *>());
+        QVERIFY(viewer);
+        auto *body = ui.textItem(viewer, request); QVERIFY(body);
+        const auto text = body->property("text").toString();
+        QVERIFY(text.contains(path));
+        QTRY_VERIFY(viewer->property("contentHeight").toReal() > viewer->height());
+        QVERIFY(ui.click("missionTaskFullCopy"));
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), text);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void longTaskCenterInputsRemainReadableAndCopyable()
@@ -809,12 +640,8 @@ private slots:
             + QStringLiteral("nested_repository_directory/").repeated(15);
         QVERIFY(QMetaObject::invokeMethod(ui.window, "openTaskDraft", Q_ARG(QVariant, longRequest),
             Q_ARG(QVariant, QString()), Q_ARG(QVariant, longContext)));
-        auto *taskCenterToggle = ui.find("workbenchTaskCenterToggle");
-        QVERIFY(taskCenterToggle);
-        auto *taskCenter = ui.find("missionTaskCenter");
-        QVERIFY(taskCenter);
-        if (!taskCenter->isVisible()) QVERIFY(ui.click("workbenchTaskCenterToggle"));
-        QTRY_VERIFY(taskCenter->isVisible());
+        auto *taskCenter = ui.find("missionTaskCenter"); QVERIFY(taskCenter);
+        QTRY_VERIFY(insideWindow(taskCenter, ui.window));
         auto *request = ui.find("missionRequestInput"); QVERIFY(request);
         QTRY_COMPARE(request->property("text").toString(), longRequest);
         auto *requestScroll = ui.find("missionRequestScroll"); QVERIFY(requestScroll);
@@ -831,21 +658,6 @@ private slots:
         auto *pathCopy = ui.find("missionRepositoryInputFullCopy"); QVERIFY(pathCopy);
         QVERIFY(QMetaObject::invokeMethod(pathCopy, "clicked"));
         QTRY_COMPARE(QGuiApplication::clipboard()->text(), longPath);
-        auto *missionHeader = ui.find("missionHeader"); QVERIFY(missionHeader);
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        QVERIFY(ui.click("workbenchDetailsToggle"));
-        QTRY_VERIFY(details->isVisible());
-        QTRY_VERIFY(details->mapToScene(QPointF(0, 0)).x()
-            >= taskCenter->mapToScene(QPointF(taskCenter->width(), 0)).x() - 1);
-        const auto taskRight = taskCenter->mapToScene(QPointF(taskCenter->width(), 0)).x();
-        const auto detailsLeft = details->mapToScene(QPointF(0, 0)).x();
-        QVERIFY(!missionHeader->isVisible());
-        QVERIFY2(taskRight <= detailsLeft + 1, "Task center must not overlap compact details");
-        QVERIFY2(detailsLeft + details->width() <= ui.window->width() + 1, "Details must stay inside the narrow window");
-        QVERIFY(ui.click("workbenchReturnButton"));
-        QTRY_VERIFY(missionHeader->isVisible());
-        const auto centerRight = missionHeader->mapToScene(QPointF(missionHeader->width(), 0)).x();
-        QVERIFY2(centerRight <= ui.window->width() + 1, "Wrapped mission content must stay inside the narrow window");
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void longGraphNodeAndDeliveryPathHaveFullTextActions()
@@ -872,59 +684,19 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        QVERIFY(ui.click("workbenchReturnButton"));
-        auto *nodeFull = ui.find("missionGraphNodeFull"); QVERIFY(nodeFull);
-        QCOMPARE(nodeFull->property("text").toString(), longNode);
-        auto *nodeCopy = ui.find("missionGraphNodeFullCopy"); QVERIFY(nodeCopy);
+        QVERIFY(ui.openNode(longNode));
+        auto *nodeFull = ui.find("workflowNodeMore"); QVERIFY(nodeFull);
+        QTRY_VERIFY(nodeFull->property("text").toString().contains(longNode));
+        auto *nodeCopy = ui.find("workflowNodeMoreCopy"); QVERIFY(nodeCopy);
         QVERIFY(QMetaObject::invokeMethod(nodeCopy, "clicked"));
-        QTRY_COMPARE(QGuiApplication::clipboard()->text(), longNode);
-        QVERIFY(ui.click("workbenchDetailsToggle"));
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 7);
+        QTRY_VERIFY(QGuiApplication::clipboard()->text().contains(longNode));
+        QVERIFY(ui.openNode("delivery_bundle"));
         auto *delivery = ui.find("missionDeliveryBundleDetails"); QVERIFY(delivery);
         QTRY_VERIFY(delivery->property("text").toString().contains(longPath));
         auto *deliveryCopy = ui.find("missionDeliveryBundleDetailsCopy"); QVERIFY(deliveryCopy);
         QVERIFY(QMetaObject::invokeMethod(deliveryCopy, "clicked"));
         QTRY_VERIFY(QGuiApplication::clipboard()->text().contains(longPath));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
-    }
-    void modeSwitchLatencyBaseline()
-    {
-        Fixture f; Ui ui(f);
-        auto startupClock = std::make_shared<QElapsedTimer>();
-        auto firstFrameMs = std::make_shared<qint64>(-1);
-        QObject::connect(&ui.engine, &QQmlApplicationEngine::objectCreated, &ui.engine,
-            [startupClock, firstFrameMs](QObject *root, const QUrl &) {
-                auto *window = qobject_cast<QQuickWindow *>(root);
-                if (window) QObject::connect(window, &QQuickWindow::frameSwapped, window,
-                    [startupClock, firstFrameMs] { if (*firstFrameMs < 0) *firstFrameMs = startupClock->elapsed(); });
-            });
-        startupClock->start();
-        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
-        if (*firstFrameMs < 0) QTest::qWait(100);
-        if (*firstFrameMs >= 0)
-            qInfo().noquote() << "BENCH Qt QML fixture load to first frame (offscreen) ms=" << *firstFrameMs;
-        else
-            qInfo().noquote() << "BENCH Qt QML fixture first frame unavailable on offscreen platform";
-        auto *workbench = ui.find("agentWorkbenchPage");
-        auto *workbenchButton = ui.find("agentWorkbenchModeButton");
-        auto *chatButton = ui.find("freeChatModeButton");
-        QVERIFY(workbench); QVERIFY(workbenchButton); QVERIFY(chatButton);
-        QList<qint64> microseconds;
-        for (int i = 0; i < 7; ++i) {
-            QElapsedTimer clock;
-            clock.start();
-            QVERIFY(QMetaObject::invokeMethod(workbenchButton, "clicked"));
-            QCoreApplication::processEvents();
-            QTRY_VERIFY(workbench->isVisible());
-            microseconds.append(clock.nsecsElapsed() / 1000);
-            QVERIFY(QMetaObject::invokeMethod(chatButton, "clicked"));
-            QCoreApplication::processEvents();
-            QTRY_VERIFY(!workbench->isVisible());
-        }
-        std::sort(microseconds.begin(), microseconds.end());
-        qInfo().noquote() << "BENCH UI mode switch state latency (offscreen, warm) p50_ms="
-            << microseconds[3] / 1000.0 << "p95_ms=" << microseconds[6] / 1000.0;
     }
     void showsFrozenApprovalAndSubmitsOnce()
     {
@@ -933,6 +705,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.click("workflowAttentionButton"));
         QTRY_VERIFY(ui.missions.approval()->available());
         auto *details = ui.find("missionApprovalDetails"); QVERIFY(details);
         const auto summary = details->property("text").toString();
@@ -965,6 +738,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.click("workflowAttentionButton"));
         auto *panel = ui.find("approvalPanel"); QVERIFY(panel);
         QTRY_VERIFY(panel->property("changeNotice").toString().isEmpty());
 
@@ -1025,8 +799,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 7);
+        QVERIFY(ui.openNode("delivery_bundle"));
         auto *panel = ui.find("deliveryPanel"); QVERIFY(panel);
         ui.missions.delivery()->prepare(mode);
         QTRY_VERIFY(ui.missions.delivery()->canConfirm());
@@ -1052,8 +825,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 7);
+        QVERIFY(ui.openNode("delivery_bundle"));
         auto *mode = ui.find("missionDeliveryMode"); QVERIFY(mode);
         mode->setProperty("currentIndex", 4);
         auto *preview = ui.find("missionDeliveryPreviewButton"); QVERIFY(preview);
@@ -1063,7 +835,7 @@ private slots:
         QCOMPARE(ui.missions.delivery()->error(), preview->property("text").toString());
         QVERIFY(!ui.missions.delivery()->busy());
     }
-    void deliveryPreviewSurvivesTabSwitchAndConfirmsOnce_data()
+    void deliveryPreviewSurvivesNodeSwitchAndConfirmsOnce_data()
     {
         QTest::addColumn<QString>("mode");
         QTest::addColumn<int>("modeIndex");
@@ -1071,7 +843,7 @@ private slots:
         QTest::newRow("abandon") << QString("abandon") << 4 << QString();
         QTest::newRow("squash") << QString("squash") << 3 << QString("release/delivery");
     }
-    void deliveryPreviewSurvivesTabSwitchAndConfirmsOnce()
+    void deliveryPreviewSurvivesNodeSwitchAndConfirmsOnce()
     {
         QFETCH(QString, mode);
         QFETCH(int, modeIndex);
@@ -1098,10 +870,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        if (!details->isVisible()) QVERIFY(ui.click("workbenchDetailsToggle"));
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 7);
+        QVERIFY(ui.openNode("delivery_bundle"));
         auto *modeInput = ui.find("missionDeliveryMode"); QVERIFY(modeInput);
         auto *targetInput = ui.find("missionDeliveryTarget"); QVERIFY(targetInput);
         QVERIFY(modeInput->setProperty("currentIndex", modeIndex));
@@ -1115,12 +884,10 @@ private slots:
         QCOMPARE(deliveryPosts.first().value("target_branch").toString(), targetBranch);
         QCOMPARE(deliveryPosts.first().value("expected_revision").toInteger(), 8);
 
-        QPointer<QQuickItem> oldPanel = ui.find("deliveryPanel"); QVERIFY(oldPanel);
-        tabs->setProperty("currentIndex", 4);
-        QTRY_VERIFY(oldPanel.isNull());
-        QVERIFY(ui.find("missionDiffPanel"));
-        tabs->setProperty("currentIndex", 7);
-        QTRY_VERIFY(ui.find("deliveryPanel"));
+        QVERIFY(ui.openNode("test-node"));
+        QTRY_VERIFY(!ui.find("deliveryPanel")->isVisible());
+        QVERIFY(ui.openNode("delivery_bundle"));
+        QTRY_VERIFY(ui.find("deliveryPanel")->isVisible());
         modeInput = ui.find("missionDeliveryMode"); QVERIFY(modeInput);
         targetInput = ui.find("missionDeliveryTarget"); QVERIFY(targetInput);
         QCOMPARE(modeInput->property("currentIndex").toInt(), modeIndex);
@@ -1201,10 +968,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *details = ui.find("workbenchDetails"); QVERIFY(details);
-        if (!details->isVisible()) QVERIFY(ui.click("workbenchDetailsToggle"));
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 7);
+        QVERIFY(ui.openNode("delivery_bundle"));
         ui.missions.delivery()->prepare(mode, mode == "squash" ? "release/delivery" : "");
         QTRY_VERIFY(ui.missions.delivery()->canConfirm());
         auto *confirmButton = ui.find("missionDeliveryConfirmButton"); QVERIFY(confirmButton);
@@ -1242,6 +1006,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.click("workflowAttentionButton"));
         QTRY_VERIFY(ui.missions.approval()->available());
         QVERIFY(ui.click("missionRejectButton"));
         QTRY_VERIFY(ui.find("missionRejectConfirm") && ui.find("missionRejectConfirm")->isEnabled());
@@ -1299,111 +1064,12 @@ private slots:
             second->mapToScene(QPointF(second->width()/2, second->height()/2)).toPoint());
         QTRY_COMPARE(ui.missions.taskId(), MissionB);
         QTRY_VERIFY(ui.missions.synchronized());
-        auto *recovery = ui.find("missionRecoveryButton"); QVERIFY(recovery);
+        QVERIFY(ui.click("workflowAttentionButton"));
+        auto *recovery = ui.find("workflowRecoveryPreview"); QVERIFY(recovery);
         QVERIFY(recovery->isVisible());
-        QVERIFY(ui.find("missionRefreshButton"));
+        QVERIFY(ui.find("workflowMoreButton")->isVisible());
         // The approval from the previous task must not remain actionable.
         if (auto *approve = ui.find("missionApproveButton")) QVERIFY(!approve->isEnabled());
-        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
-    }
-    void boundsDiffAndValidationText()
-    {
-        Fixture f; Ui ui(f, 860, 640);
-        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
-        QVERIFY(ui.click("agentWorkbenchModeButton"));
-        ui.missions.selectMission(MissionA);
-        QTRY_VERIFY(ui.missions.synchronized());
-        auto items = f.artifacts.value("items").toArray();
-        QJsonObject changeSet, report;
-        for (const auto &entry : items) {
-            const auto artifact = entry.toObject();
-            if (artifact.value("artifact_type") == "ChangeSet") changeSet = artifact;
-            if (artifact.value("artifact_type") == "ValidationReport") report = artifact;
-        }
-        QVERIFY(!changeSet.isEmpty()); QVERIFY(!report.isEmpty());
-        const auto longPatch = (QString("+diff line ") + QString(160, 'x') + '\n').repeated(3000);
-        const auto longPath = QString("src/") + QString("deeply_nested_directory/").repeated(14) + "implementation.cpp";
-        auto changeContent = changeSet.value("content").toObject();
-        auto files = changeContent.value("files").toArray();
-        QVERIFY(!files.isEmpty());
-        auto file = files.first().toObject(); file["unified_diff"] = longPatch; file["path"] = longPath; files[0] = file;
-        changeContent["files"] = files; changeSet["content"] = changeContent;
-        ui.missions.diff()->setSnapshot({{"task_id", MissionA}, {"patch", ""}, {"change_sets", QJsonArray{changeSet}}});
-        const auto longOutput = (QString("log line ") + QString(160, 'y') + '\n').repeated(3000);
-        const auto longCommand = QString("cmake --build ") + QString("very_deep_build_directory/").repeated(12);
-        auto reportContent = report.value("content").toObject();
-        auto commands = reportContent.value("commands").toArray();
-        QVERIFY(!commands.isEmpty());
-        auto command = commands.first().toObject(); command["output_summary"] = longOutput; command["command_summary"] = longCommand; commands[0] = command;
-        reportContent["commands"] = commands; report["content"] = reportContent;
-        ui.missions.validation()->setSnapshot({{"task_id", MissionA}, {"items", QJsonArray{report}}, {"latest", report}});
-        auto *tabs = ui.find("workbenchDetailTabs"); QVERIFY(tabs);
-        tabs->setProperty("currentIndex", 4);
-        QTRY_VERIFY(ui.find("missionDiffFiles"));
-        QQuickItem *diffRow = nullptr;
-        QTRY_VERIFY((diffRow = ui.textItem(ui.find("missionDiffFiles"), file.value("path").toString())));
-        QVERIFY(diffRow->isEnabled());
-        ui.window->update(); QTest::qWait(30);
-        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
-            diffRow->mapToScene(QPointF(diffRow->width()/2, diffRow->height()/2)).toPoint());
-        auto *diffText = ui.find("missionDiffText"); QVERIFY(diffText);
-        QTRY_COMPARE(diffText->property("text").toString().size(), 12000);
-        QCOMPARE(diffText->property("text").toString(), longPatch.left(12000));
-        auto *diffScroll = ui.find("missionDiffScroll"); QVERIFY(diffScroll);
-        QTRY_VERIFY(diffScroll->property("contentHeight").toReal() > diffScroll->height());
-        QTRY_VERIFY(diffScroll->property("contentWidth").toReal() > diffScroll->width());
-        auto *diffFlickable = qobject_cast<QQuickItem *>(
-            diffScroll->property("contentItem").value<QObject *>());
-        QVERIFY(diffFlickable);
-        QVERIFY(diffFlickable->setProperty("contentY", 100));
-        QVERIFY(diffFlickable->setProperty("contentX", 100));
-        QTRY_VERIFY(diffFlickable->property("contentY").toReal() > 0);
-        QTRY_VERIFY(diffFlickable->property("contentX").toReal() > 0);
-        auto *diffPath = ui.find("missionDiffPathFullText"); QVERIFY(diffPath);
-        QVERIFY(diffPath->property("text").toString().contains(longPath));
-        auto *diffPathCopy = ui.find("missionDiffPathFullTextCopy"); QVERIFY(diffPathCopy);
-        QVERIFY(QMetaObject::invokeMethod(diffPathCopy, "clicked"));
-        QTRY_VERIFY(QGuiApplication::clipboard()->text().contains(longPath));
-        auto *diffCopy = ui.find("missionDiffCopyButton"); QVERIFY(diffCopy);
-        QVERIFY(QMetaObject::invokeMethod(diffCopy, "clicked"));
-        QTRY_COMPARE(QGuiApplication::clipboard()->text(), longPatch.left(12000));
-        auto *more = ui.find("missionDiffMore"); QVERIFY(more); QVERIFY(more->isEnabled());
-        QVERIFY(QMetaObject::invokeMethod(more, "clicked"));
-        QTRY_COMPARE(diffText->property("text").toString(), longPatch.mid(12000, 12000));
-        const auto captureDir = qEnvironmentVariable("FORGEPILOT_UI_OUTPUT");
-        if (!captureDir.isEmpty()) {
-            QVERIFY(QDir().mkpath(captureDir));
-            QVERIFY(ui.window->grabWindow().save(captureDir + "/long-diff-860x640.png"));
-        }
-        tabs->setProperty("currentIndex", 5);
-        QTRY_VERIFY(ui.find("missionValidationCommands"));
-        QQuickItem *validationRow = nullptr;
-        QTRY_VERIFY((validationRow = ui.textItem(ui.find("missionValidationCommands"), command.value("command_summary").toString())));
-        ui.window->update(); QTest::qWait(30);
-        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
-            validationRow->mapToScene(QPointF(validationRow->width()/2, validationRow->height()/2)).toPoint());
-        auto *output = ui.find("missionValidationOutput"); QVERIFY(output);
-        QTRY_COMPARE(output->property("text").toString(), longOutput.left(12000));
-        auto *validationScroll = ui.find("missionValidationScroll"); QVERIFY(validationScroll);
-        QTRY_VERIFY(validationScroll->property("contentHeight").toReal() > validationScroll->height());
-        QTRY_VERIFY(validationScroll->property("contentWidth").toReal() > validationScroll->width());
-        auto *validationFlickable = qobject_cast<QQuickItem *>(
-            validationScroll->property("contentItem").value<QObject *>());
-        QVERIFY(validationFlickable);
-        QVERIFY(validationFlickable->setProperty("contentY", 100));
-        QVERIFY(validationFlickable->setProperty("contentX", 100));
-        QTRY_VERIFY(validationFlickable->property("contentY").toReal() > 0);
-        QTRY_VERIFY(validationFlickable->property("contentX").toReal() > 0);
-        auto *commandFull = ui.find("missionValidationCommandFull"); QVERIFY(commandFull);
-        QCOMPARE(commandFull->property("text").toString(), longCommand);
-        auto *commandCopy = ui.find("missionValidationCommandFullCopy"); QVERIFY(commandCopy);
-        QVERIFY(QMetaObject::invokeMethod(commandCopy, "clicked"));
-        QTRY_COMPARE(QGuiApplication::clipboard()->text(), longCommand);
-        auto *logCopy = ui.find("missionValidationCopyButton"); QVERIFY(logCopy);
-        QVERIFY(QMetaObject::invokeMethod(logCopy, "clicked"));
-        QTRY_COMPARE(QGuiApplication::clipboard()->text(), longOutput.left(12000));
-        if (!captureDir.isEmpty())
-            QVERIFY(ui.window->grabWindow().save(captureDir + "/long-validation-860x640.png"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void reconnectsWithoutLosingUiAndReportsBackendExit()
@@ -1413,6 +1079,7 @@ private slots:
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.click("workflowAttentionButton"));
         QTRY_COMPARE(f.streams.size(), 1);
         Request held;
         bool holdGraph = true;
@@ -1433,7 +1100,7 @@ private slots:
         f.source.close();
         f.streams.last().socket->disconnectFromHost();
         QTRY_VERIFY_WITH_TIMEOUT(!ui.missions.error().isEmpty(), 5000);
-        QVERIFY(ui.find("missionRefreshButton"));
+        QVERIFY(ui.find("workflowMoreButton")->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 };
