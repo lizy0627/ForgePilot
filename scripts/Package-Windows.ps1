@@ -119,6 +119,7 @@ foreach ($path in @($zip, $checksum, $buildRoot)) { Assert-NoReparseInPath $path
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 $releaseReadme = Join-Path $root 'docs\windows-release-readme.md'
+Copy-File (Join-Path $root 'protocol\examples.json') 'protocol\examples.json'
 if (Test-Path -LiteralPath $releaseReadme -PathType Leaf) {
     Copy-File $releaseReadme 'README.md'
 }

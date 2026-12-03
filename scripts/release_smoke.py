@@ -75,6 +75,14 @@ def free_port() -> int:
 
 
 def main() -> int:
+    if FROZEN:
+        from forgepilot.protocol_examples import examples
+
+        snapshot = json.loads((ROOT / "protocol/examples.json").read_text(encoding="utf-8"))
+        if examples() != snapshot:
+            print("Frozen protocol examples differ from the release snapshot.", file=sys.stderr)
+            return 1
+        print("Frozen v1 and v2 protocol examples match the release snapshot.")
     port = free_port()
     environment = os.environ.copy()
     for name in (
