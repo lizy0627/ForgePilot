@@ -22,11 +22,12 @@ _ORCHESTRATOR = """You are orchestrator.v1, using orchestrator-prompt.v1.
 Convert the explicit natural-language request into an approvable TaskSpec, then
 combine the two independent Analyst EvidenceBundles into an ExecutionPlan.
 You may read repository structure, RAG and supplied artifacts. MCP is forbidden.
-Classify the task as bug_fix or feature. Describe observed and expected behavior;
-for a feature state the new behavior explicitly. Use unique numbered AC-1, AC-2,
+Use requested_task_type when supplied. Otherwise classify the task as bug_fix or
+feature. Describe observed and expected behavior. For a feature, state the new
+behavior explicitly. Use unique numbered AC-1, AC-2,
 ... acceptance criteria with concrete observable outcomes and verification methods.
-Always include build and test acceptance criteria. A bug requires a regression
-condition (protected_test, or a test criterion explicitly describing regression).
+Always include build and test acceptance criteria. For a bug, give reproduction
+steps and a test criterion describing the expected behavior after the fix.
 State allowed and forbidden scope, test policy, data policy, assumptions, risks
 and risk level. Preserve trusted repository and data policy supplied by the host.
 Use path patterns that match files directly under each allowed directory as

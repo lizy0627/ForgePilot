@@ -145,17 +145,44 @@ def test_all_input_schemas_validate_selected_context_only():
     lambda value: value.update(task_type="maintenance"),
     lambda value: value.update(risks=[]),
     lambda value: value.update(forbidden_scope=[]),
-    lambda value: value["acceptance_criteria"].pop(1),
-    lambda value: value["acceptance_criteria"][0].update(verification="inspection"),
     lambda value: value["acceptance_criteria"][0].update(id="REQ-1"),
     lambda value: value["acceptance_criteria"][0].update(description="works as expected"),
-    lambda value: value["problem"].update(reproduction_steps=[]),
 ])
-def test_analysis_tasks_require_verifiable_scope_risks_build_test_and_regression(mutation):
+def test_analysis_tasks_require_valid_scope_risks_and_observable_criteria(mutation):
     payload = task_payload()
     mutation(payload)
     with pytest.raises(ValidationError):
         validate_task_spec(payload)
+
+
+@pytest.mark.parametrize("verification", ["test", "ctest"])
+@pytest.mark.parametrize("description", [
+    "关闭窗口后一秒内工作线程停止",
+    "回归测试：关闭窗口后一秒内工作线程停止",
+    "The worker stops within one second of closing the window.",
+    "Regression test: The worker stops within one second of closing the window.",
+])
+def test_bug_test_criteria_accept_equivalent_descriptions(verification, description):
+    payload = task_payload()
+    payload["acceptance_criteria"].pop()  # Only the selected test criterion and the build remain.
+    payload["acceptance_criteria"][0].update(verification=verification, description=description)
+    assert validate_task_spec(payload).acceptance_criteria[0].description == description
+    Draft202012Validator(output_schema("draft_task_spec")).validate(payload)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda value: value["problem"].update(reproduction_steps=[]),
+    lambda value: value["acceptance_criteria"][0].update(verification="inspection"),
+    lambda value: value["acceptance_criteria"][1].update(verification="inspection"),
+], ids=["missing-reproduction", "missing-test", "missing-build"])
+def test_bug_requires_reproduction_build_and_test_in_both_contracts(mutation):
+    payload = task_payload()
+    payload["acceptance_criteria"].pop()  # One test criterion and one build criterion.
+    mutation(payload)
+    with pytest.raises(ValidationError):
+        validate_task_spec(payload)
+    with pytest.raises(JsonValidationError):
+        Draft202012Validator(output_schema("draft_task_spec")).validate(payload)
 
 
 def test_feature_requires_new_behavior_and_does_not_require_bug_reproduction():

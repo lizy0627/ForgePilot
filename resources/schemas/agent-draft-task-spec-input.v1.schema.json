@@ -107,8 +107,25 @@
     "request": {
       "maxLength": 8192,
       "minLength": 1,
+      "pattern": "\\S",
       "title": "Request",
       "type": "string"
+    },
+    "requested_task_type": {
+      "anyOf": [
+        {
+          "enum": [
+            "bug_fix",
+            "feature"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Requested Task Type"
     }
   },
   "required": [

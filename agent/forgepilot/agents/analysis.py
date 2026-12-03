@@ -12,7 +12,7 @@ import json
 
 from pydantic import Field
 
-from ..artifacts.models import ArtifactModel, DataPolicy, EvidenceBundle, ExecutionPlan, RepositorySpec, TaskSpec
+from ..artifacts.models import DataPolicy, EvidenceBundle, ExecutionPlan, TaskSpec
 from ..artifacts.store import ArtifactStorageError
 from ..artifacts.validation import create_artifact
 from ..errors import ForgePilotError, node_failure_reason
@@ -31,17 +31,16 @@ from ..skills.selection import skill_manifest_sha256, skill_reference_payload
 from .definitions import AgentRole
 from .registry import AgentRegistry
 from .prompts import get_prompt
-from .contracts import output_schema, validate_task_spec, validate_evidence_bundle, validate_execution_plan
+from .contracts import (
+    DraftTaskSpecInput, output_schema, validate_evidence_bundle, validate_execution_plan, validate_task_spec,
+)
 from .analysis_tools import build_analysis_registry, validate_evidence
-from .project_context import ProjectContext, is_bootstrap
+from .project_context import is_bootstrap
 
 
-class AnalysisRequest(ArtifactModel):
-    request: str = Field(min_length=1, max_length=8192)
-    repository: RepositorySpec
+class AnalysisRequest(DraftTaskSpecInput):
     data_policy: DataPolicy = DataPolicy()
     language: str = Field(default="zh-CN", min_length=1, max_length=32)
-    project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 STAGES = {
@@ -402,6 +401,8 @@ class AnalysisService:
             # select a different repository/toolchain than the caller supplied.
             schema["properties"]["data_policy"] = {"const": data_policy.model_dump(mode="json")}
             schema["properties"]["repository"] = {"const": request.repository.model_dump(mode="json")}
+            if request.requested_task_type is not None:
+                schema["properties"]["task_type"] = {"const": request.requested_task_type}
         else:
             specs = self._inputs(context, TaskSpec)
             if len(specs) != 1:

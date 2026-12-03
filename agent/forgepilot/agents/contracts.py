@@ -6,10 +6,9 @@ artifacts cross these stricter model/schema boundaries before publication.
 from __future__ import annotations
 
 from copy import deepcopy
-import re
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from ..artifacts.models import (
     AcceptanceCriterion, ArtifactModel, DataPolicy, EvidenceBundle,
@@ -52,11 +51,6 @@ class AnalysisTaskSpec(TaskSpec):
         if self.task_type == "bug_fix":
             if not self.problem.reproduction_steps:
                 raise ValueError("Bug fixes require reproduction steps")
-            if not any(item.verification == "protected_test" or (
-                    item.verification in {"test", "ctest"}
-                    and re.search(r"regression|回归", item.description, re.IGNORECASE))
-                    for item in self.acceptance_criteria):
-                raise ValueError("Bug fixes require an explicit regression acceptance criterion")
         elif self.problem.expected_behavior == self.problem.observed_behavior:
             raise ValueError("Features must identify new expected behavior")
         return self
@@ -83,7 +77,9 @@ class BootstrapEvidenceBundle(AnalysisEvidenceBundle):
 
 
 class DraftTaskSpecInput(ArtifactModel):
-    request: Text
+    request: Annotated[Text, StringConstraints(strip_whitespace=False, pattern=r"\S")]
+    requested_task_type: Literal["bug_fix", "feature"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     repository: RepositorySpec
     data_policy: DataPolicy
     language: Annotated[str, Field(min_length=1, max_length=128)] = "en"
@@ -157,12 +153,6 @@ def output_schema(stage: str, *, task_spec: TaskSpec | None = None,
             "then": {"properties": {
                 "problem": {"properties": {"reproduction_steps": {"minItems": 1}},
                             "required": ["reproduction_steps"]},
-                "acceptance_criteria": {"contains": {"anyOf": [
-                    {"properties": {"verification": {"const": "protected_test"}}, "required": ["verification"]},
-                    {"properties": {"verification": {"enum": ["test", "ctest"]},
-                                    "description": {"pattern": "[Rr][Ee][Gg][Rr][Ee][Ss][Ss][Ii][Oo][Nn]|回归"}},
-                     "required": ["verification", "description"]},
-                ]}},
             }},
         }]
     elif stage in {"generate_plan", "generalist_plan"} and task_spec is not None:

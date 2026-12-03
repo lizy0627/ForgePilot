@@ -11,6 +11,7 @@ import pytest
 
 from closed_loop_support import ORIGINAL, make_loop_case, review_response
 from conftest import reply
+from forgepilot.agents.contracts import DraftTaskSpecInput
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
 from forgepilot.models.gateway import ModelGateway
@@ -39,14 +40,18 @@ def frames(text):
 
 
 class AnalysisProvider:
-    def __init__(self, case, *, public_only=False):
+    def __init__(self, case, *, public_only=False, draft_types=()):
         self.case = case
         self.public_only = public_only
+        self.draft_types = iter(draft_types)
+        self.draft_inputs = []
 
     async def chat(self, messages, tools=None):
         payload = json.loads(next(message["content"] for message in messages if message["role"] == "user"))
         if "request" in payload:
+            self.draft_inputs.append(payload)
             result = self.case.spec.content.model_dump(mode="json")
+            result["task_type"] = next(self.draft_types, result["task_type"])
             result["repository"] = payload["repository"]
             result["data_policy"] = payload["data_policy"]
             if self.public_only:
@@ -69,21 +74,25 @@ class AnalysisProvider:
         pass
 
 
-@pytest.mark.asyncio
-async def test_http_public_mission_without_oracle_reaches_truthful_delivery(tmp_path, git_exe):
-    case = await make_loop_case(tmp_path, git_exe)
+def analysis_gateway(case, analyst):
     base = case.gateway.router.configuration
-    providers = {**case.providers, "analysis": AnalysisProvider(case, public_only=True)}
-    response = review_response()
-    public_review = json.loads(response.message.content)
-    public_review["test_review"] = "Public CTest passed; Protected Oracle was not run"
-    providers["review"].responses = [reply(json.dumps(public_review), usage=response.usage)]
+    providers = {**case.providers, "analysis": analyst}
     config = ModelConfiguration(profiles=(*base.profiles, ModelProfile(profile_id="analysis",
         base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY", model="fake-analysis",
         family="analyst", max_output_tokens=2048)), routes=(*base.routes,
         ModelRoute(route_id="analysis", primary="analysis"), ModelRoute(route_id="orchestration", primary="analysis")))
-    gateway = ModelGateway(config, secret_resolver=lambda _: "offline-only",
+    return ModelGateway(config, secret_resolver=lambda _: "offline-only",
         provider_factory=lambda profile, _: providers[profile.profile_id])
+
+
+@pytest.mark.asyncio
+async def test_http_public_mission_without_oracle_reaches_truthful_delivery(tmp_path, git_exe):
+    case = await make_loop_case(tmp_path, git_exe)
+    gateway = analysis_gateway(case, AnalysisProvider(case, public_only=True))
+    response = review_response()
+    public_review = json.loads(response.message.content)
+    public_review["test_review"] = "Public CTest passed; Protected Oracle was not run"
+    case.providers["review"].responses = [reply(json.dumps(public_review), usage=response.usage)]
     validator = ValidationService(case.manager, case.validator.profile, build_root=case.validator.guard.root,
         oracle=None, generator="Visual Studio 17 2022", architecture="x64")
     app = create_app(lambda trace: None, store=case.events,
@@ -150,16 +159,59 @@ async def poll(client, path, statuses):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("selection,outputs,expected", [
+    ("auto", ["bug_fix"], "bug_fix"),
+    ("auto", ["feature"], "feature"),
+    ("bug_fix", ["bug_fix"], "bug_fix"),
+    ("feature", ["feature"], "feature"),
+    ("feature", ["bug_fix", "feature"], "feature"),
+    ("bug_fix", ["feature", "feature"], None),
+])
+async def test_http_task_type_at_draft(tmp_path, git_exe, selection, outputs, expected):
+    case = await make_loop_case(tmp_path, git_exe)
+    analyst = AnalysisProvider(case, draft_types=outputs)
+    gateway = analysis_gateway(case, analyst)
+    app = create_app(lambda _: None, store=case.events, mission_factory=lambda events:
+        DeliveryWorkflow(events, case.manager, gateway, validator=case.validator))
+    body = "  修复窗口关闭行为\n"
+    if selection == "feature":
+        body = " " + ("修复窗口关闭行为" * 1024)[:8190] + "\n"
+        assert len(body) == 8192
+    try:
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            created = await client.post("/api/v2/missions", json={
+                "repository_path": str(case.root), "request": body, "task_type": selection})
+            assert created.status_code == 202, created.text
+            task_id = created.json()["task_id"]
+            path = f"/api/v2/missions/{task_id}"
+            mission = await poll(client, path, {"awaiting_human", "failed", "retryable"})
+            graph = (await client.get(path + "/graph")).json()
+            draft = next(n for n in graph["definition"]["nodes"] if n["node_id"] == "draft_task_spec")
+            frozen = draft["settings"]["request"]
+            assert frozen["request"] == body
+            assert frozen.get("requested_task_type") == (None if selection == "auto" else selection)
+            assert DraftTaskSpecInput.model_validate(frozen).model_dump(mode="json") == frozen
+            assert analyst.draft_inputs == [frozen] * len(outputs)
+            artifacts = (await client.get(path + "/artifacts")).json()["items"]
+            specs = [a for a in artifacts if a["artifact_type"] == "TaskSpec"]
+            if expected is None:
+                assert specs == [] and mission["review"] is None
+                assert mission["status"] == "failed"
+                node = next(n for n in graph["nodes"] if n["node_id"] == "draft_task_spec")
+                assert node["result"]["failure_kind"] == "model_contract_violation"
+            else:
+                assert [a["content"]["task_type"] for a in specs] == [expected]
+                assert mission["status"] == "awaiting_human"
+    finally:
+        await gateway.aclose()
+        await case.gateway.aclose()
+
+
+@pytest.mark.asyncio
 async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_path, git_exe):
     case = await make_loop_case(tmp_path, git_exe)
-    base = case.gateway.router.configuration
-    providers = {**case.providers, "analysis": AnalysisProvider(case)}
-    config = ModelConfiguration(profiles=(*base.profiles, ModelProfile(profile_id="analysis",
-        base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY", model="fake-analysis",
-        family="analyst", max_output_tokens=2048)), routes=(*base.routes,
-        ModelRoute(route_id="analysis", primary="analysis"), ModelRoute(route_id="orchestration", primary="analysis")))
-    gateway = ModelGateway(config, secret_resolver=lambda _: "offline-only",
-                           provider_factory=lambda profile, _: providers[profile.profile_id])
+    gateway = analysis_gateway(case, AnalysisProvider(case))
     validator = ValidationService(case.manager, case.validator.profile, build_root=case.validator.guard.root,
         oracle=case.validator.oracle, generator="Visual Studio 17 2022", architecture="x64")
     def factory(events):

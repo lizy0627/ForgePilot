@@ -182,39 +182,6 @@
       },
       "then": {
         "properties": {
-          "acceptance_criteria": {
-            "contains": {
-              "anyOf": [
-                {
-                  "properties": {
-                    "verification": {
-                      "const": "protected_test"
-                    }
-                  },
-                  "required": [
-                    "verification"
-                  ]
-                },
-                {
-                  "properties": {
-                    "description": {
-                      "pattern": "[Rr][Ee][Gg][Rr][Ee][Ss][Ss][Ii][Oo][Nn]|回归"
-                    },
-                    "verification": {
-                      "enum": [
-                        "test",
-                        "ctest"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "verification",
-                    "description"
-                  ]
-                }
-              ]
-            }
-          },
           "problem": {
             "properties": {
               "reproduction_steps": {

@@ -321,13 +321,13 @@ class MissionCreation:
             tool_context = self._configure_mission_tools(workflow, task_id, tool_selection)
             fields = {**fields, "use_rag": tool_selection.use_rag, "tool_selection": tool_selection.to_dict(),
                       "tool_context": tool_context}
-            request_text = self.store.redactor.text(fields["request"])
-            if fields["task_type"] != "auto" and locked_task_spec is None:
-                request_text += "\nRequested task type: " + fields["task_type"]
-            if len(request_text) > 8192:
-                request_text = self.store.redactor.text(fields["request"])
-            request = AnalysisRequest(request=request_text, repository=RepositorySpec(
-                base_ref=record["base_ref"] if locked_task_spec is None else fields["base_ref"], toolchain_profile=profile),
+            request = AnalysisRequest(
+                request=self.store.redactor.text(fields["request"]),
+                requested_task_type=(fields["task_type"]
+                                     if locked_task_spec is None and fields["task_type"] != "auto" else None),
+                repository=RepositorySpec(
+                    base_ref=record["base_ref"] if locked_task_spec is None else fields["base_ref"],
+                    toolchain_profile=profile),
                 data_policy=tool_selection.data_policy,
                 language=fields.get("language", "zh-CN"))
             from ..agents.implementation import ImplementationService

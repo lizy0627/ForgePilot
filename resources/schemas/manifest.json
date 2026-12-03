@@ -1,8 +1,8 @@
 {
   "files": {
     "agent-definition.v1.schema.json": "0c2e98b28860341a93a62d809b71a3b598faeb034068c17616c2caf221177ead",
-    "agent-draft-task-spec-input.v1.schema.json": "134da0f57a757234352bf7e12d81cbdc67203c5662e78642d2a585615011adfd",
-    "agent-draft-task-spec-output.v1.schema.json": "f1a11bcbdb03f88724bd4d012284104a992ea650847eb19b016729436db134d0",
+    "agent-draft-task-spec-input.v1.schema.json": "939e2f3d89b56473fcb2563dc03dca46b7045c809471232f59b5edc09fa1bbe6",
+    "agent-draft-task-spec-output.v1.schema.json": "80ae32a6ad1e305b2e10be7d5cf5d87fd1796dff574937af7ee89d04d65804cc",
     "agent-generate-plan-input.v1.schema.json": "c247cfc918a4dc150be2327b523877da386ebfa64180554fa2f32d1e354ae2c8",
     "agent-generate-plan-output.v1.schema.json": "69d9625625530c5c7b6c3863f6a723b39ea333baae16fd5c70f3dc341ef39a8d",
     "agent-impact-test-analysis-bootstrap-output.v1.schema.json": "4c4ad952928ad23233f4f95908fb5404bde2345a18ef87298f5c2f0c7d604833",
