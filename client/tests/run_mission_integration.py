@@ -13,6 +13,8 @@ import time
 from unittest.mock import patch
 from uuid import uuid4
 
+from qt_integration_binary import qt_test_binary
+
 import uvicorn
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,7 +76,7 @@ def run(root, output_root):
             env.update(FORGEPILOT_INTEGRATION_URL=f"http://127.0.0.1:{sock.getsockname()[1]}",
                        FORGEPILOT_INTEGRATION_REPOSITORY=str(repository), FORGEPILOT_INTEGRATION_OUTPUT=str(output))
             report = output / "mission-qt-results.txt"
-            result = subprocess.run([str(root / "client/build/Release/ForgePilotMissionBackendTests.exe"),
+            result = subprocess.run([str(qt_test_binary("ForgePilotMissionBackendTests.exe")),
                                      "productionHttpLifecycle", "-v1", "-o", str(report) + ",txt"], env=env, capture_output=True, timeout=90)
             detail = (report.read_bytes() if report.exists() else b"") + result.stdout + result.stderr
             (output / "mission-qt.log").write_bytes(detail)
@@ -84,7 +86,7 @@ def run(root, output_root):
             restart_offset = len(requests)
             restart_report = output / "mission-restart-results.txt"
             with patch.object(store.artifacts, "list_for_task", wraps=store.artifacts.list_for_task) as artifact_reads:
-                restarted = subprocess.run([str(root / "client/build/Release/ForgePilotMissionBackendTests.exe"),
+                restarted = subprocess.run([str(qt_test_binary("ForgePilotMissionBackendTests.exe")),
                     "persistentMissionDiscovery", "-v1", "-o", str(restart_report) + ",txt"],
                     env=env, capture_output=True, timeout=45)
             restart_detail = (restart_report.read_bytes() if restart_report.exists() else b"") + restarted.stdout + restarted.stderr
@@ -110,7 +112,7 @@ def run(root, output_root):
             for number in range(1, 22):
                 seed(store, number, repository=str(repository), status="failed")
             seed(store, 22, repository=str(isolated / "other repo"), status="failed")
-            filtered = subprocess.run([str(root / "client/build/Release/ForgePilotMissionBackendTests.exe"),
+            filtered = subprocess.run([str(qt_test_binary("ForgePilotMissionBackendTests.exe")),
                 "filteredMissionHistoryPaginates", "-o", str(output / "mission-filter-results.txt") + ",txt"],
                 env=env, timeout=45)
             if filtered.returncode:

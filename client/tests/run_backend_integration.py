@@ -16,6 +16,8 @@ from threading import Event, Thread
 import time
 from uuid import uuid4
 
+from qt_integration_binary import qt_test_binary
+
 import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent"))
@@ -349,7 +351,7 @@ def main():
             request_counts.append(dict(phase=phase,method=request.method,path=request.url.path,status=response.status_code))
             return response
     capture_requests(app,'initial')
-    binary=root/'client/build/Release'/('ForgePilotDeletionTests.exe' if args.deletion else 'ForgePilotConversationTests.exe' if args.conversations else 'ForgePilotBackendTests.exe')
+    binary=qt_test_binary('ForgePilotDeletionTests.exe' if args.deletion else 'ForgePilotConversationTests.exe' if args.conversations else 'ForgePilotBackendTests.exe')
     manual = args.manual
     with tempfile.TemporaryDirectory(prefix="ForgePilot 开发测试 ") as temporary:
         repository = Path(temporary)

@@ -14,12 +14,14 @@ from threading import Thread
 import time
 from uuid import uuid4
 
+from qt_integration_binary import qt_test_binary
+
 import httpx
 import uvicorn
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_TEST_BINARY = Path(os.environ.get("FORGEPILOT_WORKFLOW_TEST_BINARY",
-                                           ROOT / "client/build/Release/ForgePilotWorkflowQmlTests.exe"))
+                                           qt_test_binary("ForgePilotWorkflowQmlTests.exe")))
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "agent/tests"))
 

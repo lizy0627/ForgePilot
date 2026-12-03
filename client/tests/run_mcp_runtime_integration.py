@@ -9,6 +9,8 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from qt_integration_binary import qt_test_binary
+
 
 def run(root,output_root,*,live_model=False):
     sys.path.insert(0,str(root/'agent/tests'))
@@ -99,7 +101,7 @@ def run(root,output_root,*,live_model=False):
             # The Qt client never receives the real model credential.
             env.pop('FORGEPILOT_API_KEY',None)
             report=output/(phase+'.txt')
-            result=subprocess.run([str(root/'client/build/Release/ForgePilotMcpTests.exe'),'-v1','-o',str(report)+',txt'],
+            result=subprocess.run([str(qt_test_binary("ForgePilotMcpTests.exe")),'-v1','-o',str(report)+',txt'],
                                    env=env,capture_output=True,timeout=300 if live_model else 120)
             detail=(report.read_bytes() if report.exists() else b'')+result.stdout+result.stderr
             assert secret.encode() not in detail

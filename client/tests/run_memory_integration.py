@@ -12,6 +12,8 @@ from threading import Thread
 import time
 from uuid import uuid4
 
+from qt_integration_binary import qt_test_binary
+
 import uvicorn
 from forgepilot.api import create_app
 from forgepilot.chat_service import ChatService
@@ -64,7 +66,7 @@ def run(root,output_root):
                     FORGEPILOT_INTEGRATION_REPOSITORY=temp,FORGEPILOT_MEMORY_SOURCE=cid)
                 if restart: env['FORGEPILOT_MEMORY_RESTART']='1'
                 report=output/('memory-restart.txt' if restart else 'memory-ui.txt')
-                result=subprocess.run([str(root/'client/build/Release/ForgePilotMemoryTests.exe'),'-v1','-o',str(report)+',txt'],env=env,capture_output=True,timeout=120)
+                result=subprocess.run([str(qt_test_binary("ForgePilotMemoryTests.exe")),'-v1','-o',str(report)+',txt'],env=env,capture_output=True,timeout=120)
                 detail=(report.read_bytes() if report.exists() else b'')+result.stdout+result.stderr
                 print(detail.decode('utf-8',errors='replace'),flush=True)
                 (output/(report.stem+'.log')).write_bytes(detail)

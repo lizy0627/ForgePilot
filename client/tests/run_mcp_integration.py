@@ -17,6 +17,8 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from qt_integration_binary import qt_test_binary
+
 from fastapi import Request
 
 
@@ -150,7 +152,7 @@ def run(root, output_root):
                 def qt(url, alternate, phase):
                     env.update(FORGEPILOT_INTEGRATION_URL=url, FORGEPILOT_MCP_ALTERNATE=alternate, FORGEPILOT_MCP_PHASE=phase)
                     report = output / (phase + ".txt")
-                    result = subprocess.run([str(root / "client/build/Release/ForgePilotMcpTests.exe"), "-v1", "-o", str(report) + ",txt"],
+                    result = subprocess.run([str(qt_test_binary("ForgePilotMcpTests.exe")), "-v1", "-o", str(report) + ",txt"],
                         env=env, capture_output=True, timeout=300)
                     detail = (report.read_bytes() if report.exists() else b"") + result.stdout + result.stderr
                     assert all(s.encode() not in detail for s in (secret, replacement)), "Credential leaked to Qt report"

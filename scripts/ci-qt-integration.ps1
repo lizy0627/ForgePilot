@@ -1,4 +1,4 @@
-param([string]$Only)
+param([string]$Only, [string]$OutputRoot)
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -19,7 +19,8 @@ foreach ($name in @(
     Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
 }
 
-$output = Join-Path $root 'artifacts\qt-integration'
+$output = if ($OutputRoot) { [IO.Path]::GetFullPath($OutputRoot) } else { Join-Path $root 'artifacts\qt-integration' }
+$binDir = if ($env:FORGEPILOT_QT_TEST_BIN_DIR) { $env:FORGEPILOT_QT_TEST_BIN_DIR } else { Join-Path $root 'client\build\Release' }
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $env:PYTHONIOENCODING = 'utf-8'
 $env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
@@ -49,8 +50,8 @@ foreach ($case in $cases) {
     Write-Output "Qt offline integration: $($case.name)"
     $caseRunner = if ($case.runner) { Join-Path $root $case.runner } else { $runner }
     $binary = if ($case.runner -and $env:FORGEPILOT_WORKFLOW_TEST_BINARY) { $env:FORGEPILOT_WORKFLOW_TEST_BINARY }
-        elseif ($case.runner) { Join-Path $root 'client\build\Release\ForgePilotWorkflowQmlTests.exe' }
-        else { Join-Path $root 'client\build\Release\ForgePilotBackendTests.exe' }
+        elseif ($case.runner) { Join-Path $binDir 'ForgePilotWorkflowQmlTests.exe' }
+        else { Join-Path $binDir 'ForgePilotBackendTests.exe' }
     foreach ($path in @($caseRunner, $binary)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Qt integration input: $path" }
     }
