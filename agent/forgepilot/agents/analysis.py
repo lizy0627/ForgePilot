@@ -180,6 +180,13 @@ class AnalysisService:
         self._pending = {}
         self._cancel_requests = set()
 
+    def run_node(self, context, loop):
+        """Run a composed analysis node on the host's model event loop."""
+        if self._loop is not None and self._loop is not loop:
+            raise ForgePilotError("analysis_loop", "AnalysisService must use one event loop")
+        self._loop = loop
+        return self.runner.handlers.resolve(context.node)(context)
+
     def graph(self, request, *, locked_task_spec=None, allow_locked_test_scope=False, skills=()):
         request = AnalysisRequest.model_validate(request)
         if allow_locked_test_scope and locked_task_spec is None:
@@ -267,7 +274,7 @@ class AnalysisService:
         worker = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
         try:
             result = await asyncio.shield(worker)
-            await self._drain(task_id)
+            await self.drain(task_id)
             return result
         except asyncio.CancelledError:
             # Publish cancellation before draining workers; no late Artifact may
@@ -286,7 +293,7 @@ class AnalysisService:
                 except asyncio.CancelledError:
                     continue
             worker.result()
-            await self._drain(task_id)
+            await self.drain(task_id)
             raise
         finally:
             self._active.discard(task_id)
@@ -294,7 +301,7 @@ class AnalysisService:
     def cancel(self, task_id, *, expected_revision):
         return self.runner.cancel(task_id, expected_revision=expected_revision)
 
-    async def _drain(self, task_id):
+    async def drain(self, task_id):
         pending = tuple(self._pending.get(task_id, ()))
         if pending:
             drain = asyncio.gather(*pending, return_exceptions=True)
@@ -365,7 +372,7 @@ class AnalysisService:
             raise ForgePilotError("artifact_scope", "Analysis inputs belong to another task")
         return [item for item in artifacts if isinstance(item.content, content_type)]
 
-    def _project_context(self, task_id):
+    def project_context(self, task_id):
         """Only the host-frozen request can select the analysis mode."""
         try:
             run = self.events.missions.get_graph_run(task_id)
@@ -383,7 +390,7 @@ class AnalysisService:
     async def _agent(self, context):
         stage = context.node.node_id
         definition = self.agents.get(context.node.agent_id or STAGES[stage][0])
-        project_context = self._project_context(context.task_id)
+        project_context = self.project_context(context.task_id)
         bootstrap = is_bootstrap(project_context)
         schema = output_schema(stage, project_context=project_context)
         spec_artifact = None
@@ -407,7 +414,7 @@ class AnalysisService:
                 evidence = self._inputs(context, EvidenceBundle)
                 if len(evidence) != 1:
                     raise ValueError("Expected joined evidence")
-                self._verify_evidence(context.task_id, evidence[0].content)
+                self.verify_evidence(context.task_id, evidence[0].content)
                 payload["evidence"] = evidence[0].model_dump(mode="json")
                 schema["properties"]["task_spec_artifact_id"] = {"const": spec_artifact.artifact_id}
         if bootstrap:
@@ -610,11 +617,11 @@ class AnalysisService:
             self.retrieval.config, None, None, code_intelligence=self.intelligence,
             rrf_k=self.retrieval.rrf_k)
 
-    def _verify_evidence(self, task_id, bundle):
+    def verify_evidence(self, task_id, bundle):
         receipts = tuple(receipt for (task, _), values in self._receipts.items()
                          if task == task_id for receipt in values)
         validate_evidence(bundle, self.repository, external_receipts=receipts,
-                          project_context=self._project_context(task_id))
+                          project_context=self.project_context(task_id))
 
     def _join(self, context):
         bundles = self._inputs(context, EvidenceBundle)
@@ -625,16 +632,16 @@ class AnalysisService:
         items = []
         try:
             for bundle in bundles:
-                self._verify_evidence(context.task_id, bundle.content)
+                self.verify_evidence(context.task_id, bundle.content)
                 for item in bundle.content.items:
                     items.append(item.model_copy(update={"evidence_id": f"EV-{len(items)+1}"}))
             summary = ("Verified single-Agent analysis evidence joined; original provenance retained in parent artifact."
                        if self.single_agent else
                        "Root Cause and Impact/Test evidence joined; original provenance retained in parent artifacts.")
-            if is_bootstrap(self._project_context(context.task_id)):
+            if is_bootstrap(self.project_context(context.task_id)):
                 summary = "\n\n".join(f"{bundle.producer_node}: {bundle.content.summary}" for bundle in bundles)
             merged = EvidenceBundle(items=tuple(items), summary=summary)
-            self._verify_evidence(context.task_id, merged)
+            self.verify_evidence(context.task_id, merged)
             artifact = create_artifact(task_id=context.task_id, producer="orchestrator.v1",
                 producer_node="join_evidence", parent_artifact_ids=tuple(a.artifact_id for a in bundles), content=merged)
             with self.events.missions.consistent_view():
@@ -651,7 +658,7 @@ class AnalysisService:
         if len(specs) != 1 or len(plans) != 1:
             raise NodeExecutionError(FailureKind.MODEL_CONTRACT_VIOLATION, "Incomplete execution review")
         for evidence in self._inputs(context, EvidenceBundle):
-            self._verify_evidence(context.task_id, evidence.content)
+            self.verify_evidence(context.task_id, evidence.content)
         self.reviews.bind(context.task_id, specs[0], plans[0])
         return NodeResult(NodeStatus.AWAITING_HUMAN, output_artifact_ids=(specs[0].artifact_id, plans[0].artifact_id),
                           decision_summary="Approve TaskSpec, ExecutionPlan and Scope together")
@@ -660,16 +667,16 @@ class AnalysisService:
         return self.reviews.get(task_id)
 
     def approve(self, review, *, approved_by="user"):
-        self._validate_review_evidence(review.task_id)
+        self.validate_review_evidence(review.task_id)
         return self.reviews.approve(review, approved_by=approved_by)
 
-    def _validate_review_evidence(self, task_id):
+    def validate_review_evidence(self, task_id):
         snapshot = self.runner.store.snapshot(task_id)
         joined = next(n for n in snapshot.nodes if n.node_id == "join_evidence")
         if joined.status is not NodeStatus.SUCCEEDED:
             raise ForgePilotError("invalid_state", "Analyst join is incomplete")
         for artifact_id in joined.result.output_artifact_ids:
-            self._verify_evidence(task_id, self.events.artifacts.get(artifact_id).content)
+            self.verify_evidence(task_id, self.events.artifacts.get(artifact_id).content)
         return joined.result.output_artifact_ids
 
     def revise(self, review, *, task_spec, plan):
@@ -679,7 +686,7 @@ class AnalysisService:
         can instead start a fresh analysis run. Evidence is rechecked here.
         """
         spec = validate_task_spec(TaskSpec.model_validate(task_spec))
-        evidence_ids = self._validate_review_evidence(review.task_id)
+        evidence_ids = self.validate_review_evidence(review.task_id)
         original = self.events.artifacts.get(review.task_spec_artifact_id)
         # A revision cannot silently introduce new data permissions.
         if spec.data_policy != original.content.data_policy or spec.repository != original.content.repository:
@@ -719,7 +726,7 @@ class AnalysisService:
                     or any(fnmatchcase(path.casefold(), pattern.casefold()) for pattern in spec.forbidden_scope)):
                 raise ValueError("Plan file is outside TaskSpec scope")
             if is_test_path(path):
-                exists = self.repository._path(path, allow_missing=True).exists()
+                exists = self.repository.is_file(path, allow_missing=True)
                 if exists and spec.test_policy.existing_tests_read_only:
                     raise ValueError("Existing tests require separate explicit approval")
                 if not exists and not spec.test_policy.allow_new_tests:

@@ -161,7 +161,7 @@ async def test_empty_repository_reaches_review_with_both_design_summaries_and_su
         restored.configure_mission_tools(workflow.mission_tools_for(task_id))
         assert restored.load_frozen_graph(task_id).definition_hash == graph.definition_hash
         analysis = restored._analysis_for(task_id)
-        assert analysis._validate_review_evidence(task_id) == (joined["artifact_id"],)
+        assert analysis.validate_review_evidence(task_id) == (joined["artifact_id"],)
         review = restored.review(task_id)
         spec = case.events.artifacts.get(review.task_spec_artifact_id).content
         plan = case.events.artifacts.get(review.plan_artifact_id).content
@@ -181,7 +181,7 @@ async def test_empty_repository_reaches_review_with_both_design_summaries_and_su
             (worktree / "src/main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
         assert case.manager.inspect_task(task_id).file_hashes
         assert restored.load_frozen_graph(task_id).definition_hash == graph.definition_hash
-        analysis._verify_evidence(task_id, case.events.artifacts.get(joined["artifact_id"]).content)
+        analysis.verify_evidence(task_id, case.events.artifacts.get(joined["artifact_id"]).content)
 
 
 @pytest.mark.asyncio

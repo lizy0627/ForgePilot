@@ -14,7 +14,7 @@ from forgepilot.agents.contracts import validate_task_spec
 from forgepilot.integrity import (
     AssertionUpdate, ControlFlowAddition, IntegrityTaskSpec,
     _assertions_preserved, _control_flow_preserved,
-    _SUPPRESSION, _comments, _is_cmake, _cmake_commands, _CMAKE_PROTECTED,
+    _SUPPRESSION, _comments, is_cmake_path, _cmake_commands, _CMAKE_PROTECTED,
     _canonical, _text,
 )
 
@@ -231,7 +231,7 @@ class RealControlFlowAddition(Strict):
     @model_validator(mode="after")
     def validate_addition(self):
         relative(self.path)
-        if (self.kind == "cmake") != _is_cmake(self.path):
+        if (self.kind == "cmake") != is_cmake_path(self.path):
             raise ValueError("Control-flow kind disagrees with test file type")
         return self
 
@@ -397,7 +397,7 @@ def check_real_test_integrity(task, baseline_root, candidate_root, baseline_ctes
         if not _assertions_preserved(old, new, path=path, baseline_bytes=before,
                                      updates=task.to_integrity_task_spec().assertion_updates):
             return False
-        cmake = _is_cmake(path)
+        cmake = is_cmake_path(path)
         if not cmake and not _control_flow_preserved(
                 old, new, path=path, baseline_bytes=before,
                 additions=task.to_integrity_task_spec().control_flow_additions, kind="cpp"):

@@ -31,37 +31,18 @@ from .presets import MissionBuildSelection
 from .repository import Repository
 from .security import Redactor
 from .toolchain import ToolchainProfile
+from .validation_diagnostics import CMAKE_ERROR, CMAKE_LANGUAGE_ERROR, ValidationFailure, classify_command
 from .validation_evidence import PIPELINE_STAGES, PUBLIC_PIPELINE_STAGES
 from .workspace_safety import Guard, manifest, validate_relative, _exists
-
-
-_INFRASTRUCTURE = re.compile(
-    r"command not found|not recognized as an internal|unable to find executable|"
-    r"could not find.*(?:compiler|ninja|cmake|package|sdk)|no cmake_\w+_compiler|"
-    r"\bsdk\b[^\n]*(?:missing|not found|not installed)|"
-    r"could not load cache|ninja: error: loading|createprocess failed|"
-    r"cannot find (?:the file|the compiler)|fatal error lnk1104|"
-    r"fatal error c1083:.*(?:windows\.h|stdlib\.h|stddef\.h|iostream)|"
-    r"no space left|disk full|not enough space|access is denied|permission denied|"
-    r"path.*(?:too long|exceed.*(?:260|maximum))|msb3491|msb3101|"
-    r"compiler.*(?:not found|not able)|forgepilot-worker: configured executable", re.I)
-
-_CMAKE_ERROR = re.compile(
-    r"^CMake Error at (?P<file>[^\r\n]+?):(?P<line>[0-9]+)(?: \((?P<command>[^()\r\n]*)\))?:\r?\n"
-    r"(?P<body>[ \t]+[^\r\n]*(?:(?:\r?\n)+[ \t]+[^\r\n]*)*)", re.M)
-_CMAKE_LANGUAGE_ERROR = re.compile(
-    r"Parse error\b|Syntax error in cmake code\b|Unknown CMake command\b|"
-    r"Flow control statements are not properly nested\b|"
-    r"\w+ called with incorrect number of arguments\b", re.I)
 
 
 def _changed_cmake_diagnostic(stderr, source_dir, changed_files):
     """Match the primary error location, never a filename elsewhere in the log."""
     paths = {path_key(str(path)) for path in changed_files
              if same_path(path.name, "CMakeLists.txt") or path.suffix.lower() == ".cmake"}
-    for match in _CMAKE_ERROR.finditer(stderr):
+    for match in CMAKE_ERROR.finditer(stderr):
         location = os.path.normpath(source_dir / match["file"])
-        if path_key(location) in paths and _CMAKE_LANGUAGE_ERROR.match(match["body"].lstrip()):
+        if path_key(location) in paths and CMAKE_LANGUAGE_ERROR.match(match["body"].lstrip()):
             return match.group().strip()
     return None
 
@@ -74,25 +55,6 @@ def _now():
 class ProtectedOracle:
     """Trusted external CMake project, never exposed in model context."""
     source_dir: Path
-
-
-class _Failure(Exception):
-    def __init__(self, category, summary):
-        self.category, self.summary = category, summary
-
-
-def classify_command(result, phase, *, configure_diagnostic=None):
-    """Configure needs an attributed project diagnostic before it can enter Repair."""
-    if result.status == "succeeded":
-        return "none"
-    if result.status == "cancelled":
-        return "cancelled"
-    if (result.status != "failed" or result.returncode in {None, 125}
-            or result.returncode < 0 or result.returncode > 2_147_483_647
-            or (phase == "cmake_configure" and not configure_diagnostic)
-            or _INFRASTRUCTURE.search(result.stdout + "\n" + result.stderr)):
-        return "infrastructure_failure"
-    return "code_failure"
 
 
 class ValidationService:
@@ -509,12 +471,12 @@ class ValidationService:
                           for case in cases)
             return names, len(cases) - failed - skipped, failed, skipped
         except (OSError, ValueError, ET.ParseError):
-            raise _Failure("infrastructure_failure", "CTest did not produce a valid complete test report") from None
+            raise ValidationFailure("infrastructure_failure", "CTest did not produce a valid complete test report") from None
 
     def _scope(self, task_id, spec, changes, expected, monitor):
         current = self._workspace_check(task_id)
         if current != expected:
-            raise _Failure("policy_failure", "Worktree changed during deterministic validation")
+            raise ValidationFailure("policy_failure", "Worktree changed during deterministic validation")
         baseline = monitor._validation_manifest
         actual = {path for path in set(baseline) | set(current.file_hashes)
                   if baseline.get(path) != current.file_hashes.get(path)}
@@ -522,16 +484,16 @@ class ValidationService:
         # change must be represented by the host-generated cumulative ChangeSet.
         claimed = {item.path for item in changes.files}
         if actual != claimed or changes.requires_additional_approval:
-            raise _Failure("policy_failure", "Final ChangeSet does not match the complete approved diff")
+            raise ValidationFailure("policy_failure", "Final ChangeSet does not match the complete approved diff")
         if len(actual) > spec.allowed_scope.max_changed_files:
-            raise _Failure("policy_failure", "Final diff exceeds the approved file limit")
+            raise ValidationFailure("policy_failure", "Final diff exceeds the approved file limit")
         for item in changes.files:
             key = path_key(item.path)
             if (not any(fnmatchcase(key, path_key(pattern)) for pattern in spec.allowed_scope.path_patterns)
                     or any(fnmatchcase(key, path_key(pattern)) for pattern in spec.forbidden_scope)
                     or item.before_sha256 != baseline.get(item.path)
                     or item.after_sha256 != current.file_hashes.get(item.path)):
-                raise _Failure("policy_failure", "Final diff is outside approved scope or has inconsistent hashes")
+                raise ValidationFailure("policy_failure", "Final diff is outside approved scope or has inconsistent hashes")
 
     async def validate(self, task_id, spec, changes, *, baseline_spec=None, is_cancelled=lambda: False):
         spec, changes = TaskSpec.model_validate(spec), ChangeSet.model_validate(changes)
@@ -562,7 +524,7 @@ class ValidationService:
                 category = "infrastructure_failure" if exc.code in {
                     "command_denied", "build_job", "platform_unsupported", "validation_infrastructure"
                 } else "policy_failure"
-                raise _Failure(category, "Configured validation command could not be executed") from None
+                raise ValidationFailure(category, "Configured validation command could not be executed") from None
             except BuildCancelled as exc:
                 result = exc.result
             kind = "protected_test" if hidden else {"cmake_configure": "configure", "cmake_build": "build",
@@ -611,7 +573,7 @@ class ValidationService:
                 self._scope(task_id, spec, changes, expected, monitor)
                 state["diff_scope"] = "passed"
             if category != "none":
-                raise _Failure(category, ("Protected Oracle failed; hidden diagnostics withheld" if hidden else
+                raise ValidationFailure(category, ("Protected Oracle failed; hidden diagnostics withheld" if hidden else
                     f"{phase} failed ({result.status})"))
             return result
 
@@ -622,17 +584,17 @@ class ValidationService:
             record, root, build = self._paths(task_id)
             selection = self._build_selection(task_id, record, root)
             if spec.repository.toolchain_profile != self.profile.profile_id:
-                raise _Failure("policy_failure", "Configured ToolchainProfile differs from the frozen TaskSpec")
+                raise ValidationFailure("policy_failure", "Configured ToolchainProfile differs from the frozen TaskSpec")
             expected = self._workspace_check(task_id)
             state["workspace_integrity"] = "passed"
             record_check("Checkpoint HEAD, index and full Worktree manifest match")
             stages.append(PIPELINE_STAGES[1])
             if baseline_spec != spec and (baseline_spec.model_dump(exclude={"allowed_scope"})
                                           != spec.model_dump(exclude={"allowed_scope"})):
-                raise _Failure("policy_failure", "Only file scope may differ from the captured TaskSpec")
+                raise ValidationFailure("policy_failure", "Only file scope may differ from the captured TaskSpec")
             monitor = self._load_baseline(task_id, record, baseline_spec, root)
             if monitor is None:
-                raise _Failure("policy_failure", "Execution test integrity baseline is missing")
+                raise ValidationFailure("policy_failure", "Execution test integrity baseline is missing")
             monitor.verify()
             state["test_integrity"] = "passed"
             record_check("Test hashes, assertions, skip policy and registration locations match")
@@ -650,34 +612,34 @@ class ValidationService:
             test_failure = None
             try:
                 await execute("run_tests", values)
-            except _Failure as exc:
+            except ValidationFailure as exc:
                 if exc.category != "code_failure":
                     raise
                 test_failure = exc
             test_names, passed, failed, skipped = self._tests(Path(values["report_path"]))
             monitor.verify(ctest_names=test_names)
             if set(names) != set(test_names) or skipped:
-                raise _Failure("policy_failure", "CTest skipped, disabled or omitted registered tests")
+                raise ValidationFailure("policy_failure", "CTest skipped, disabled or omitted registered tests")
             if test_failure:
                 raise test_failure
             if failed:
-                raise _Failure("code_failure", "CTest reported failed tests")
+                raise ValidationFailure("code_failure", "CTest reported failed tests")
             if monitor._validation_oracle_required:
                 stages.append(PIPELINE_STAGES[5])
                 if self.oracle is None:
-                    raise _Failure("infrastructure_failure", "Protected Oracle is not configured")
+                    raise ValidationFailure("infrastructure_failure", "Protected Oracle is not configured")
                 oracle_root = Path(self.oracle.source_dir)
                 if (not oracle_root.is_absolute() or not oracle_root.is_dir()
                         or not same_path(oracle_root.resolve(), oracle_root)
                         or path_within(oracle_root, root) or path_within(root, oracle_root)
                         or path_within(oracle_root, self.guard.root)):
-                    raise _Failure("policy_failure", "Protected Oracle is not an isolated external source")
+                    raise ValidationFailure("policy_failure", "Protected Oracle is not an isolated external source")
                 oracle_guard = Guard(oracle_root)
                 oracle_files = manifest(oracle_root)
                 if monitor._validation_oracle is None:
-                    raise _Failure("infrastructure_failure", "Protected Oracle was not bound at approval")
+                    raise ValidationFailure("infrastructure_failure", "Protected Oracle was not bound at approval")
                 if oracle_files != monitor._validation_oracle:
-                    raise _Failure("policy_failure", "Protected Oracle changed after approval")
+                    raise ValidationFailure("policy_failure", "Protected Oracle changed after approval")
                 self.guard.mkdir(task_id + "/protected-build")
                 oracle_build = self.guard.path(task_id + "/protected-build")
                 oracle_values = self._values(oracle_root, oracle_build,
@@ -690,7 +652,7 @@ class ValidationService:
                                 await execute(phase, oracle_values, hidden=True)
                             _, _, oracle_failed, oracle_skipped = self._tests(Path(oracle_values["report_path"]))
                             if oracle_failed or oracle_skipped:
-                                raise _Failure("code_failure", "Protected Oracle failed; hidden diagnostics withheld")
+                                raise ValidationFailure("code_failure", "Protected Oracle failed; hidden diagnostics withheld")
                         else:
                             started = _now()
                             if is_cancelled():
@@ -705,7 +667,7 @@ class ValidationService:
                                     "test_failed", "timeout", "execution_error", "oracle_failed",
                                     "external_oracle_failed", "in_process_oracle_integrity_unverified",
                                     "evaluator_worker_failed", "invalid_evaluator_worker_result"}):
-                                raise _Failure("infrastructure_failure", "Protected Oracle adapter returned an invalid result")
+                                raise ValidationFailure("infrastructure_failure", "Protected Oracle adapter returned an invalid result")
                             success = result["status"] == "passed" and result["reason"] == "passed"
                             commands.append(CommandResult(kind="protected_test",
                                 command_summary="Protected Oracle locked evaluator check",
@@ -717,15 +679,15 @@ class ValidationService:
                                     "configure_failed", "build_failed", "test_failed", "oracle_failed",
                                     "external_oracle_failed"}
                                     else "infrastructure_failure")
-                                raise _Failure(category, "Protected Oracle failed; hidden diagnostics withheld")
+                                raise ValidationFailure(category, "Protected Oracle failed; hidden diagnostics withheld")
                         if manifest(oracle_root) != oracle_files:
-                            raise _Failure("policy_failure", "Protected Oracle integrity changed")
-                except _Failure:
+                            raise ValidationFailure("policy_failure", "Protected Oracle integrity changed")
+                except ValidationFailure:
                     state["hidden_oracle"] = "failed"
                     raise
                 except Exception:
                     state["hidden_oracle"] = "failed"
-                    raise _Failure("infrastructure_failure", "Protected Oracle infrastructure failed; hidden diagnostics withheld") from None
+                    raise ValidationFailure("infrastructure_failure", "Protected Oracle infrastructure failed; hidden diagnostics withheld") from None
                 state["hidden_oracle"] = "passed"
             else:
                 stages.append(PUBLIC_PIPELINE_STAGES[5])
@@ -740,7 +702,7 @@ class ValidationService:
                     f"Protected Oracle {reason} and not run")
         except asyncio.CancelledError:
             classification, status, summary = "cancelled", "cancelled", "Validation cancelled; owned process tree terminated"
-        except _Failure as exc:
+        except ValidationFailure as exc:
             classification, status, summary = exc.category, "failed", exc.summary
         except ForgePilotError as exc:
             classification, status = "policy_failure", "failed"

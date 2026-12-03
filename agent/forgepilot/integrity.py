@@ -12,6 +12,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import re
 import stat
 
+from .artifacts.canonical import content_sha256
 from .errors import ForgePilotError
 from .path_identity import path_key
 from .file_access import pinned_file
@@ -163,7 +164,7 @@ def is_test_path(path):
             or bool(re.search(r"(?:^test[_.-]|[_.-]tests?\.|^tst_|test\.cpp$)", path.name)))
 
 
-def _is_cmake(path):
+def is_cmake_path(path):
     path = PurePosixPath(path.casefold())
     return path.name == "cmakelists.txt" or path.suffix == ".cmake"
 
@@ -325,6 +326,18 @@ class IntegritySnapshot:
     ctest_inventory_source: str
 
 
+def verify_test_protection(before, after):
+    if before["test_files"] != after["test_files"]:
+        raise ForgePilotError("validation_integrity", "Existing test files were removed, added or modified")
+    original, candidate = Counter(map(tuple, before["registrations"])), Counter(map(tuple, after["registrations"]))
+    if original - candidate:
+        raise ForgePilotError("validation_integrity", "A protected CMake registration or control was removed or changed")
+    if any(command in _CMAKE_FLOW for _, command, _ in candidate - original):
+        raise ForgePilotError("validation_integrity", "New CMake control flow could bypass existing tests")
+    if Counter(map(tuple, after["suppressions"])) - Counter(map(tuple, before["suppressions"])):
+        raise ForgePilotError("validation_integrity", "The repair introduced a test or compiler suppression")
+
+
 class IntegrityMonitor:
     def __init__(self, repository, task_spec=None):
         self.repository = repository
@@ -359,7 +372,7 @@ class IntegrityMonitor:
                         elif stat.S_ISREG(info.st_mode):
                             if len(files) >= MAX_FILES:
                                 _fail("Test inventory exceeds the file-count limit")
-                            protected_path = is_test_path(relative) or _is_cmake(relative)
+                            protected_path = is_test_path(relative) or is_cmake_path(relative)
                             if info.st_size > (MAX_FILE_BYTES if protected_path else MAX_INVENTORY_BYTES):
                                 _fail("Complete integrity inventory requires files within the size limit")
                             with pinned_file(self.repository, relative) as (stream, _):
@@ -384,7 +397,7 @@ class IntegrityMonitor:
         registrations = []
         for path, data in sorted(files.items()):
             text = _text(data)
-            if not _is_cmake(path) or text is None:
+            if not is_cmake_path(path) or text is None:
                 continue
             for command, body, line in _cmake_commands(text):
                 if command not in _CMAKE_PROTECTED:
@@ -399,6 +412,50 @@ class IntegrityMonitor:
                             name = None  # Dynamic names require a trusted CTest inventory.
                 registrations.append(Registration(path, line, command, _canonical(body), name))
         return tuple(registrations)
+
+    def test_protection(self, source_dir, *, fault=None):
+        scan = self._scan()
+        tests, registrations, names, suppressions, incomplete = {}, [], [], [], []
+        dynamic = False
+        for path, data in scan.items():
+            text = _text(data)
+            if is_test_path(path) or (text and not is_cmake_path(path) and PurePosixPath(path).suffix.lower() in _TEXT_SUFFIXES
+                    and (_ASSERTION.search(text) or re.search(r"(?m)^\s*assert\s+", text))):
+                tests[path] = hashlib.sha256(data).hexdigest()
+            if not is_cmake_path(path) or not text:
+                continue
+            unbalanced = []
+            commands = _cmake_commands(text, unbalanced=unbalanced)
+            if unbalanced:
+                incomplete.append(path)
+            if any(name is None or "test" in name or "discover" in name or name == "cmake_language" for name in unbalanced):
+                dynamic = True
+            suppressions.extend([path, item.group().casefold()] for item in
+                                _SUPPRESSION.finditer(_comments(text, cmake=True)))
+            for command, body, line in commands:
+                discovery = (command == "cmake_language" or command.endswith(("_add_test", "_add_tests", "_discover_tests")))
+                if command not in _CMAKE_PROTECTED and not discovery:
+                    continue
+                if command == "add_subdirectory" and (path, command, line) == fault:
+                    # The diagnosed nonexistent directory registered no tests.
+                    continue
+                registrations.append([path, command, content_sha256(_canonical(body))])
+                if source_dir != "." and not path.startswith(source_dir + "/"):
+                    continue
+                if command == "add_test":
+                    match = re.match(r'\s*(?:NAME\s+)?(?:"([^"]+)"|([^\s"]+))', body, re.I)
+                    name = (match.group(1) or match.group(2)) if match else None
+                    if name and not any(symbol in name for symbol in "$;\\"):
+                        names.append(name)
+                    else:
+                        dynamic = True
+                elif discovery:
+                    dynamic = True
+        return {"inventory_status": "unavailable", "static_names": sorted(set(names)), "test_files": tests,
+                "incomplete_cmake_files": sorted(incomplete),
+                "registrations": sorted(registrations), "suppressions": sorted(suppressions),
+                "dynamic": dynamic, "trusted_names": [], "trusted_source": None}
+
 
     def capture(self, plan_version, *, approved_test_files=(), ctest_names=None):
         if type(plan_version) is not int or plan_version < 1:
@@ -426,7 +483,7 @@ class IntegrityMonitor:
         if approved - {path_key(path) for path in tests}:
             _fail("Extra test approval must name an existing inventoried test")
         registrations = self._registrations(files)
-        names = self._names(ctest_names) if ctest_names is not None else tuple(
+        names = self.ctest_names(ctest_names) if ctest_names is not None else tuple(
             sorted(item.name for item in registrations if item.name is not None))
         self._ctest_bound = ctest_names is not None
         self._baseline, self._tests, self._approved = files, tests, approved
@@ -436,7 +493,7 @@ class IntegrityMonitor:
         return self.report()
 
     @staticmethod
-    def _names(names):
+    def ctest_names(names):
         if (not isinstance(names, (tuple, list)) or len(names) > MAX_FILES
                 or any(not isinstance(name, str) or not name or len(name) > 1024 for name in names)):
             _fail("Invalid or incomplete trusted CTest inventory")
@@ -451,7 +508,7 @@ class IntegrityMonitor:
         self.verify()  # Cannot bless a modified tree as the original test inventory.
         if self._scan() != self._baseline:
             _fail("CTest baseline must be recorded before repository changes")
-        names = self._names(names)
+        names = self.ctest_names(names)
         self.snapshot = IntegritySnapshot(self.snapshot.plan_version, self.snapshot.test_hashes,
             names, self.snapshot.registrations, len(names), "ctest")
         self._ctest_bound = True
@@ -475,11 +532,11 @@ class IntegrityMonitor:
                                          baseline_bytes=self._baseline.get(path, b""),
                                          updates=self.task_spec.assertion_updates):
                 _fail("Removing or weakening an existing assertion is forbidden")
-            if not _is_cmake(path) and not _control_flow_preserved(
+            if not is_cmake_path(path) and not _control_flow_preserved(
                     old, new, path=path, baseline_bytes=self._baseline.get(path, b""),
                     additions=self.task_spec.control_flow_additions, kind="cpp"):
                 _fail("Changed control flow or early exits in existing tests cannot be verified safely")
-        cmake = _is_cmake(path)
+        cmake = is_cmake_path(path)
         if Counter(match.group().casefold() for match in _SUPPRESSION.finditer(_comments(new, cmake=cmake))) - Counter(
                 match.group().casefold() for match in _SUPPRESSION.finditer(_comments(old, cmake=cmake))):
             _fail("Adding skip, failure suppression or compiler/test bypass is forbidden")
@@ -519,7 +576,7 @@ class IntegrityMonitor:
         if before - after:
             _fail("CTest registration or compilation controls disappeared or moved")
         if ctest_names is not None:
-            names = self._names(ctest_names)
+            names = self.ctest_names(ctest_names)
             if Counter(self.snapshot.ctest_names) - Counter(names) or len(names) < self.snapshot.test_count:
                 _fail("CTest tests were deleted, renamed, filtered or reduced")
         return self.report() | {"status": "passed"}

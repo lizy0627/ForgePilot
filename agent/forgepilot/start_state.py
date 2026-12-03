@@ -11,13 +11,12 @@ import tempfile
 
 from .agents.project_context import is_starter_path
 from .errors import ForgePilotError
-from .git import SafeGit, _git_prefix, _run_sync
+from .git import AUTHOR, EMAIL, SafeGit, initialize_repository, plain_directory_ignored_paths, repository_id_for
 from .path_identity import path_key, path_within
 from .policy import Capability
 from .repository import Repository, excluded, is_link
-from .workspace_manager import AUTHOR, EMAIL, repository_id_for
 from .workspace_safety import (
-    MAX_ENTRIES, MAX_FILES, MAX_TOTAL_BYTES, Guard, WriterLease, _identity, _open_nofollow, validate_relative,
+    MAX_ENTRIES, MAX_FILES, MAX_TOTAL_BYTES, Guard, WriterLease, path_identity, validate_relative,
 )
 
 
@@ -44,13 +43,6 @@ class StartState:
                 "operations": list(self.operations), "preserved_files": sorted(self.file_hashes)}
 
 
-_IGNORED_ARGS = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]
-
-
-def _ignored_names(result):
-    return {path.decode("utf-8").rstrip("/") for path in result.stdout.split(b"\0") if path}
-
-
 def _plain_ignored_paths(workspace, guard):
     # A plain directory can already have nested .gitignore files. Ask Git to
     # apply its own patterns using private metadata outside the selected root.
@@ -58,13 +50,7 @@ def _plain_ignored_paths(workspace, guard):
         if not any(item.name.casefold() == ".gitignore" or item.is_dir(follow_symlinks=False) for item in entries):
             return set()
     with tempfile.TemporaryDirectory(dir=workspace.root) as temp:
-        stage = Path(temp)
-        if _run_sync([workspace.git_executable, "init", "--bare", "--template=", str(stage)], stage).returncode:
-            raise ForgePilotError("git_failed", "Cannot inspect project ignore rules")
-        result = _run_sync(_git_prefix(workspace.git_executable, guard.root, stage) + _IGNORED_ARGS, guard.root)
-        if result.returncode or result.truncated:
-            raise ForgePilotError("git_failed", "Cannot inspect project ignore rules")
-        return _ignored_names(result)
+        return plain_directory_ignored_paths(workspace.git_executable, guard.root, Path(temp))
 
 
 def _contents(guard, ignored):
@@ -110,7 +96,7 @@ def _contents(guard, ignored):
 def source_inventory(git: SafeGit) -> tuple[dict[str, str], str]:
     """Safe, Git-visible file hashes and a directory signature for admission comparisons."""
     with git.guard.protect():
-        return _contents(git.guard, _ignored_names(git.run(_IGNORED_ARGS)))
+        return _contents(git.guard, git.ignored_paths())
 
 
 def source_file_hashes(git: SafeGit) -> dict[str, str]:
@@ -127,11 +113,11 @@ def resolve_start_build(workspace, start, task_id, directory, config):
         raise ForgePilotError("workspace_identity", "Expected a single task identifier")
     guard = Guard(start.target_path)
     with guard.protect():
-        if _identity(guard.root) != start.root_identity:
+        if path_identity(guard.root) != start.root_identity:
             raise _changed()
         marker = guard.root / ".git"
         try:
-            marker_id = _identity(marker)
+            marker_id = path_identity(marker)
         except FileNotFoundError:
             marker_id = None
         if marker_id != start.git_identity:
@@ -158,7 +144,7 @@ def inspect_start(workspace, path, base_ref="HEAD"):
     with guard.protect():
         marker = root / ".git"
         try:
-            git_identity = _identity(marker)
+            git_identity = path_identity(marker)
         except FileNotFoundError:
             git_identity = None
         head, branch, index_hash, tracked = "", None, None, ()
@@ -188,7 +174,7 @@ def inspect_start(workspace, path, base_ref="HEAD"):
             hashes, digest = _contents(guard, _plain_ignored_paths(workspace, guard))
         kind = "starter" if head else ("unborn" if git_identity else "directory")
         operations = {"directory": ("git_init", "empty_commit"), "unborn": ("empty_commit",), "starter": ()}
-        return StartState(str(root), kind, branch, operations[kind], head, hashes, tracked, _identity(root),
+        return StartState(str(root), kind, branch, operations[kind], head, hashes, tracked, path_identity(root),
                           git_identity, index_hash, digest)
 
 
@@ -240,10 +226,10 @@ def confirm_start(workspace, state: StartState, token: str) -> str:
         if receipt_path.exists():
             published = _initialized_state(state, json.loads(workspace.guard.read(receipt_name)))
         try:
-            marker = _identity(common)
+            marker = path_identity(common)
         except FileNotFoundError:
             marker = None
-        if _identity(root.root) != state.root_identity:
+        if path_identity(root.root) != state.root_identity:
             raise _changed()
         if marker != state.git_identity and (published is None or marker != published.git_identity):
             raise _changed()
@@ -264,11 +250,7 @@ def confirm_start(workspace, state: StartState, token: str) -> str:
             stage_parent = workspace.root if workspace.root.stat().st_dev == root.root.stat().st_dev else root.root.parent
             with tempfile.TemporaryDirectory(prefix="forgepilot-init-", dir=stage_parent) as temp:
                 stage = Path(temp)
-                result = _run_sync([workspace.git_executable, "-C", str(stage), "init", "--template=",
-                                    "--initial-branch=main", "."], stage)
-                if result.returncode:
-                    raise ForgePilotError("git_failed", "Cannot initialize the project Git repository")
-                git = SafeGit(stage, workspace.git_executable)
+                git = initialize_repository(workspace.git_executable, stage)
                 commit = _new_commit(workspace, git)
                 git.run(["update-ref", "refs/heads/main", commit, "0" * len(commit)])
                 receipt = _write_receipt(workspace, receipt_name, git, commit)
@@ -283,7 +265,7 @@ def confirm_start(workspace, state: StartState, token: str) -> str:
             commit = _new_commit(workspace, git)
             # Pin the HEAD file against replacement on Windows so the selected
             # unborn branch cannot be switched while its ref is being created.
-            with os.fdopen(_open_nofollow(git.git_guard.path("HEAD"), write_shared=False), "rb"):
+            with git.git_guard.pin_file("HEAD"):
                 if inspect_start(workspace, state.target_path) != state:
                     raise _changed()
                 receipt = _write_receipt(workspace, receipt_name, git, commit)

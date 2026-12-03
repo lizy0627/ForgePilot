@@ -105,10 +105,8 @@ class ImplementationService:
         # Optional composition is declared before graph creation, never appended
         # to an already-approved graph with a different definition hash.
         from .analysis import STAGES
-        for stage in STAGES:
+        for stage in (*STAGES, "locked_task_spec", "join_evidence"):
             self.runner.handlers.register(stage, self._analysis_handler)
-        self.runner.handlers.register("locked_task_spec", self._locked_analysis_spec)
-        self.runner.handlers.register("join_evidence", self._analysis_join)
         self._mission_tools = {}
         self._analysis_services = {}
         self._loop = None
@@ -154,18 +152,10 @@ class ImplementationService:
                 self._analysis_services[task_id] = AnalysisService(
                     self.events, repository, self.gateway, single_agent=self.single_agent,
                     graph_storage=self.graph_storage, **kwargs)
-            analysis = self._analysis_services[task_id]
-        analysis._loop = self._loop
-        return analysis
+            return self._analysis_services[task_id]
 
     def _analysis_handler(self, context):
-        return self._analysis_for(context.task_id)._agent_handler(context)
-
-    def _locked_analysis_spec(self, context):
-        return self._analysis_for(context.task_id)._locked_task_spec(context)
-
-    def _analysis_join(self, context):
-        return self._analysis_for(context.task_id)._join(context)
+        return self._analysis_for(context.task_id).run_node(context, self._loop)
 
     def load_frozen_graph(self, task_id):
         """Rebuild the stored definition and verify it against the current workflow."""
@@ -187,7 +177,7 @@ class ImplementationService:
             raise ForgePilotError("graph_definition", "Persisted implementation definition or limits changed")
         return expected
 
-    def _freeze_analysis_request(self, task_id, request, *, inspect_workspace=False):
+    def freeze_analysis_request(self, task_id, request, *, inspect_workspace=False):
         """Detect initialization once, after workspace creation and selected baseline application.
 
         Existing graphs always retain their frozen request, including legacy
@@ -217,7 +207,7 @@ class ImplementationService:
         return request.model_copy(update={"project_context": frozen.project_context if frozen else None})
 
     def build_analysis_graph(self, task_id, request, *, locked_task_spec=None):
-        request = self._freeze_analysis_request(task_id, request)
+        request = self.freeze_analysis_request(task_id, request)
         analysis = self._analysis_for(task_id).graph(request, locked_task_spec=locked_task_spec)
         graph_id = "task-analysis-implementation-locked.v1" if locked_task_spec is not None else "task-analysis-implementation.v1"
         return GraphDefinition(graph_id, 1, (
@@ -231,7 +221,7 @@ class ImplementationService:
         This composes the existing read-only analysis workflow at graph creation;
         approval runs only Implementer afterward and ends at its checkpoint.
         """
-        request = self._freeze_analysis_request(task_id, request, inspect_workspace=True)
+        request = self.freeze_analysis_request(task_id, request, inspect_workspace=True)
         graph = self.build_analysis_graph(task_id, request, locked_task_spec=locked_task_spec)
         self._create_run(task_id, graph, ())
         return await self._run_worker(task_id, self.runner.run, task_id, graph)
@@ -352,7 +342,7 @@ class ImplementationService:
                 or self.runner.store.recovery_required(review.task_id)):
             raise ForgePilotError("invalid_state", "Execution approval gate is not awaiting review")
         if any(node.node_id == "join_evidence" for node in snapshot.nodes):
-            self._analysis_for(review.task_id)._validate_review_evidence(review.task_id)
+            self._analysis_for(review.task_id).validate_review_evidence(review.task_id)
         else:
             for artifact_id in gate.result.output_artifact_ids:
                 artifact = self.events.artifacts.get(artifact_id)
@@ -375,7 +365,7 @@ class ImplementationService:
                 raise ForgePilotError("test_approval_required", "Test approval requires concrete named files")
             repository = self.repository_for(review.task_id)
             for path in paths:
-                if repository.normalize_plan_path(path) != path or not repository._path(path).is_file():
+                if repository.normalize_plan_path(path) != path or not repository.is_file(path):
                     raise ForgePilotError("test_approval_required", "Test approval requires existing canonical files")
             return self._save_approval(review, approved_by, "existing_tests", audit_event=audit_event)
 
@@ -427,12 +417,12 @@ class ImplementationService:
         finally:
             analysis = self._analysis_services.get(task_id)
             if analysis is not None:
-                await analysis._drain(task_id)
+                await analysis.drain(task_id)
             self._active.discard(task_id)
 
     def _verify_evidence(self, task_id, bundle):
         if any(node.node_id == "draft_task_spec" for node in self.runner.store.snapshot(task_id).nodes):
-            self._analysis_for(task_id)._verify_evidence(task_id, bundle)
+            self._analysis_for(task_id).verify_evidence(task_id, bundle)
         else:
             validate_evidence(bundle, self.repository_for(task_id))
 
@@ -576,14 +566,14 @@ class ImplementationService:
                                             if step.owner in {"implementer", "implementer.v1"} for path in step.expected_files}),
                    "approved_existing_tests": list(approved_tests)}
         payload.update(self._extra_agent_payload(context))
-        project_context = (self._analysis_for(context.task_id)._project_context(context.task_id)
+        project_context = (self._analysis_for(context.task_id).project_context(context.task_id)
             if any(node.node_id == "draft_task_spec"
                    for node in self.runner.store.snapshot(context.task_id).nodes) else None)
         bootstrap = is_bootstrap(project_context)
         if bootstrap:
             payload["project_context"] = project_context.model_dump(mode="json")
             payload["existing_planned_paths"] = [path for path in payload["allowed_paths"]
-                if repository._path(path, allow_missing=True).is_file()]
+                if repository.is_file(path, allow_missing=True)]
         prompt_stage = ("generalist_repair" if context.node.node_id.startswith("repair_")
                         else "generalist_implementer") if definition.role == "generalist" else definition.role
         messages = [{"role": "system", "content": get_prompt(definition.agent_id, prompt_stage)},

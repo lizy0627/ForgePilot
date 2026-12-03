@@ -332,7 +332,7 @@ class MissionCreation:
                 language=fields.get("language", "zh-CN"))
             from ..agents.implementation import ImplementationService
             if isinstance(workflow, ImplementationService):
-                request = await asyncio.to_thread(workflow._freeze_analysis_request, task_id, request,
+                request = await asyncio.to_thread(workflow.freeze_analysis_request, task_id, request,
                                                   inspect_workspace=True)
             if locked_task_spec is None:
                 definition = await asyncio.to_thread(workflow.build_analysis_graph, task_id, request)

@@ -64,7 +64,7 @@ def _absolute(value: str | Path) -> Path:
     return path
 
 
-def _identity(path: Path) -> tuple[int, int, int, int]:
+def path_identity(path: Path) -> tuple[int, int, int, int]:
     info = os.lstat(_native_path(path))
     if is_link(info):
         raise _error("Symlinks, junctions and reparse points are forbidden")
@@ -172,7 +172,7 @@ class Guard:
                     parent_guard = Guard(candidate.parent)
                     with parent_guard.protect():
                         os.mkdir(_native_path(candidate))
-                identity = _identity(candidate)
+                identity = path_identity(candidate)
                 if identity[2] != stat.S_IFDIR:
                     raise _error("Controlled path must be a directory")
                 self._pins[candidate] = identity
@@ -183,7 +183,7 @@ class Guard:
     def check(self) -> Path:
         try:
             for path, expected in self._pins.items():
-                if _identity(path) != expected:
+                if path_identity(path) != expected:
                     raise _error("Controlled path was replaced")
             if not _same_path(_resolved(self.root, strict=True), self.root):
                 raise _error("Controlled directory location changed")
@@ -202,7 +202,7 @@ class Guard:
             for index, part in enumerate(relative.split("/")):
                 current /= part
                 try:
-                    identity = _identity(current)
+                    identity = path_identity(current)
                 except FileNotFoundError:
                     if missing:
                         continue
@@ -226,15 +226,15 @@ class Guard:
     def protect(self, relative: str = ".", *, missing: bool = False):
         target, directories = self._components(relative, missing=missing)
         candidates = list(dict.fromkeys([*self._pins, *directories]))
-        before = [(path, _identity(path)) for path in candidates]
+        before = [(path, path_identity(path)) for path in candidates]
         with _windows_directory_handles(candidates):
             self.check()
-            if any(_identity(path) != identity for path, identity in before):
+            if any(path_identity(path) != identity for path, identity in before):
                 raise _error("Directory changed while acquiring handles")
             self._components(relative, missing=missing)
             yield target
             self.check()
-            if any(_identity(path) != identity for path, identity in before):
+            if any(path_identity(path) != identity for path, identity in before):
                 raise _error("Directory changed during operation")
 
     def _tree_directories(self):
@@ -266,22 +266,32 @@ class Guard:
         """Hold all existing worktree directories during Git file mutations."""
         with self.protect():
             directories = self._tree_directories()
-            before = [(path, _identity(path)) for path in directories]
+            before = [(path, path_identity(path)) for path in directories]
             with _windows_directory_handles(directories):
-                if any(_identity(path) != identity for path, identity in before):
+                if any(path_identity(path) != identity for path, identity in before):
                     raise _error("Workspace directory changed before Git operation")
                 self._tree_directories()
                 yield
                 self.check()
                 self._tree_directories()
                 for path, identity in before:
-                    if _exists(path) and _identity(path) != identity:
+                    if _exists(path) and path_identity(path) != identity:
                         raise _error("Workspace directory changed during Git operation")
+
+    def exists(self, relative: str) -> bool:
+        return _exists(self.path(relative, missing=True))
+
+    @contextmanager
+    def pin_file(self, relative: str):
+        """Hold the file against replacement during a guarded operation."""
+        with self.protect(relative) as target:
+            with os.fdopen(_open_nofollow(target, write_shared=False), "rb"):
+                yield
 
     def read(self, relative: str, *, max_bytes: int = MAX_FILE_BYTES) -> bytes:
         with self.protect(relative) as target:
             try:
-                before = _identity(target)
+                before = path_identity(target)
                 with os.fdopen(_open_nofollow(target), "rb") as stream:
                     info = os.fstat(stream.fileno())
                     actual = opened_path(stream.fileno())
@@ -292,7 +302,7 @@ class Guard:
                     data = stream.read(max_bytes + 1)
                     if len(data) > max_bytes:
                         raise ForgePilotError("workspace_limit", "Controlled file exceeds byte limit")
-                    if _identity(target) != before:
+                    if path_identity(target) != before:
                         raise _error("Controlled file was replaced during read")
                     return data
             except (OSError, ValueError):
@@ -302,7 +312,7 @@ class Guard:
         """Read the one internal .git worktree pointer; unavailable to Agent paths."""
         with self.protect():
             target = self.root / ".git"
-            before = _identity(target)
+            before = path_identity(target)
             if before[2] != stat.S_IFREG:
                 raise _error("Expected a regular Git worktree marker")
             with os.fdopen(_open_nofollow(target), "rb") as stream:
@@ -311,7 +321,7 @@ class Guard:
                         or (os.fstat(stream.fileno()).st_dev, os.fstat(stream.fileno()).st_ino) != before[:2]):
                     raise _error("Git worktree marker changed")
                 data = stream.read(16_385)
-                if len(data) > 16_384 or _identity(target) != before:
+                if len(data) > 16_384 or path_identity(target) != before:
                     raise _error("Invalid or replaced Git worktree marker")
                 return data
 
@@ -324,7 +334,7 @@ class Guard:
             with self.protect(name, missing=True) as target:
                 if not _exists(target):
                     os.mkdir(_native_path(target))
-                if _identity(target)[2] != stat.S_IFDIR:
+                if path_identity(target)[2] != stat.S_IFDIR:
                     raise _error("Expected a directory")
         return self.path(relative)
 
@@ -333,11 +343,11 @@ class Guard:
             raise ForgePilotError("workspace_limit", "Invalid or oversized artifact")
         relative = validate_relative(relative)
         with self.protect(relative, missing=True) as target:
-            if _identity(target.parent)[2] != stat.S_IFDIR:
+            if path_identity(target.parent)[2] != stat.S_IFDIR:
                 raise _error("Artifact parent directory is missing")
             temporary = target.parent / (".forgepilot-" + uuid.uuid4().hex + ".tmp")
             try:
-                original = _identity(target) if _exists(target) else None
+                original = path_identity(target) if _exists(target) else None
                 if original is not None and (not overwrite or original[2] != stat.S_IFREG):
                     raise _error("Artifact already exists or is not a regular file")
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -350,7 +360,7 @@ class Guard:
                     stream.flush()
                     os.fsync(stream.fileno())
                 self.path(relative, missing=True)
-                if (_identity(target) if _exists(target) else None) != original:
+                if (path_identity(target) if _exists(target) else None) != original:
                     raise _error("Artifact changed before atomic replacement")
                 if overwrite:
                     os.replace(_native_path(temporary), _native_path(target))
@@ -366,7 +376,7 @@ class Guard:
                 if _exists(temporary):
                     # Only this operation's unpredictable regular temporary file.
                     try:
-                        if _identity(temporary)[2] == stat.S_IFREG:
+                        if path_identity(temporary)[2] == stat.S_IFREG:
                             os.unlink(_native_path(temporary))
                     except OSError:
                         pass
@@ -379,7 +389,7 @@ class Guard:
             raise ForgePilotError("workspace_cleanup_unsupported", "Handle-based deletion requires Windows")
         with self.protect(relative, missing=True) as path:
             try:
-                before = _identity(path)
+                before = path_identity(path)
             except FileNotFoundError:
                 return False
             if before[2] != stat.S_IFREG:
@@ -402,7 +412,7 @@ class Guard:
                 actual = opened_path(fd)
                 if (is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                         or (info.st_dev, info.st_ino) != before[:2]
-                        or actual is None or not _same_path(actual, path) or _identity(path) != before):
+                        or actual is None or not _same_path(actual, path) or path_identity(path) != before):
                     raise _error("Opened deletion target changed or is hardlinked")
                 hasher = hashlib.sha256()
                 length = 0
@@ -495,7 +505,7 @@ def remove_worktree_files(root: str | Path, expected_files, marker_hash: str, *,
         raise ForgePilotError("workspace_cleanup_unsupported", "Handle-based cleanup requires Windows")
     parent = Guard(path.parent)
     try:
-        expected_root = _identity(path)
+        expected_root = path_identity(path)
     except FileNotFoundError:
         return
     if expected_root[2] != stat.S_IFDIR:
@@ -522,7 +532,7 @@ def remove_worktree_files(root: str | Path, expected_files, marker_hash: str, *,
         _fields_ = [("DeleteFile", wintypes.BOOL)]
 
     def open_exact(candidate, *, directory):
-        before = _identity(candidate)
+        before = path_identity(candidate)
         if before[2] != (stat.S_IFDIR if directory else stat.S_IFREG):
             raise _error("Cleanup object type changed")
         # DELETE plus LIST_DIRECTORY|READ_ATTRIBUTES for directories, or
@@ -541,7 +551,7 @@ def remove_worktree_files(root: str | Path, expected_files, marker_hash: str, *,
             info = os.fstat(fd)
             actual = opened_path(fd)
             if (is_link(info) or (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)) != before[:3]
-                    or actual is None or not _same_path(actual, candidate) or _identity(candidate) != before):
+                    or actual is None or not _same_path(actual, candidate) or path_identity(candidate) != before):
                 raise _error("Cleanup opened object identity or location changed")
             if not directory and info.st_nlink != 1:
                 raise _error("Cleanup refuses hardlinked files")
@@ -561,7 +571,7 @@ def remove_worktree_files(root: str | Path, expected_files, marker_hash: str, *,
         try:
             root_fd = open_exact(path, directory=True)
             directories.append((path, root_fd))
-            if _identity(path) != expected_root:
+            if path_identity(path) != expected_root:
                 raise _error("Cleanup root changed while acquiring its handle")
             pending = [path]
             count = total = 0
@@ -785,7 +795,7 @@ class WriterLease:
                     stream.close()
                     raise ForgePilotError("workspace_lease_busy", "Repository already has a writer") from None
                 self._stream = stream
-                self._identity = _identity(path)
+                self._identity = path_identity(path)
                 stream.seek(0)
                 payload = stream.read(16_385)
                 try:
@@ -835,7 +845,7 @@ class WriterLease:
         if os.name == "nt" and (self._mutex is None or self._mutex_thread != threading.get_ident()):
             raise ForgePilotError("workspace_lease", "Repository OS writer mutex is not held by this thread")
         path = self.guard.path(self.relative)
-        if _identity(path) != self._identity:
+        if path_identity(path) != self._identity:
             raise _error("Writer lease file was replaced")
 
     def _record(self, active):

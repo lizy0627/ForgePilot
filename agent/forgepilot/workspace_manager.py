@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from .errors import ForgePilotError
 from .path_identity import path_key, path_within, same_path
-from .git import GIT_OUTPUT_LIMIT, SafeGit
+from .git import AUTHOR, EMAIL, GIT_OUTPUT_LIMIT, SafeGit, repository_id_for
 from .process import executable
 from .repository import Repository, excluded
 from .orchestration.workspace import WorkspaceSnapshot
@@ -32,8 +32,6 @@ from .workspace_delivery import DeliveryMixin
 from .policy import Capability, PolicyEngine, Principal, Role
 
 
-AUTHOR = "ForgePilot"
-EMAIL = "forgepilot@localhost"
 MESSAGES = {
     "plan_approved": "forgepilot(checkpoint): approved execution plan",
     "implementation": "forgepilot(checkpoint): implementation",
@@ -68,11 +66,6 @@ def resolve_base_ref(git, base_ref):
     if not _HASH.fullmatch(commit):
         raise ForgePilotError("workspace_base", "Base ref must resolve to a commit")
     return commit
-
-
-def repository_id_for(common):
-    # Preserve the original lease namespace, including Windows separators.
-    return sha256(path_key(str(common)).replace("/", os.sep).encode()).hexdigest()[:24]
 
 
 class SourceBaselineView(TypedDict):

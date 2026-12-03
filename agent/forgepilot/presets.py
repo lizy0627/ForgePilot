@@ -477,7 +477,7 @@ class MissionBuildSelection:
             raise ForgePilotError("build_selection_changed", "Frozen Mission build selection is invalid or has an unsupported version") from None
 
     def matches_config(self, config: BuildConfig) -> bool:
-        return self.trusted_config_sha256 == _config_hash(config)
+        return self.trusted_config_sha256 == build_config_hash(config)
 
     def verify_tools(self, cmake: str, ctest: str) -> None:
         if len(self.tool_files) < 2 or not same_path(self.tool_files[0][0], cmake) or not same_path(self.tool_files[1][0], ctest):
@@ -509,7 +509,7 @@ class MissionBuildSelection:
         return presets.root
 
 
-def _config_hash(config: BuildConfig) -> str:
+def build_config_hash(config: BuildConfig) -> str:
     return hashlib.sha256(json.dumps(asdict(config), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -528,10 +528,10 @@ def preview_mission_build(root, env, config, *, cmake_source_dir, overrides=None
         selection = MissionBuildSelection(source="unresolved", cmake_source_dir=cmake_source_dir, cache_variables=cache,
             configure_preset=config.configure_preset, build_preset=config.build_preset, test_preset=config.test_preset,
             error=PresetDiagnostic(exc.code, exc.path, exc.message, exc.file_sha256))
-        return _freeze_tools(selection, config)
+        return freeze_build_tools(selection, config)
 
 
-def _freeze_tools(selection: MissionBuildSelection, config: BuildConfig) -> MissionBuildSelection:
+def freeze_build_tools(selection: MissionBuildSelection, config: BuildConfig) -> MissionBuildSelection:
     paths = [config.cmake, config.ctest]
     paths.extend(value for name, _, value in selection.cache_variables if name == "CMAKE_MAKE_PROGRAM")
     identities = []
@@ -539,7 +539,7 @@ def _freeze_tools(selection: MissionBuildSelection, config: BuildConfig) -> Miss
         validate_executable(path)
         with open(path, "rb") as stream:
             identities.append((path, hashlib.file_digest(stream, "sha256").hexdigest()))
-    return replace(selection, trusted_config_sha256=_config_hash(config), tool_files=tuple(identities))
+    return replace(selection, trusted_config_sha256=build_config_hash(config), tool_files=tuple(identities))
 
 
 def _preset_error(kind: str, name: str, field: str, reason: str):
@@ -624,7 +624,7 @@ def _resolve_mission(presets: Presets, config: BuildConfig) -> MissionBuildSelec
     requested = (config.configure_preset, config.build_preset, config.test_preset)
     if not any(requested):
         cache = (("CMAKE_MAKE_PROGRAM", None, config.make_program),) if config.make_program else ()
-        return _freeze_tools(MissionBuildSelection("default", generator=config.generator, architecture=config.architecture,
+        return freeze_build_tools(MissionBuildSelection("default", generator=config.generator, architecture=config.architecture,
             configuration=config.configuration or "Debug", cache_variables=cache,
             cmake_source_dir=presets.cmake_source_dir), config)
     if config.generator or config.architecture or config.make_program:
@@ -757,4 +757,4 @@ def _resolve_mission(presets: Presets, config: BuildConfig) -> MissionBuildSelec
         tuple(cache), targets, jobs(build.get("jobs"), "build", b, "jobs"), build.get("verbose", False), build.get("cleanFirst", False),
         jobs(execution.get("jobs"), "test", t, "execution.jobs"), timeout, output.get("outputOnFailure", False), files, roots,
         cmake_source_dir=presets.cmake_source_dir)
-    return MissionBuildSelection.from_dict(_freeze_tools(selection, config).to_dict())
+    return MissionBuildSelection.from_dict(freeze_build_tools(selection, config).to_dict())

@@ -11,7 +11,7 @@ from .presets import preview_mission_build, validated_cmake_source_dir
 from .repository import excluded
 from .start_state import source_inventory
 from .workspace_manager import repository_id_for, resolve_base_ref
-from .workspace_safety import _identity, validate_relative
+from .workspace_safety import path_identity, validate_relative
 
 
 def cmake_source_selection(file_hashes, overrides, requested):
@@ -53,7 +53,7 @@ def _identity_and_files(git, base_ref):
     index = git.git_guard
     index_sha = sha256(index.read("index")).hexdigest() if index.path("index", missing=True).exists() else None
     files, directories = source_inventory(git)
-    identity = content_sha256([_identity(git.root), _identity(git.git_dir), _identity(git.common_dir),
+    identity = content_sha256([path_identity(git.root), path_identity(git.git_dir), path_identity(git.common_dir),
                                head, base, branch, index_sha, directories, files])
     return identity, head, base, branch, files
 

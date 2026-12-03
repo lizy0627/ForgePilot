@@ -12,12 +12,42 @@ import subprocess
 import threading
 
 from .errors import ForgePilotError
-from .path_identity import path_within, same_path
+from .path_identity import path_key, path_within, same_path
 from .process import ProcessResult, executable as resolve_executable, run_process, safe_environment
 from .repository import is_link, opened_path
 
 
 GIT_OUTPUT_LIMIT = 16 * 1024 * 1024
+AUTHOR = "ForgePilot"
+EMAIL = "forgepilot@localhost"
+
+
+def repository_id_for(common):
+    # Preserve the original lease namespace, including Windows separators.
+    return hashlib.sha256(path_key(str(common)).replace("/", os.sep).encode()).hexdigest()[:24]
+
+
+def initialize_repository(executable, stage):
+    result = _run_sync([executable, "-C", str(stage), "init", "--template=", "--initial-branch=main", "."], stage)
+    if result.returncode:
+        raise ForgePilotError("git_failed", "Cannot initialize the project Git repository")
+    return SafeGit(stage, executable)
+
+
+_IGNORED_ARGS = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]
+
+
+def _ignored_names(result):
+    return {path.decode("utf-8").rstrip("/") for path in result.stdout.split(b"\0") if path}
+
+
+def plain_directory_ignored_paths(executable, root, private_git_dir):
+    if _run_sync([executable, "init", "--bare", "--template=", str(private_git_dir)], private_git_dir).returncode:
+        raise ForgePilotError("git_failed", "Cannot inspect project ignore rules")
+    result = _run_sync(_git_prefix(executable, root, private_git_dir) + _IGNORED_ARGS, root)
+    if result.returncode or result.truncated:
+        raise ForgePilotError("git_failed", "Cannot inspect project ignore rules")
+    return _ignored_names(result)
 
 
 def _git_prefix(executable, root, git_dir=None, *, checkout_eol=False):
@@ -156,13 +186,13 @@ class SafeGit:
     invocation. Worktree pointers must match Git's normal .git/worktrees layout.
     """
     def __init__(self, root, executable=None):
-        from .workspace_safety import Guard, _identity
+        from .workspace_safety import Guard, path_identity
         self.guard = Guard(root)
         self.root = self.guard.root
         self.executable = resolve_executable(executable, "git")
         marker = self.root / ".git"
         try:
-            self.marker_identity = _identity(marker)
+            self.marker_identity = path_identity(marker)
             self.marker_data = None
             if self.marker_identity[2] == stat.S_IFDIR:
                 self.git_dir = self.common_dir = marker
@@ -197,12 +227,12 @@ class SafeGit:
             raise ForgePilotError("workspace_boundary", "Cannot verify Git administration directories") from None
 
     def _check(self):
-        from .workspace_safety import _identity
+        from .workspace_safety import path_identity
         self.guard.check()
         self.git_guard.check()
         if self.common_guard is not self.git_guard:
             self.common_guard.check()
-        if _identity(self.root / ".git") != self.marker_identity:
+        if path_identity(self.root / ".git") != self.marker_identity:
             raise ForgePilotError("workspace_boundary", "Git administration marker was replaced")
         if self.marker_data is not None:
             if (self.guard.read_marker() != self.marker_data
@@ -214,7 +244,7 @@ class SafeGit:
             for filename in ("config", "config.worktree"):
                 path = guard.path(filename, missing=True)
                 try:
-                    _identity(path)
+                    path_identity(path)
                 except FileNotFoundError:
                     continue
                 else:
@@ -237,17 +267,20 @@ class SafeGit:
         for name in ("alternates", "http-alternates"):
             path = self.common_guard.path("objects/info/" + name, missing=True)
             try:
-                _identity(path)
+                path_identity(path)
             except FileNotFoundError:
                 continue
             raise ForgePilotError("git_config", "External Git object alternates are outside the controlled boundary")
         grafts = self.common_guard.path("info/grafts", missing=True)
         try:
-            _identity(grafts)
+            path_identity(grafts)
         except FileNotFoundError:
             pass
         else:
             raise ForgePilotError("git_config", "Git grafts are outside the controlled object boundary")
+
+    def ignored_paths(self):
+        return _ignored_names(self.run(_IGNORED_ARGS))
 
     def current_branch(self):
         # --short can return "heads/main" when a tag named main also exists.
@@ -281,7 +314,7 @@ class SafeGit:
 
     def run(self, args: list[str], *, data=b"", allowed=(0,), env=None, private_objects=False,
             checkout_eol=False, checkout_root=None, output_limit=GIT_OUTPUT_LIMIT) -> ProcessResult:
-        from .workspace_safety import Guard, _identity, _open_nofollow, _same_path, _windows_directory_handles
+        from .workspace_safety import Guard, path_identity, _open_nofollow, _same_path, _windows_directory_handles
         if (not isinstance(args, list) or not args or not all(isinstance(v, str) and "\0" not in v for v in args)
                 or not isinstance(data, bytes)):
             raise ValueError("Expected fixed Git arguments and byte input")
@@ -346,7 +379,7 @@ class SafeGit:
             # command execute. Windows denies competing writers/replacement;
             # the bytes also key the per-instance neutralized-driver cache.
             config_path = self.common_guard.path("config")
-            config_before = _identity(config_path)
+            config_before = path_identity(config_path)
             config_fd = _open_nofollow(config_path, write_shared=False)
             stack.callback(os.close, config_fd)
             info = os.fstat(config_fd)
@@ -363,9 +396,9 @@ class SafeGit:
                 # own removal. The manager separately pins the controlled parent.
                 worktrees = self.common_dir / "worktrees"
                 directories = [item for item in directories if not path_within(item, worktrees)]
-            identities = [(path, _identity(path)) for path in directories]
+            identities = [(path, path_identity(path)) for path in directories]
             stack.enter_context(_windows_directory_handles(directories))
-            if any(_identity(path) != identity for path, identity in identities):
+            if any(path_identity(path) != identity for path, identity in identities):
                 raise ForgePilotError("workspace_boundary", "Git metadata changed before execution")
             prefix = _git_prefix(self.executable, self.root, self.git_dir, checkout_eol=checkout_eol)
             if private_objects:

@@ -67,13 +67,6 @@ APPLICATION_IMPORT_EXCEPTIONS = {
 # Expressions are exact and counts are upper bounds, not wildcard exclusions.
 # Keys stay useful when user worktree functionality is absent in a clean checkout.
 PRIVATE_ACCESS = {
-    ("agents/analysis.py", "self.repository._path"): (1, "Validate evidence under the repository guard"),
-    ("agents/implementation.py", "repository._path"): (1, "Validate frozen evidence paths"),
-    ("agents/implementation.py", "analysis._loop"): (1, "Bind composed analysis to the same model loop"),
-    ("agents/implementation.py", "analysis._drain"): (1, "Join composed analysis before resource close"),
-    ("agents/implementation.py", "self._analysis_for(context.task_id)._agent_handler"): (1, "Delegate analysis node"),
-    ("agents/implementation.py", "self._analysis_for(context.task_id)._locked_task_spec"): (1, "Delegate locked specification"),
-    ("agents/implementation.py", "self._analysis_for(context.task_id)._join"): (1, "Delegate evidence join"),
     ("agents/delivery.py", "self.runner._exclusive_control"): (1, "Control shares graph execution slot"),
     ("agents/delivery.py", "self.runner.recovery._verify_pairs"): (1, "Verify restored baseline artifact pairs"),
     ("agents/delivery.py", "super()._package"): (1, "Implementation/Delivery inheritance within the agents module"),
@@ -83,7 +76,6 @@ PRIVATE_ACCESS = {
 # Cross-file private imports anywhere in backend production. Counts also stop
 # an existing exception from becoming a general authorization for more callers.
 PRIVATE_IMPORTS = {
-    ("git.py", "workspace_safety", "_identity"): 3,
     ("git.py", "workspace_safety", "_same_path"): 2,
     ("git.py", "workspace_safety", "_open_nofollow"): 1,
     ("git.py", "workspace_safety", "_windows_directory_handles"): 1,

@@ -320,6 +320,9 @@ class Repository:
         except (OSError, ValueError, RuntimeError):
             raise ForgePilotError("repository_path", "Path does not exist or is inaccessible") from None
 
+    def is_file(self, value: str, *, allow_missing: bool = False) -> bool:
+        return self._path(value, allow_missing=allow_missing).is_file()
+
     def normalize_plan_path(self, value: str) -> str:
         """Validate proposed existing/new files without creating files or directories."""
         path = self._path(value, allow_missing=True)

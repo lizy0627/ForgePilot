@@ -109,7 +109,7 @@ class DeliveryWorkflow(ImplementationService):
 
     def build_analysis_graph(self, task_id, request, *, locked_task_spec=None,
                              allow_locked_test_scope=False, skills=None):
-        request = self._freeze_analysis_request(task_id, request)
+        request = self.freeze_analysis_request(task_id, request)
         if skills is None:
             skills = getattr(self, "mission_skills", ())
         analysis = self._analysis_for(task_id).graph(request, locked_task_spec=locked_task_spec,
