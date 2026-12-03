@@ -205,7 +205,7 @@ async def test_first_index_then_unchanged_repository_uses_no_more_embeddings(tmp
 
 
 @pytest.mark.asyncio
-async def test_only_changed_file_is_rebuilt_and_deleted_file_is_removed(tmp_path):
+async def test_only_changed_file_is_rebuilt_and_deleted_file_is_removed(tmp_path, monkeypatch):
     first = tmp_path / "a.py"
     second = tmp_path / "b.py"
     first.write_text("def alpha():\n    return 1\n", encoding="utf-8")
@@ -216,17 +216,33 @@ async def test_only_changed_file_is_rebuilt_and_deleted_file_is_removed(tmp_path
         subject = indexer(tmp_path, "repository-a", events, embeddings, vectors)
         await subject.index_repository()
         calls = len(embeddings.calls)
-        first.write_text("def alpha():\n    return 3\n", encoding="utf-8")
+        first.write_text("def alpha():\n" + "    pass\n" * 150 + "    return 3\n", encoding="utf-8")
 
-        changed = await subject.index_repository()
-        assert changed.skipped == 1
+        scans = []
+        list_states = subject.file_store.list
+
+        def count_scan(repository_id):
+            rows = list_states(repository_id)
+            scans.append(len(rows))
+            return rows
+
+        monkeypatch.setattr(subject.file_store, "list", count_scan)
+
+        def check_progress(progress):
+            assert progress.chunks == sum(len(chunks) for chunks in vectors.files.values())
+
+        changed = await subject.index_repository(progress=check_progress)
+        assert changed.skipped == 1 and changed.chunks == 3
+        assert scans == [2]
         assert len(embeddings.calls) == calls + 1
         assert vectors.replacements[-1] == ("repository-a", "a.py")
-        assert vectors.files[("repository-a", "a.py")][0].content.splitlines()[-1] == "    return 3"
+        assert vectors.files[("repository-a", "a.py")][-1].content.splitlines()[-1] == "    return 3"
 
         second.unlink()
-        removed = await subject.index_repository()
-        assert removed.total_files == 2  # one unchanged file plus one deletion
+        first.write_text("VALUE = 1\n", encoding="utf-8")
+        removed = await subject.index_repository(progress=check_progress)
+        assert removed.total_files == 2 and removed.chunks == 1
+        assert scans == [2, 2]
         assert ("repository-a", "b.py") not in vectors.files
         assert RagFileStore(events).get("repository-a", "b.py") is None
     finally:
@@ -272,13 +288,13 @@ async def test_interrupted_delete_is_not_reported_ready_and_retry_converges(tmp_
         interrupted = await subject.index_repository()
 
         state = RagFileStore(events).get("repository-a", "removed.py")
-        assert interrupted.status == "degraded"
+        assert interrupted.status == "degraded" and interrupted.chunks == 2
         assert state is not None and state.status == "failed"
         assert ("repository-a", "removed.py") not in vectors.files
 
         vectors.fail_delete_paths.clear()
         retried = await subject.index_repository()
-        assert retried.status == "ready"
+        assert retried.status == "ready" and retried.chunks == 1
         assert RagFileStore(events).get("repository-a", "removed.py") is None
     finally:
         events.close()
@@ -301,7 +317,7 @@ async def test_embedding_failure_preserves_hash_and_retry_recovers(tmp_path):
         embeddings.fail_paths.add("a.py")
         failed = await subject.index_repository()
         failed_state = files.get("repository-a", "a.py")
-        assert failed.failed == 1 and failed_state.status == "failed"
+        assert failed.failed == 1 and failed.chunks == 1 and failed_state.status == "failed"
         assert failed_state.content_hash == old_state.content_hash
         assert vectors.files[("repository-a", "a.py")] == old_chunks
 
@@ -326,7 +342,7 @@ async def test_new_file_failure_is_recorded_without_advancing_its_hash(tmp_path)
         subject = indexer(tmp_path, "repository-a", events, embeddings, vectors)
         result = await subject.index_repository()
         files = RagFileStore(events)
-        assert result.status == "degraded" and result.failed == 1
+        assert result.status == "degraded" and result.failed == 1 and result.chunks == 1
         assert files.get("repository-a", "a.py").status == "indexed"
         failed = files.get("repository-a", "b.py")
         assert failed.status == "failed" and failed.content_hash == "0" * 64
@@ -335,7 +351,7 @@ async def test_new_file_failure_is_recorded_without_advancing_its_hash(tmp_path)
 
         embeddings.fail_paths.clear()
         recovered = await subject.index_repository()
-        assert recovered.failed == 0
+        assert recovered.failed == 0 and recovered.chunks == 2
         assert files.get("repository-a", "b.py").status == "indexed"
     finally:
         events.close()
@@ -357,13 +373,40 @@ async def test_cancelled_embedding_leaves_retryable_state(tmp_path):
         with pytest.raises(asyncio.CancelledError):
             await pending
         state = RagFileStore(events).get("repository-a", "a.py")
-        assert subject.get_status().status == "cancelled"
+        assert subject.get_status().status == "cancelled" and subject.get_status().chunks == 0
         assert state.status == "pending" and state.content_hash == "0" * 64
 
         embeddings.block = False
         recovered = await subject.index_repository()
-        assert recovered.status == "ready"
+        assert recovered.status == "ready" and recovered.chunks == 1
         assert RagFileStore(events).get("repository-a", "a.py").status == "indexed"
+    finally:
+        events.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_vector_write_counts_committed_file_on_restart(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_text("VALUE = 1\n" * 150, encoding="utf-8")
+    events = SqliteEventStore()
+    embeddings, vectors = RecordingEmbeddings(), MemoryVectors()
+    cancel = asyncio.Event()
+    replace = vectors.replace_file
+
+    async def replace_and_cancel(*args):
+        written = await replace(*args)
+        cancel.set()
+        return written
+
+    monkeypatch.setattr(vectors, "replace_file", replace_and_cancel)
+    try:
+        subject = indexer(tmp_path, "repository-a", events, embeddings, vectors)
+        with pytest.raises(asyncio.CancelledError):
+            await subject.index_repository(cancel_event=cancel)
+        assert subject.get_status().chunks == 2
+        restarted = indexer(tmp_path, "repository-a", events, embeddings, vectors)
+        assert restarted.get_status().chunks == 2
+        result = await restarted.index_repository()
+        assert (result.status, result.skipped, result.chunks) == ("ready", 1, 2)
     finally:
         events.close()
 
@@ -420,6 +463,7 @@ async def test_explicit_file_dirty_remove_and_clear_operations(tmp_path):
         assert len(embeddings.calls) == calls + 1
 
         assert await subject.remove_file("a.py") == 1
+        assert subject.get_status().chunks == 1
         assert RagFileStore(events).get("repository-a", "a.py") is None
         assert await subject.clear_repository() == 1
         assert vectors.files == {}

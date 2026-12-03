@@ -14,14 +14,13 @@ from ..repository import Repository
 from ..security import Redactor
 from .config import RagConfig, rag_path_matches
 from .embedding import EmbeddingProvider
-from .models import (CodeChunk, IndexFileState, IndexProgress, checked_relative_path,
+from .models import (UNINDEXED_HASH, CodeChunk, IndexFileState, IndexProgress, checked_relative_path,
                      checked_repository_id)
 from .store import RagFileStore
 from .vector_store import VectorStore
 
 
 ProgressCallback = Callable[[IndexProgress], Awaitable[None] | None]
-_UNINDEXED_HASH = "0" * 64
 _CHUNK_LINES = 120
 _CHUNK_OVERLAP = 20
 _LANGUAGES = {
@@ -44,6 +43,10 @@ _C_LIKE_FUNCTION = re.compile(
     r"^\s*(?:[A-Za-z_$][\w$:<>,*&\[\]]*\s+)+([A-Za-z_$][\w$]*)\s*"
     r"\([^;{}]*\)\s*(?:const\s*)?(?:\{|$)")
 _CONTROL_WORDS = {"catch", "for", "if", "return", "sizeof", "switch", "while"}
+
+
+def _persisted_chunks(state: IndexFileState | None) -> int:
+    return state.chunk_count if state and state.content_hash != UNINDEXED_HASH else 0
 
 
 def _language(path: str) -> str:
@@ -133,8 +136,7 @@ class RepositoryIndexer:
         self._run_lock = self._index_state.run_lock
         self._refresh_tasks = self._index_state.refresh_tasks
         states = self.file_store.list(self.repository_id)
-        chunks = sum(state.chunk_count for state in states
-                     if state.content_hash != _UNINDEXED_HASH)
+        chunks = sum(_persisted_chunks(state) for state in states)
         disabled = (not self.config.enabled or embedding_provider is None or vector_store is None)
         status = "disabled" if disabled else ("degraded" if any(
             state.status == "failed" for state in states) else "pending" if any(
@@ -176,17 +178,13 @@ class RepositoryIndexer:
         values.update(changes)
         self._status = IndexProgress.model_validate(values)
 
-    def _stored_chunks(self) -> int:
-        return sum(state.chunk_count for state in self.file_store.list(self.repository_id)
-                   if state.content_hash != _UNINDEXED_HASH)
-
     def _state(self, path: str, status: str, previous: IndexFileState | None = None, *,
                content_hash: str | None = None, chunk_count: int | None = None) -> IndexFileState:
         return IndexFileState(
             repository_id=self.repository_id,
             path=path,
             content_hash=(content_hash if content_hash is not None else
-                          previous.content_hash if previous is not None else _UNINDEXED_HASH),
+                          previous.content_hash if previous is not None else UNINDEXED_HASH),
             indexed_at=datetime.now(timezone.utc),
             chunk_count=(chunk_count if chunk_count is not None else
                          previous.chunk_count if previous is not None else 0),
@@ -200,7 +198,8 @@ class RepositoryIndexer:
         previous = self.file_store.get(self.repository_id, normalized)
         state = self.file_store.upsert(self._state(normalized, "pending", previous))
         self._status = IndexProgress(
-            repository_id=self.repository_id, status="pending", chunks=self._stored_chunks())
+            repository_id=self.repository_id, status="pending",
+            chunks=self.file_store.chunk_count(self.repository_id))
         return state
 
     def schedule_refresh(self, path: str) -> bool:
@@ -312,7 +311,7 @@ class RepositoryIndexer:
                 path, "indexed", content_hash=content_hash, chunk_count=written))
             if task_cancelled or (cancel_event is not None and cancel_event.is_set()):
                 raise asyncio.CancelledError()
-            return "indexed", written
+            return "indexed", written - _persisted_chunks(previous)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -357,12 +356,13 @@ class RepositoryIndexer:
                     pass
             raise
 
-    async def _finish_item(self, outcome: str, callback: ProgressCallback | None) -> None:
+    async def _finish_item(self, outcome: str, chunk_delta: int,
+                           callback: ProgressCallback | None) -> None:
         changes = {
             "processed": self._status.processed + 1,
             "skipped": self._status.skipped + (outcome == "skipped"),
             "failed": self._status.failed + (outcome == "failed"),
-            "chunks": self._stored_chunks(),
+            "chunks": self._status.chunks + chunk_delta,
         }
         self._set_status(**changes)
         await self._publish(callback)
@@ -387,33 +387,34 @@ class RepositoryIndexer:
                 if truncated:
                     raise ForgePilotError("rag_scan_limit", "Repository file scan exceeded safe limits")
                 selected = [path for path in files if self._matches(path)]
-                known = {state.path for state in self.file_store.list(self.repository_id)}
-                deleted = sorted(known - set(selected))
+                known_chunks = {state.path: _persisted_chunks(state)
+                                for state in self.file_store.list(self.repository_id)}
+                deleted = sorted(known_chunks.keys() - set(selected))
                 self._status = IndexProgress(
                     repository_id=self.repository_id,
                     status="indexing",
                     total_files=len(selected) + len(deleted),
-                    chunks=self._stored_chunks(),
+                    chunks=sum(known_chunks.values()),
                 )
                 await self._publish(progress)
                 for path in selected:
                     self._cancelled(cancel_event)
-                    outcome, _ = await self._index_one(path, cancel_event)
-                    await self._finish_item(outcome, progress)
+                    outcome, chunk_delta = await self._index_one(path, cancel_event)
+                    await self._finish_item(outcome, chunk_delta, progress)
                 for path in deleted:
                     self._cancelled(cancel_event)
                     try:
                         await self._remove_one(path)
                         self._cancelled(cancel_event)
-                        outcome = "indexed"
+                        outcome, chunk_delta = "indexed", -known_chunks[path]
                     except Exception:
-                        outcome = "failed"
-                    await self._finish_item(outcome, progress)
-                self._set_status(status=self._final_status(), chunks=self._stored_chunks())
+                        outcome, chunk_delta = "failed", 0
+                    await self._finish_item(outcome, chunk_delta, progress)
+                self._set_status(status=self._final_status())
                 await self._publish(progress)
                 return self._status
             except asyncio.CancelledError:
-                self._set_status(status="cancelled", chunks=self._stored_chunks())
+                self._set_status(status="cancelled", chunks=self.file_store.chunk_count(self.repository_id))
                 await asyncio.shield(self._publish(progress))
                 raise
 
@@ -429,16 +430,16 @@ class RepositoryIndexer:
                     "rag_file_excluded", "File is outside the configured RAG scope")
             self._status = IndexProgress(
                 repository_id=self.repository_id, status="indexing", total_files=1,
-                chunks=self._stored_chunks())
+                chunks=self.file_store.chunk_count(self.repository_id))
             await self._publish(progress)
             try:
-                outcome, _ = await self._index_one(normalized, cancel_event)
-                await self._finish_item(outcome, progress)
-                self._set_status(status=self._final_status(), chunks=self._stored_chunks())
+                outcome, chunk_delta = await self._index_one(normalized, cancel_event)
+                await self._finish_item(outcome, chunk_delta, progress)
+                self._set_status(status=self._final_status())
                 await self._publish(progress)
                 return self._status
             except asyncio.CancelledError:
-                self._set_status(status="cancelled", chunks=self._stored_chunks())
+                self._set_status(status="cancelled", chunks=self.file_store.chunk_count(self.repository_id))
                 await asyncio.shield(self._publish(progress))
                 raise
 
@@ -447,7 +448,9 @@ class RepositoryIndexer:
             return 0
         async with self._run_lock:
             normalized = checked_relative_path(self.repository.normalize_plan_path(path))
-            return await self._remove_one(normalized)
+            removed = await self._remove_one(normalized)
+            self._set_status(chunks=self.file_store.chunk_count(self.repository_id))
+            return removed
 
     async def clear_repository(self) -> int:
         if not self.available:

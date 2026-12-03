@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 _HASH = re.compile(r"^[0-9a-f]{64}$")
+UNINDEXED_HASH = "0" * 64
 
 
 def _checked_text(value: str, *, name: str, maximum: int) -> str:

@@ -6,7 +6,7 @@ import sqlite3
 from uuid import uuid4
 
 from ..errors import ForgePilotError
-from .models import (IndexFileState, IndexRunRecord, checked_relative_path,
+from .models import (UNINDEXED_HASH, IndexFileState, IndexRunRecord, checked_relative_path,
                      checked_repository_id)
 
 
@@ -71,6 +71,14 @@ class RagFileStore:
             return [self._record(row) for row in self.events._db.execute(
                 "SELECT * FROM rag_files WHERE repository_id=? ORDER BY path", (repository_id,)
             ).fetchall()]
+
+    def chunk_count(self, repository_id: str) -> int:
+        with self.events._lock:
+            return self.events._db.execute(
+                "SELECT COALESCE(SUM(chunk_count), 0) FROM rag_files "
+                "WHERE repository_id=? AND content_hash!=?",
+                (checked_repository_id(repository_id), UNINDEXED_HASH),
+            ).fetchone()[0]
 
     def upsert(self, state: IndexFileState) -> IndexFileState:
         state = IndexFileState.model_validate(state)
