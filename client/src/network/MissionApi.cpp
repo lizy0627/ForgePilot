@@ -1,5 +1,8 @@
 #include "MissionApi.h"
-#include "AgentApiClient.h"
+#include "JsonHttp.h"
+#include "MissionProtocol.h"
+#include "Protocol.h"
+#include <QTimer>
 
 quint64 MissionApi::previewMission(const MissionDraft &draft)
 {
@@ -8,7 +11,7 @@ quint64 MissionApi::previewMission(const MissionDraft &draft)
 
 quint64 MissionApi::discardMissionPreview(const QString &token, const QUrl &backend)
 {
-    return m_transport.sendMission("mission.discard_preview", {}, {{"preview_token", token}}, backend);
+    return sendMission("mission.discard_preview", {}, {{"preview_token", token}}, backend);
 }
 
 quint64 MissionApi::createMission(const MissionDraft &draft, const QString &previewToken, const QJsonArray &selectedSkills)
@@ -25,41 +28,41 @@ quint64 MissionApi::approveMission(const QString &taskId, const MissionDecision 
 
 quint64 MissionApi::previewRequest(const QJsonObject &body, const QUrl &backend)
 {
-    return m_transport.sendMission("mission.preview", {}, body, backend);
+    return sendMission("mission.preview", {}, body, backend);
 }
 
 quint64 MissionApi::createRequest(QJsonObject body)
 {
     if (body.value("selected_skills") == QJsonValue(QJsonArray{})) body.remove("selected_skills");
-    return m_transport.sendMission("mission.create", {}, body);
+    return sendMission("mission.create", {}, body);
 }
 
 quint64 MissionApi::approvalRequest(const QString &taskId, const QJsonObject &body)
 {
-    return m_transport.sendMission("mission.approve", taskId, body);
+    return sendMission("mission.approve", taskId, body);
 }
 
 quint64 MissionApi::listMissions(const QString &before, const QString &repositoryPath, const QString &status) {
-    return m_transport.sendMission("mission.list", {}, {{"before", before}, {"repository_path", repositoryPath}, {"status", status}});
+    return sendMission("mission.list", {}, {{"before", before}, {"repository_path", repositoryPath}, {"status", status}});
 }
-quint64 MissionApi::getMission(const QString &id) { return m_transport.sendMission("mission.get", id); }
-quint64 MissionApi::getMissionGraph(const QString &id) { return m_transport.sendMission("mission.graph", id); }
-quint64 MissionApi::getMissionSkills(const QString &id) { return m_transport.sendMission("mission.skills", id); }
-quint64 MissionApi::getMissionScopeExpansion(const QString &id) { return m_transport.sendMission("mission.scope-expansion", id); }
-quint64 MissionApi::getMissionArtifacts(const QString &id) { return m_transport.sendMission("mission.artifacts", id); }
-quint64 MissionApi::getMissionArtifact(const QString &id, const QString &artifactId) { return m_transport.sendMission("mission.artifact", id, {{"artifact_id", artifactId}}); }
-quint64 MissionApi::getMissionDiff(const QString &id) { return m_transport.sendMission("mission.diff", id); }
-quint64 MissionApi::getMissionValidation(const QString &id) { return m_transport.sendMission("mission.validation", id); }
-quint64 MissionApi::cancelMission(const QString &id, qint64 revision) { return m_transport.sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
+quint64 MissionApi::getMission(const QString &id) { return sendMission("mission.get", id); }
+quint64 MissionApi::getMissionGraph(const QString &id) { return sendMission("mission.graph", id); }
+quint64 MissionApi::getMissionSkills(const QString &id) { return sendMission("mission.skills", id); }
+quint64 MissionApi::getMissionScopeExpansion(const QString &id) { return sendMission("mission.scope-expansion", id); }
+quint64 MissionApi::getMissionArtifacts(const QString &id) { return sendMission("mission.artifacts", id); }
+quint64 MissionApi::getMissionArtifact(const QString &id, const QString &artifactId) { return sendMission("mission.artifact", id, {{"artifact_id", artifactId}}); }
+quint64 MissionApi::getMissionDiff(const QString &id) { return sendMission("mission.diff", id); }
+quint64 MissionApi::getMissionValidation(const QString &id) { return sendMission("mission.validation", id); }
+quint64 MissionApi::cancelMission(const QString &id, qint64 revision) { return sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
 quint64 MissionApi::retryMission(const QString &id, qint64 revision, const QString &nodeId) {
     QJsonObject body{{"expected_revision", revision}};
     if (!nodeId.isEmpty()) body.insert("node_id", nodeId);
-    return m_transport.sendMission("mission.retry", id, body);
+    return sendMission("mission.retry", id, body);
 }
 quint64 MissionApi::resumeMission(const QString &id, qint64 revision, const QString &token) {
     QJsonObject body{{"expected_revision", revision}};
     if (!token.isEmpty()) body.insert("recovery_token", token);
-    return m_transport.sendMission("mission.resume", id, body);
+    return sendMission("mission.resume", id, body);
 }
 quint64 MissionApi::deliverMission(const QString &taskId, qint64 revision, const QString &mode,
                                    const QString &targetBranch, const QString &token)
@@ -67,10 +70,73 @@ quint64 MissionApi::deliverMission(const QString &taskId, qint64 revision, const
     QJsonObject body{{"expected_revision", revision}, {"mode", mode}};
     if (!targetBranch.isEmpty()) body.insert("target_branch", targetBranch);
     if (!token.isEmpty()) body.insert("token", token);
-    return deliveryRequest(taskId, body);
+    return sendMission("mission.delivery", taskId, body);
 }
 
-quint64 MissionApi::deliveryRequest(const QString &taskId, const QJsonObject &body)
-{
-    return m_transport.sendMission("mission.delivery", taskId, body);
+quint64 MissionApi::recommendSkills(const QJsonObject &body, const QUrl &backend)
+{ return sendMission("mission.recommendations", {}, body, backend); }
+quint64 MissionApi::rejectRequest(const QString &op, const QString &id, const QString &code) {
+    const auto serial = ++m_next;
+    m_rejections.insert(serial);
+    QTimer::singleShot(0, this, [this, serial, op, id, code] {
+        if (m_rejections.remove(serial)) emit requestError(serial, op, id, 0, code, MissionProtocol::errorMessage(code));
+    });
+    return serial;
+}
+quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJsonObject &body, const QUrl &backend) {
+    if (!backend.isEmpty() && !Protocol::validBaseUrl(backend)) return rejectRequest(op, id, "invalid_request");
+    const bool needsTaskId = !QSet<QString>{"mission.create", "mission.recommendations", "mission.preview",
+        "mission.discard_preview", "mission.list"}.contains(op);
+    if (needsTaskId && !MissionProtocol::validId(id)) return rejectRequest(op, id, "invalid_task_id");
+    if (!MissionProtocol::validRequest(op, body)) return rejectRequest(op, id, "invalid_request");
+    const auto serial = ++m_next;
+    QString path = id.isEmpty() ? QString{} : '/' + id;
+    const auto action = op.mid(8);
+    const bool readOnly = QSet<QString>{"get", "list", "graph", "skills", "scope-expansion", "artifacts", "artifact", "diff", "validation"}.contains(action);
+    if (action == "discard_preview") path += "/previews/" + body.value("preview_token").toString();
+    else if (action == "approve") path += "/approvals";
+    else if (action == "artifact") path += "/artifacts/" + body.value("artifact_id").toString();
+    else if (action != "create" && action != "get" && action != "list") path += '/' + action;
+    const auto &base = backend.isEmpty() ? m_base : backend;
+    auto url = action == "recommendations" ? base.resolved(QUrl("/api/v2/skills/recommendations"))
+                                           : MissionProtocol::endpoint(base, path);
+    if (action == "list") {
+        QStringList query{"limit=20"};
+        for (const auto &key : {"before", "repository_path", "status"}) {
+            const auto value = body.value(key).toString();
+            if (!value.isEmpty())
+                query.append(QString::fromLatin1(key) + '=' + QString::fromLatin1(QUrl::toPercentEncoding(value)));
+        }
+        url.setQuery(query.join('&'), QUrl::StrictMode);
+    }
+    const QByteArray method = action == "discard_preview" ? "DELETE" : readOnly ? "GET" : "POST";
+    auto *reply = JsonHttp::send(m_network, this, method, url,
+        readOnly || action == "discard_preview" ? QJsonObject{} : body, 64 * 1024 * 1024,
+        [=, this](QNetworkReply *completed, const JsonHttp::Response &response) {
+            if (!m_pending.remove(completed)) return;
+            m_requests.remove(serial);
+            QString code;
+            const auto status = response.status;
+            if (response.exceededLimit) code = "response_limit";
+            else if (!status) code = "network_error";
+            else if (status < 200 || status >= 300) {
+                code = !response.invalidJson && MissionProtocol::validError(response.body, id)
+                    ? response.body.value("error").toObject().value("code").toString() : "invalid_response";
+            } else if (response.networkError != QNetworkReply::NoError) code = "network_error";
+            else if (response.invalidJson || !MissionProtocol::validResponse(op, id, response.body)
+                || ((action == "recommendations" || action == "skills") && status != 200)
+                || ((action == "create" || action == "approve" || action == "retry" || action == "resume") && status != 202)
+                || (action == "artifact" && response.body.value("artifact_id") != body.value("artifact_id"))) code = "invalid_response";
+            if (!code.isEmpty()) {
+                const bool creationDetail = (action == "preview" || action == "create")
+                    && MissionProtocol::validError(response.body, id);
+                emit requestError(serial, op, id, status, code, creationDetail
+                    ? response.body.value("error").toObject().value("message").toString()
+                    : MissionProtocol::errorMessage(code, status));
+            }
+            else emit responseReceived(serial, op, id, response.body);
+        }, readOnly, true); // Mutations are never replayed by Qt after a dropped connection.
+    m_pending.insert(reply);
+    m_requests.insert(serial, reply);
+    return serial;
 }

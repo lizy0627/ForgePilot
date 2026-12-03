@@ -1,6 +1,6 @@
 #include "BuildRepairClient.h"
 #include "JsonHttp.h"
-#include "workbench/MissionProtocol.h"
+#include "MissionProtocol.h"
 #include "Protocol.h"
 #include <QJsonArray>
 #include <QPointer>

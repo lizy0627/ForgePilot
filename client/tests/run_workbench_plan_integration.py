@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 
 from run_mission_tools_integration import ROOT, WORKFLOW_TEST_BINARY, serve_app
-from closed_loop_support import make_loop_case
+from closed_loop_support import FIXED, make_loop_case
 from forgepilot.process import executable
 from test_mission_scope_expansion import HASHES, scope_app
 from test_workspace_manager import git
@@ -23,6 +23,12 @@ async def scenario(root, output):
     try:
         async with scope_app(case, root, git_exe) as app:
             decisions = []
+            delivery_requests = []
+
+            def target_head():
+                return git(git_exe, case.root, "rev-parse", "refs/heads/main").decode().strip()
+
+            original_head = target_head()
 
             @app.middleware("http")
             async def observe(request, call_next):
@@ -30,6 +36,13 @@ async def scenario(root, output):
                     body = await request.json()
                     response = await call_next(request)
                     decisions.append((request.url.path.split("/")[-2], body, response.status_code))
+                    return response
+                if request.method == "POST" and request.url.path.endswith("/delivery"):
+                    body = await request.json()
+                    before = target_head()
+                    response = await call_next(request)
+                    delivery_requests.append(dict(mode=body["mode"], confirmed=bool(body.get("token")),
+                                                  before=before, after=target_head(), status=response.status_code))
                     return response
                 return await call_next(request)
 
@@ -69,10 +82,22 @@ async def scenario(root, output):
                         assert {"ChangeSet", "ValidationReport", "ReviewReport", "DeliveryBundle"} <= types
                         validation, = [a["content"] for a in artifacts if a["artifact_type"] == "ValidationReport"]
                         assert validation["status"] == "passed" and validation["hidden_oracle"] == "passed"
+                        bundles = {item["producer_node"]: item for item in artifacts if item["artifact_type"] == "EvidenceBundle"}
+                        analysts = ("root_cause_analysis", "impact_test_analysis")
+                        assert {bundles[node]["artifact_id"] for node in analysts} == set(bundles["join_evidence"]["parent_artifact_ids"])
+                        preview, confirm = delivery_requests
+                        assert not preview["confirmed"] and confirm["confirmed"]
+                        assert preview["before"] == preview["after"] == confirm["before"] == original_head
+                        delivered_head = receipt["delivery"]["commit"]
+                        assert confirm["mode"] == "squash" and receipt["delivery"]["target_branch"] == "main"
+                        assert confirm["after"] == target_head() == delivered_head != original_head
+                        assert git(git_exe, case.root, "rev-parse", "main^").decode().strip() == original_head
+                        assert (case.root / "src/value.cpp").read_text(encoding="utf-8") == FIXED
                     evidence[decision] = dict(task=task, status=graph["status"], attempts=attempts,
                                               artifacts=sorted(types), approval=accepted)
                 assert evidence["approved"]["task"] != evidence["rejected"]["task"]
                 assert not git(git_exe, case.root, "status", "--porcelain")
+                evidence["delivery_requests"] = delivery_requests
                 (output / "decisions.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
     finally:
         await case.gateway.aclose()

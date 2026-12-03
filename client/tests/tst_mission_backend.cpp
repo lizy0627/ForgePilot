@@ -1,5 +1,5 @@
-#include "AgentApiClient.h"
-#include "workbench/MissionController.h"
+#include "network/MissionApi.h"
+#include "controllers/MissionController.h"
 #include <QFile>
 #include <QJsonDocument>
 #include <QtTest>
@@ -75,8 +75,8 @@ private slots:
         const QJsonObject approved{{"expected_revision", initial.value("current_revision")}, {"approval_type", "execution"},
             {"task_spec_hash", review.value("task_spec_hash")}, {"plan_hash", review.value("plan_hash")},
             {"scope_hash", review.value("scope_hash")}, {"decision", "approved"}};
-        AgentApiClient api; QVERIFY(api.setBaseUrl(url)); QSignalSpy errors(&api, &AgentApiClient::requestError);
-        auto wrongHash = approved; wrongHash["scope_hash"] = QString(64, '0'); api.approveMission(controller.taskId(), wrongHash);
+        MissionApi api; QVERIFY(api.setBaseUrl(url)); QSignalSpy errors(&api, &MissionApi::requestError);
+        auto wrongHash = approved; wrongHash["scope_hash"] = QString(64, '0'); api.approvalRequest(controller.taskId(), wrongHash);
         QTRY_COMPARE(errors.size(), 1); QCOMPARE(errors[0][3].toInt(), 409);
         QCOMPARE(errors[0][4].toString(), "mission_approval_conflict");
         QCOMPARE(controller.status(), "awaiting_human");
@@ -97,7 +97,7 @@ private slots:
         QSignalSpy artifact(&controller, &MissionController::artifactLoaded);
         controller.loadArtifact(review.value("task_spec_artifact_id").toString());
         QTRY_COMPARE(artifact.size(), 1); QCOMPARE(artifact[0][0].toMap().value("artifact_type").toString(), "TaskSpec");
-        api.approveMission(controller.taskId(), approved);
+        api.approvalRequest(controller.taskId(), approved);
         QTRY_COMPARE(errors.size(), 2); QCOMPARE(errors[1][3].toInt(), 409);
         QCOMPARE(errors[1][4].toString(), "mission_revision_conflict");
         QFile evidence(qEnvironmentVariable("FORGEPILOT_INTEGRATION_OUTPUT") + "/mission-qt-snapshot.json");

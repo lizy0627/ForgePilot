@@ -16,9 +16,8 @@ from qt_integration_binary import qt_test_binary
 
 import uvicorn
 from forgepilot.api import create_app
-from forgepilot.chat_service import ChatService
+from forgepilot.conversations import ChatService, SUMMARY_SYSTEM
 from forgepilot.llm import ChatReply,AssistantMessage,ToolCall,FunctionCall
-from forgepilot.memory_context import SUMMARY_SYSTEM
 from forgepilot.process import executable
 from forgepilot.sqlite_store import SqliteEventStore
 

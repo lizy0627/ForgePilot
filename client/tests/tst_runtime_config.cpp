@@ -1,4 +1,4 @@
-#include "RuntimeConfigController.h"
+#include "controllers/RuntimeConfigController.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonArray>

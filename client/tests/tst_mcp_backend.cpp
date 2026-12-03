@@ -1,5 +1,5 @@
-#include "McpController.h"
-#include "ConversationController.h"
+#include "controllers/McpController.h"
+#include "controllers/ConversationController.h"
 #include "ClientUi.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>

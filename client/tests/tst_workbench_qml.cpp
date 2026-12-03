@@ -1,8 +1,8 @@
 #include "ClientUi.h"
-#include "ConversationController.h"
-#include "McpController.h"
-#include "TaskController.h"
-#include "workbench/MissionController.h"
+#include "controllers/ConversationController.h"
+#include "controllers/McpController.h"
+#include "controllers/TaskController.h"
+#include "controllers/MissionController.h"
 #include "HttpFixture.h"
 #include <QFile>
 #include <QGuiApplication>

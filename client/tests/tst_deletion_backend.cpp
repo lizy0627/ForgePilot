@@ -1,4 +1,4 @@
-#include "ConversationController.h"
+#include "controllers/ConversationController.h"
 #include "ClientUi.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>

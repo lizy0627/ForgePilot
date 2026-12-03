@@ -1,10 +1,10 @@
 #include "ClientUi.h"
-#include "ConversationController.h"
-#include "TaskController.h"
-#include "McpController.h"
-#include "RagController.h"
-#include "RuntimeConfigController.h"
-#include "workbench/MissionController.h"
+#include "controllers/ConversationController.h"
+#include "controllers/TaskController.h"
+#include "controllers/McpController.h"
+#include "controllers/RagController.h"
+#include "controllers/RuntimeConfigController.h"
+#include "controllers/MissionController.h"
 #include "HttpFixture.h"
 #include "ChatAdmissionFixture.h"
 #include <QClipboard>
@@ -3024,18 +3024,18 @@ print(json.dumps(result))
         QVERIFY(ui.capture(decision + "-review"));
         if (!approve) {
             // A second client attempts to approve an obsolete package while the user reads it.
-            AgentApiClient staleClient;
+            MissionApi staleClient;
             QVERIFY(staleClient.setBaseUrl(QUrl(url)));
-            QSignalSpy errors(&staleClient, &AgentApiClient::requestError);
+            QSignalSpy errors(&staleClient, &MissionApi::requestError);
             QJsonObject stale{{"decision", "approved"}, {"expected_revision", ui.missions.revision() - 1}};
             for (const auto key : {"task_spec_hash", "plan_hash", "scope_hash"})
                 stale[key] = review.value(key).toString();
-            staleClient.approveMission(ui.missions.taskId(), stale);
+            staleClient.approvalRequest(ui.missions.taskId(), stale);
             QTRY_COMPARE(errors.size(), 1);
             QCOMPARE(errors[0][4].toString(), "mission_revision_conflict");
             stale["expected_revision"] = ui.missions.revision();
             stale["plan_hash"] = QString(64, '0');
-            staleClient.approveMission(ui.missions.taskId(), stale);
+            staleClient.approvalRequest(ui.missions.taskId(), stale);
             QTRY_COMPARE(errors.size(), 2);
             QCOMPARE(errors[1][4].toString(), "mission_approval_conflict");
         }
@@ -3047,10 +3047,29 @@ print(json.dumps(result))
         QTRY_COMPARE_WITH_TIMEOUT(ui.missions.status(), approve ? QString("succeeded") : QString("cancelled"), 90000);
         QTRY_VERIFY(ui.missions.synchronized());
         QVERIFY(ui.capture(decision + "-result"));
+        QVariantMap delivery;
+        if (approve) {
+            QVERIFY(ui.expandStage("delivery"));
+            QTRY_VERIFY(ui.find("workflowNode", "nodeId", "delivery_bundle"));
+            QVERIFY(ui.chooseNode("delivery_bundle"));
+            QTRY_VERIFY(ui.find("missionDeliveryMode") && ui.find("missionDeliveryMode")->isVisible());
+            ui.find("missionDeliveryMode")->setProperty("currentIndex", 3); // squash
+            ui.find("missionDeliveryTarget")->setProperty("text", "main");
+            QVERIFY(ui.click("missionDeliveryPreviewButton"));
+            QTRY_VERIFY_WITH_TIMEOUT(ui.missions.delivery()->canConfirm(), 15000);
+            QCOMPARE(ui.missions.delivery()->preview().value("target_branch").toString(), QString("main"));
+            QVERIFY(ui.click("missionDeliveryConfirmButton"));
+            QTRY_VERIFY(ui.find("missionDeliveryDialogConfirmButton"));
+            QVERIFY(ui.capture("delivery-confirmation"));
+            QVERIFY(ui.click("missionDeliveryDialogConfirmButton"));
+            QTRY_COMPARE_WITH_TIMEOUT(ui.missions.delivery()->result().value("mode").toString(), QString("squash"), 15000);
+            delivery = ui.missions.delivery()->result();
+            QVERIFY(ui.capture("delivered"));
+        }
         QFile receipt(qEnvironmentVariable("FORGEPILOT_UI_OUTPUT") + "/" + decision + ".json");
         QVERIFY(receipt.open(QIODevice::WriteOnly));
         receipt.write(QJsonDocument(QJsonObject{{"task_id", ui.missions.taskId()}, {"status", ui.missions.status()},
-            {"review", QJsonObject::fromVariantMap(review)}}).toJson());
+            {"review", QJsonObject::fromVariantMap(review)}, {"delivery", QJsonObject::fromVariantMap(delivery)}}).toJson());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void scopeExpansionFromMain()

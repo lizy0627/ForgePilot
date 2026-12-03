@@ -1,4 +1,4 @@
-#include "ConversationController.h"
+#include "controllers/ConversationController.h"
 #include "ClientUi.h"
 #include "ColorContrast.h"
 #include <QGuiApplication>
@@ -65,9 +65,9 @@ private slots:
         BackendConnection connection;
         TaskController tasks(connection); tasks.setBaseUrl(QUrl(qEnvironmentVariable("FORGEPILOT_INTEGRATION_URL")));
         // Legacy tasks are historical fixtures; desktop submissions now create Missions.
-        AgentApiClient legacy; QVERIFY(legacy.setBaseUrl(tasks.baseUrl()));
+        TaskApi legacy; QVERIFY(legacy.setBaseUrl(tasks.baseUrl()));
         auto createLegacyTask=[&](const QString &text) {
-            QSignalSpy replies(&legacy,&AgentApiClient::responseReceived);
+            QSignalSpy replies(&legacy,&TaskApi::responseReceived);
             legacy.createTask(qEnvironmentVariable("FORGEPILOT_INTEGRATION_REPOSITORY"),text);
             if(replies.isEmpty() && !replies.wait(15000)) return QString{};
             return replies.last()[3].toJsonObject().value("task_id").toString();
@@ -112,7 +112,7 @@ private slots:
             QTRY_VERIFY(!c.loading());
             QVERIFY(c.messages()->get(c.messages()->count()-1).value("content").toString().contains("青松"));
             tasks.refreshTasks(); QTRY_VERIFY(!tasks.historyLoading()); QCOMPARE(tasks.tasks().size(),0);
-            QSignalSpy legacyList(&legacy,&AgentApiClient::responseReceived); legacy.listTasks();
+            QSignalSpy legacyList(&legacy,&TaskApi::responseReceived); legacy.listTasks();
             QTRY_COMPARE(legacyList.count(),1); QCOMPARE(legacyList.last()[3].toJsonObject().value("total").toInt(),3);
             tasks.viewHistoryTask(qEnvironmentVariable("FORGEPILOT_RESTART_TASK_ID"));
             QTRY_COMPARE(tasks.state(),"completed"); QVERIFY(tasks.historyReadOnly()); QVERIFY(!tasks.canApprove()); QVERIFY(!tasks.canCancel());
@@ -204,7 +204,7 @@ private slots:
             prompt->setProperty("text","停止任务后继续提问"); QVERIFY(click("sendMessageButton"));
             QTRY_COMPARE_WITH_TIMEOUT(c.messages()->count(),10,10000); QTRY_VERIFY(!c.active());
             QVERIFY(c.messages()->get(9).value("content").toString().contains("青松")); QTRY_COMPARE(tasks.tasks().size(),0);
-            QSignalSpy legacyList(&legacy,&AgentApiClient::responseReceived); legacy.listTasks();
+            QSignalSpy legacyList(&legacy,&TaskApi::responseReceived); legacy.listTasks();
             QTRY_COMPARE(legacyList.count(),1); QCOMPARE(legacyList.last()[3].toJsonObject().value("total").toInt(),3);
             prompt->setProperty("text","fixture chat failure"); QVERIFY(click("sendMessageButton"));
             QTRY_COMPARE_WITH_TIMEOUT(c.messages()->count(),12,10000);

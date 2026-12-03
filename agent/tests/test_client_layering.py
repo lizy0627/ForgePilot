@@ -3,6 +3,7 @@
 These checks cover Mission presentation and the chat controllers' network boundary.
 """
 
+import json
 from pathlib import Path
 import re
 
@@ -10,11 +11,13 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2] / "client/src"
-WORKBENCH = ROOT / "workbench"
+MODELS = ROOT / "models"
+CONTROLLERS = ROOT / "controllers"
 INCLUDES = re.compile(r'^\s*#\s*include\s*[<"]([^>"\n]+)[>"]', re.MULTILINE)
 CAPABILITIES = re.compile(
     r"\b(?:QNetwork\w*|Q(?:Tcp|Udp|Ssl)\w*|QSql\w*|QProcess|"
-    r"AgentApiClient|MissionApi|SseClient|MissionController|MissionSnapshotLoader)\b"
+    r"ApiRequestGroup|(?:Task|Mission|Chat|Memory|Mcp|Rag)Api|JsonHttp|SseClient|"
+    r"ConversationStreamClient|MissionController|MissionSnapshotLoader)\b"
 )
 MUTATIONS = re.compile(
     r"\b(?:createMission|approveMission|cancelMission|retryMission|"
@@ -32,7 +35,7 @@ def source(text):
                   lambda match: match[1] or "", text, flags=re.DOTALL)
 
 
-def projection_dependencies(start, root):
+def projection_dependencies(start, root, *, models_only=False):
     """Follow local includes, including their implementations, to catch bridges."""
     pending, seen, errors = list(start), set(), []
     while pending:
@@ -48,6 +51,8 @@ def projection_dependencies(start, root):
             if not local.is_file():
                 local = (root / include).resolve()
             if local.is_file() and local.is_relative_to(root.resolve()):
+                if models_only and local.is_relative_to((root / "network").resolve()):
+                    errors.append(f"{path.relative_to(root)}: model includes {local.relative_to(root)}")
                 pending.append(local)
                 implementation = local.with_suffix(".cpp")
                 if implementation.is_file():
@@ -56,40 +61,42 @@ def projection_dependencies(start, root):
 
 
 def test_mission_projections_and_protocol_have_no_transport_or_controller_dependency():
-    files = [*WORKBENCH.glob("*Model.h"), *WORKBENCH.glob("*Model.cpp"),
-             WORKBENCH / "MissionProtocol.h", WORKBENCH / "MissionProtocol.cpp"]
-    assert files
-    assert projection_dependencies(files, ROOT) == []
+    files = [*MODELS.rglob("*.h"), *MODELS.rglob("*.cpp")]
+    assert {"GraphModel.cpp", "EvidenceModel.cpp", "DiffModel.cpp", "ValidationModel.cpp"} <= {
+        path.name for path in files}
+    assert projection_dependencies(files, ROOT, models_only=True) == []
+    protocol = [ROOT / "network" / f"MissionProtocol.{ext}" for ext in ("h", "cpp")]
+    assert projection_dependencies(protocol, ROOT) == []
 
 
 def test_snapshot_reader_cannot_mutate_or_abort_another_consumers_requests():
     for suffix in ("h", "cpp"):
-        text = source((WORKBENCH / f"MissionSnapshotLoader.{suffix}").read_text(encoding="utf-8"))
+        text = source((CONTROLLERS / f"MissionSnapshotLoader.{suffix}").read_text(encoding="utf-8"))
         assert not MUTATIONS.search(text)
         assert not re.search(r"\b(?:QNetwork\w*|SseClient|MissionController|\w+Model)\b", text)
 
 
 def test_controller_delegates_projection_reads_to_snapshot_loader():
-    text = source((WORKBENCH / "MissionController.cpp").read_text(encoding="utf-8"))
+    text = source((CONTROLLERS / "MissionController.cpp").read_text(encoding="utf-8"))
     assert not PROJECTIONS.search(text)
 
 
 @pytest.mark.parametrize("controller", ["ConversationController", "MemoryController"])
 def test_chat_controllers_leave_http_and_event_endpoints_to_the_network_layer(controller):
     for suffix in ("h", "cpp"):
-        text = source((ROOT / f"{controller}.{suffix}").read_text(encoding="utf-8"))
+        text = source((CONTROLLERS / f"{controller}.{suffix}").read_text(encoding="utf-8"))
         assert not re.search(r"\bQNetwork(?:AccessManager|Request|Reply)\b|/api/v1/(?:conversations|memories)", text)
 
 
-def test_task_center_leaves_creation_wire_fields_to_the_network_boundary():
-    form = source((ROOT.parent / "workbench/TaskCenter.qml").read_text(encoding="utf-8"))
-    fields = ("repository_path", "task_type", "base_ref", "baseline_paths", "baseline_confirmed",
-              "configure_preset", "build_preset", "test_preset", "mcp_server_ids", "use_rag",
-              "selected_skills", "preview_token")
+def test_mission_form_leaves_creation_wire_fields_to_the_network_boundary():
+    form = source((ROOT.parent / "ui/missions/MissionForm.qml").read_text(encoding="utf-8"))
+    schema = json.loads((ROOT.parents[1] / "protocol/openapi.json").read_text(encoding="utf-8"))
+    fields = [name for name in schema["components"]["schemas"]["CreateMission"]["properties"] if "_" in name]
     assert not re.search(r"\b(?:" + "|".join(fields) + r")\b", form)
+    assert not re.search(r"\.(?:createMission|previewCreation)\s*\(", form)
 
 
-@pytest.mark.parametrize("dependency", ["AgentApiClient", "QNetworkAccessManager", "QSqlDatabase"])
+@pytest.mark.parametrize("dependency", ["TaskApi", "ApiRequestGroup", "QNetworkAccessManager", "QSqlDatabase"])
 def test_projection_guard_rejects_indirect_infrastructure_dependency(tmp_path, dependency):
     (tmp_path / "Projection.h").write_text('#include "Bridge.h"\n', encoding="utf-8")
     (tmp_path / "Bridge.h").write_text("// bridge\n", encoding="utf-8")
@@ -103,6 +110,6 @@ def test_reader_guard_rejects_mutation_and_global_cancellation(call):
 
 
 def test_source_guard_ignores_comments_but_preserves_include_paths():
-    text = source('// AgentApiClient\n/* QNetworkReply */\n#include "Bridge.h"\n')
+    text = source('// TaskApi\n/* QNetworkReply */\n#include "Bridge.h"\n')
     assert not CAPABILITIES.search(text)
     assert INCLUDES.findall(text) == ["Bridge.h"]

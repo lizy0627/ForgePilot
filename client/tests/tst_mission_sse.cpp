@@ -1,6 +1,6 @@
 #include <QtTest>
 #include "HttpFixture.h"
-#include "SseClient.h"
+#include "network/SseClient.h"
 
 namespace {
 QByteArray missionEvent(qint64 sequence, qint64 revision, const QString &task = A,

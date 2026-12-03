@@ -2,10 +2,12 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
-import "panels"
-import "panels/Ui.js" as Ui
-import "panels/Theme.js" as Theme
-import "workbench" as Workbench
+import "ui/components"
+import "ui/chat"
+import "ui/settings"
+import "ui/components/Ui.js" as Ui
+import "ui/components/Theme.js" as Theme
+import "ui/missions" as Missions
 
 ApplicationWindow {
     id: window
@@ -322,8 +324,8 @@ ApplicationWindow {
                         }
                         StackLayout {
                             currentIndex: detailTabs.currentIndex; Layout.fillWidth: true; Layout.fillHeight: true
-                            PlanPanel { controller: window.controller }
-                            AppScrollView { id: traceScroll; objectName: "traceScroll"; clip: true; contentWidth: availableWidth; TracePanel { width: traceScroll.availableWidth; controller: window.controller } }
+                            Missions.PlanPanel { controller: window.controller }
+                            AppScrollView { id: traceScroll; objectName: "traceScroll"; clip: true; contentWidth: availableWidth; Missions.TracePanel { width: traceScroll.availableWidth; controller: window.controller } }
                             ColumnLayout {
                                 TabBar {
                                     id: resultTabs; objectName: "resultTabs"; Layout.fillWidth: true
@@ -333,14 +335,14 @@ ApplicationWindow {
                                 }
                                 StackLayout {
                                     currentIndex: resultTabs.currentIndex; Layout.fillWidth: true; Layout.fillHeight: true
-                                    DiffPanel { controller: window.controller }
-                                    BuildPanel { controller: window.controller }
-                                    BuildPanel { controller: window.controller; testsOnly: true }
+                                    Missions.DiffPanel { controller: window.controller }
+                                    Missions.BuildPanel { controller: window.controller }
+                                    Missions.BuildPanel { controller: window.controller; testsOnly: true }
                                 }
                             }
                             AppScrollView {
                                 id: projectScroll; clip: true; contentWidth: availableWidth
-                                ColumnLayout { width: projectScroll.availableWidth; spacing: Theme.spaceMd; RepositoryPanel { controller: window.controller; Layout.fillWidth: true } TaskHistoryPanel { title: "工作记录"; controller: window.controller; Layout.fillWidth: true } }
+                                ColumnLayout { width: projectScroll.availableWidth; spacing: Theme.spaceMd; Missions.RepositoryPanel { controller: window.controller; Layout.fillWidth: true } Missions.TaskHistoryPanel { title: "工作记录"; controller: window.controller; Layout.fillWidth: true } }
                             }
                         }
                     }
@@ -389,7 +391,7 @@ ApplicationWindow {
         visible: window.agentMode
         anchors.top: modeBar.bottom; anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
         sourceComponent: Component {
-            Workbench.WorkflowPage {
+            Missions.WorkflowPage {
                 mission: window.missions
                 mcp: window.mcp; rag: window.rag
             }

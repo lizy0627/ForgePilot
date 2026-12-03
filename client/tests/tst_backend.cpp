@@ -1,10 +1,10 @@
-#include "TaskController.h"
-#include "ConversationController.h"
-#include "RagController.h"
-#include "McpController.h"
-#include "BackendConnection.h"
+#include "controllers/TaskController.h"
+#include "controllers/ConversationController.h"
+#include "controllers/RagController.h"
+#include "controllers/McpController.h"
+#include "network/BackendConnection.h"
 #include "ClientUi.h"
-#include "Protocol.h"
+#include "network/Protocol.h"
 #include "ColorContrast.h"
 #include "HttpFixture.h"
 #include <QGuiApplication>
@@ -119,7 +119,7 @@ class BackendTest : public QObject {
             QTRY_COMPARE(controller.connectionState(),QString("ended")); details(0);
             QVERIFY(controller.historyReadOnly()); QVERIFY(!find("approveButton")->isEnabled()); QVERIFY(!find("planFeedbackButton")->isEnabled());
             QCOMPARE(controller.planVersion(),2); QCOMPARE(controller.diffFiles().size(),1);
-            AgentApiClient api; QVERIFY(api.setBaseUrl(QUrl(url))); QSignalSpy errors(&api,&AgentApiClient::requestError);
+            TaskApi api; QVERIFY(api.setBaseUrl(QUrl(url))); QSignalSpy errors(&api,&TaskApi::requestError);
             api.approveTask(restored,2); QTRY_COMPARE(errors.size(),1); QCOMPARE(errors[0][3].toInt(),409);
             api.feedbackTask(restored,2,"不能恢复历史任务"); QTRY_COMPARE(errors.size(),2); QCOMPARE(errors[1][3].toInt(),409);
         } else {
@@ -150,7 +150,7 @@ class BackendTest : public QObject {
             QCOMPARE(builds.size(),0); QCOMPARE(tests.size(),0); QVERIFY(controller.diffFiles().isEmpty());
             QVERIFY(find("planView")->property("text").toString().contains("main.cpp"));
             QVERIFY(find("plan_implementation_steps")->property("text").toString().contains("edit_file"));
-            AgentApiClient api; QVERIFY(api.setBaseUrl(QUrl(url))); QSignalSpy errors(&api,&AgentApiClient::requestError);
+            TaskApi api; QVERIFY(api.setBaseUrl(QUrl(url))); QSignalSpy errors(&api,&TaskApi::requestError);
             api.approveTask(task,1); QTRY_COMPARE(errors.size(),1); QCOMPARE(errors[0][3].toInt(),409); QCOMPARE(errors[0][4].toString(),QString("stale_plan"));
             QCOMPARE(read(repository+"/main.cpp"),baseline); QVERIFY(capture("joint-v2-before-approval"));
             QVERIFY(click("approveButton"));
@@ -187,7 +187,7 @@ private slots:
         BackendConnection connection;
         QQmlEngine engine;
         const auto clientRoot=QDir(QFileInfo(QString::fromUtf8(__FILE__)).absolutePath()).absoluteFilePath("..");
-        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/panels/SettingsPanel.qml"));
+        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/ui/settings/SettingsPanel.qml"));
         QScopedPointer<QObject> panel(component.createWithInitialProperties({
             {"backendConnection",QVariant::fromValue(&connection)}}));
         QVERIFY2(panel,qPrintable(component.errorString()));
@@ -214,7 +214,7 @@ private slots:
         BackendConnection connection; RagController rag; rag.setUseForTasks(false);
         QQmlEngine engine;
         const auto clientRoot=QDir(QFileInfo(QString::fromUtf8(__FILE__)).absolutePath()).absoluteFilePath("..");
-        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/panels/SettingsPanel.qml"));
+        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/ui/settings/SettingsPanel.qml"));
         QScopedPointer<QObject> panel(component.createWithInitialProperties({
             {"backendConnection",QVariant::fromValue(&connection)},{"rag",QVariant::fromValue(&rag)}}));
         QVERIFY2(panel,qPrintable(component.errorString()));
@@ -250,7 +250,7 @@ private slots:
         QTRY_COMPARE(rag.status(),QString("ready"));
         QQmlEngine engine;
         const auto clientRoot=QDir(QFileInfo(QString::fromUtf8(__FILE__)).absolutePath()).absoluteFilePath("..");
-        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/panels/SettingsPanel.qml"));
+        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/ui/settings/SettingsPanel.qml"));
         QScopedPointer<QObject> panel(component.createWithInitialProperties({
             {"backendConnection",QVariant::fromValue(&connection)},{"rag",QVariant::fromValue(&rag)}}));
         QVERIFY2(panel,qPrintable(component.errorString()));
@@ -284,7 +284,7 @@ private slots:
         BackendConnection connection; connection.setBaseUrl(source.url()); McpController mcp(connection);
         QQmlEngine engine;
         const auto clientRoot=QDir(QFileInfo(QString::fromUtf8(__FILE__)).absolutePath()).absoluteFilePath("..");
-        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/panels/McpSettingsPanel.qml"));
+        QQmlComponent component(&engine,QUrl::fromLocalFile(clientRoot+"/ui/settings/McpSettingsPanel.qml"));
         QScopedPointer<QObject> panel(component.createWithInitialProperties({{"mcp",QVariant::fromValue(&mcp)}}));
         QVERIFY2(panel,qPrintable(component.errorString()));
         auto *availability=panel->findChild<QObject*>("mcpAvailabilityMessage");
@@ -313,7 +313,7 @@ private slots:
         QQmlComponent component(&engine);
         component.setData(R"(
             import QtQml
-            import "../panels/RagUi.js" as RagUi
+            import "../ui/components/RagUi.js" as RagUi
             QtObject {
                 property string used: RagUi.taskUsage(true, true, "used")
                 property string degraded: RagUi.taskUsage(true, false, "degraded")
@@ -382,7 +382,7 @@ private slots:
         QQmlEngine engine; QStringList warnings;
         connect(&engine,&QQmlEngine::warnings,this,[&](const QList<QQmlError>& errors) { for(const auto &e:errors) warnings.append(e.toString()); });
         const auto directory=QFileInfo(qEnvironmentVariable("FORGEPILOT_INTEGRATION_QML")).absolutePath();
-        QQmlComponent component(&engine,QUrl::fromLocalFile(directory+"/panels/PlanPanel.qml"));
+        QQmlComponent component(&engine,QUrl::fromLocalFile(directory+"/ui/missions/PlanPanel.qml"));
         QQuickWindow window; window.resize(900,760);
         QScopedPointer<QObject> panel(component.createWithInitialProperties({{"controller",QVariant::fromValue(&c)}}));
         QVERIFY2(panel,qPrintable(component.errorString()));
@@ -476,7 +476,7 @@ private slots:
     void reflectingPresentation() {
         QQmlEngine engine;
         const auto path=QFileInfo(qEnvironmentVariable("FORGEPILOT_INTEGRATION_QML")).absolutePath();
-        QQmlComponent component(&engine,QUrl::fromLocalFile(path+"/panels/StatusBadge.qml"));
+        QQmlComponent component(&engine,QUrl::fromLocalFile(path+"/ui/components/StatusBadge.qml"));
         QScopedPointer<QObject> badge(component.create());
         QVERIFY2(badge,qPrintable(component.errorString()));
         badge->setProperty("status","reflecting");

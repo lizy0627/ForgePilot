@@ -2,8 +2,8 @@
 #include <QFile>
 #include <QUuid>
 #include "HttpFixture.h"
-#include "workbench/MissionProtocol.h"
-#include "workbench/MissionSnapshotLoader.h"
+#include "network/MissionProtocol.h"
+#include "controllers/MissionSnapshotLoader.h"
 
 namespace {
 QJsonObject example(const QString &key)
@@ -83,7 +83,7 @@ private slots:
     }
     void fenceWaitsForEveryProjectionAndCoalescesRefreshes()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         QList<Request> projections;
         f.intercept = [&](const Request &r) {
@@ -150,7 +150,7 @@ private slots:
         future["artifact_id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
         future["artifact_type"] = "FutureValidationReport";
         f.artifacts.append(future);
-        AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         loader.selectTask(task); loader.refresh();
         QTRY_COMPARE(ready.count(), 1);
@@ -169,7 +169,7 @@ private slots:
     void inconsistentFenceDiscardsTheWholeBundle()
     {
         QFETCH(QString, change);
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         bool changed = false;
         f.intercept = [&](const Request &r) {
@@ -190,7 +190,7 @@ private slots:
     }
     void observedRevisionRejectsAStableButOutdatedBundle()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         Request held; bool hold = true;
         f.intercept = [&](const Request &r) {
@@ -241,7 +241,7 @@ private slots:
             }
             return true;
         };
-        AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api);
         QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         QSignalSpy failed(&loader, &MissionSnapshotLoader::loadFailed);
@@ -254,7 +254,7 @@ private slots:
     }
     void switchingTaskCancelsOldReadsAndResetsTheRevisionFloor()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         Request held;
         f.intercept = [&](const Request &r) {
@@ -270,7 +270,7 @@ private slots:
     }
     void invalidationDiscardsAnOldFenceEvenForTheSameTask()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         Request held;
         f.intercept = [&](const Request &r) {
@@ -285,7 +285,7 @@ private slots:
     }
     void invalidationAndEmptySelectionCancelScheduledReads()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         loader.selectTask(A); loader.refresh(20); loader.invalidate();
         QTest::qWait(40); QCOMPARE(f.source.requests.size(), 0);
@@ -304,7 +304,7 @@ private slots:
     void onlyTransientReadErrorsRetry()
     {
         QFETCH(int, status); QFETCH(bool, retry); QFETCH(QString, code);
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         QSignalSpy failed(&loader, &MissionSnapshotLoader::loadFailed);
         bool fail = true;
@@ -328,7 +328,7 @@ private slots:
     }
     void destructionDetachesOnlyTheLoadersRequests()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         Request heldGraph, heldMutation;
         f.intercept = [&](const Request &r) {
             if (r.path.endsWith("/graph")) { heldGraph = r; return true; }
@@ -337,7 +337,7 @@ private slots:
         };
         auto *loader = new MissionSnapshotLoader(&api);
         loader->selectTask(A); loader->refresh(); QTRY_VERIFY(heldGraph.socket);
-        QSignalSpy responses(&api, &AgentApiClient::responseReceived);
+        QSignalSpy responses(&api, &MissionApi::responseReceived);
         const auto mutation = api.cancelMission(A, 8); QTRY_VERIFY(heldMutation.socket);
         QPointer<MissionSnapshotLoader> guard(loader); delete loader; QVERIFY(!guard);
         QTRY_VERIFY(!heldGraph.socket || heldGraph.socket->state() == QAbstractSocket::UnconnectedState);
@@ -350,7 +350,7 @@ private slots:
     }
     void readySignalCanDestroyTheLoader()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         QPointer<MissionSnapshotLoader> loader = new MissionSnapshotLoader(&api);
         connect(loader, &MissionSnapshotLoader::snapshotReady, this, [loader](const MissionSnapshot &loaded) {
             QCOMPARE(loaded.mission.value("task_id").toString(), A);
@@ -360,7 +360,7 @@ private slots:
     }
     void readySignalCanSwitchTaskAndStartAnotherLoad()
     {
-        Fixture f; AgentApiClient api; QVERIFY(api.setBaseUrl(f.source.url()));
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
         MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
         connect(&loader, &MissionSnapshotLoader::snapshotReady, this, [&](const MissionSnapshot &loaded) {
             if (loaded.mission.value("task_id").toString() != A) return;

@@ -4,13 +4,13 @@
 #include <QJsonDocument>
 #include <QFile>
 #include <QPointer>
-#include "workbench/MissionListModel.h"
-#include "workbench/GraphModel.h"
-#include "workbench/ArtifactModel.h"
-#include "workbench/EvidenceModel.h"
-#include "workbench/DiffModel.h"
-#include "workbench/ValidationModel.h"
-#include "workbench/MissionProtocol.h"
+#include "models/MissionListModel.h"
+#include "models/GraphModel.h"
+#include "models/ArtifactModel.h"
+#include "models/EvidenceModel.h"
+#include "models/DiffModel.h"
+#include "models/ValidationModel.h"
+#include "network/MissionProtocol.h"
 
 namespace {
 const QString taskId = "11111111-1111-4111-8111-111111111111";

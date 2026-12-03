@@ -3,8 +3,8 @@
 #include <QAbstractItemModelTester>
 #include <QUrlQuery>
 #include "HttpFixture.h"
-#include "workbench/MissionController.h"
-#include "workbench/MissionProtocol.h"
+#include "controllers/MissionController.h"
+#include "network/MissionProtocol.h"
 #define EXPECT_EQ(actual, expected) do { QTest::qCompare(actual, expected, #actual, #expected, __FILE__, __LINE__); } while (false)
 
 namespace {

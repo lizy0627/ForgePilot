@@ -103,14 +103,14 @@
     {
       "id": "pair-qt-controller-tests",
       "query": "Find RagController and the Qt communication tests that parse index status and SSE progress.",
-      "expected_paths": ["client/src/RagController.cpp", "client/tests/tst_communication.cpp"],
+      "expected_paths": ["client/src/controllers/RagController.cpp", "client/tests/tst_communication.cpp"],
       "expected_symbols": ["RagController"],
       "category": "implementation_test_association"
     },
     {
       "id": "cross-qt-task-rag-status",
       "query": "Trace how the Qt task controller exposes and updates rag_requested, rag_used, and rag_status from backend events.",
-      "expected_paths": ["client/src/TaskController.h", "client/src/TaskController.cpp"],
+      "expected_paths": ["client/src/controllers/TaskController.h", "client/src/controllers/TaskController.cpp"],
       "expected_symbols": ["TaskController", "ragStatus"],
       "category": "cross_file_call"
     },
@@ -124,7 +124,7 @@
     {
       "id": "config-qml-settings",
       "query": "Where is the compact code index settings panel with build, cancel, and delete controls?",
-      "expected_paths": ["client/panels/SettingsPanel.qml"],
+      "expected_paths": ["client/ui/settings/SettingsPanel.qml"],
       "category": "cmake_qml_config"
     },
     {
@@ -143,7 +143,7 @@
     {
       "id": "zh-index-progress",
       "query": "代码索引的文件数、Chunk 数、待更新数量、失败数量和进度显示在哪里？",
-      "expected_paths": ["client/panels/SettingsPanel.qml"],
+      "expected_paths": ["client/ui/settings/SettingsPanel.qml"],
       "category": "chinese_requirement"
     },
     {

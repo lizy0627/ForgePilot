@@ -1,14 +1,14 @@
-#include "AgentApiClient.h"
-#include "TaskController.h"
-#include "ConversationController.h"
-#include "RagController.h"
-#include "McpController.h"
-#include "BackendConnection.h"
-#include "JsonHttp.h"
-#include "Protocol.h"
-#include "SseClient.h"
-#include "ConversationStreamClient.h"
-#include "SseParser.h"
+#include "network/TaskApi.h"
+#include "controllers/TaskController.h"
+#include "controllers/ConversationController.h"
+#include "controllers/RagController.h"
+#include "controllers/McpController.h"
+#include "network/BackendConnection.h"
+#include "network/JsonHttp.h"
+#include "network/Protocol.h"
+#include "network/SseClient.h"
+#include "network/ConversationStreamClient.h"
+#include "network/SseParser.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPointer>
@@ -295,8 +295,8 @@ private slots:
     void feedbackWireRequires202() {
         Source source;
         source.handle=[](const Request &r) { Source::json(r,snapshot(A,"planning"),r.body.value("plan_version").toInt()==7?202:200); };
-        AgentApiClient api; QVERIFY(api.setBaseUrl(source.url()));
-        QSignalSpy ok(&api,&AgentApiClient::responseReceived), errors(&api,&AgentApiClient::requestError);
+        TaskApi api; QVERIFY(api.setBaseUrl(source.url()));
+        QSignalSpy ok(&api,&TaskApi::responseReceived), errors(&api,&TaskApi::requestError);
         const QString text=QString::fromUtf8("  保留公开接口\n\n😀  ");
         api.feedbackTask(A,7,text); QTRY_COMPARE(ok.size(),1);
         QCOMPARE(ok[0][1].toString(),QString("feedback"));
@@ -926,8 +926,8 @@ private slots:
             r.socket->write("HTTP/1.1 "+QByteArray::number(status)+" Result\r\nContent-Type: application/json\r\nConnection: close\r\nLocation: "+redirect.url().toEncoded()+"\r\nContent-Length: "+QByteArray::number(body.size()+(truncated?10:0))+"\r\n\r\n"+body);
             r.socket->disconnectFromHost();
         };
-        AgentApiClient api; QVERIFY(api.setBaseUrl(source.url()));
-        QSignalSpy errors(&api,&AgentApiClient::requestError), replies(&api,&AgentApiClient::responseReceived);
+        TaskApi api; QVERIFY(api.setBaseUrl(source.url()));
+        QSignalSpy errors(&api,&TaskApi::requestError), replies(&api,&TaskApi::responseReceived);
         const auto request=api.getTask(A);
         QTRY_COMPARE(errors.size(),1); QCOMPARE(replies.size(),0);
         QCOMPARE(errors[0][0].toULongLong(),request); QCOMPARE(errors[0][3].toInt(),status); QCOMPARE(errors[0][4].toString(),code);
@@ -977,8 +977,8 @@ private slots:
             r.socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n");
             r.socket->write(body); r.socket->disconnectFromHost();
         };
-        AgentApiClient api; QVERIFY(api.setBaseUrl(source.url()));
-        QSignalSpy errors(&api,&AgentApiClient::requestError), replies(&api,&AgentApiClient::responseReceived);
+        TaskApi api; QVERIFY(api.setBaseUrl(source.url()));
+        QSignalSpy errors(&api,&TaskApi::requestError), replies(&api,&TaskApi::responseReceived);
         api.getTask(A); QTRY_COMPARE(errors.size()+replies.size(),1);
         if(size>64*1024*1024) { QCOMPARE(errors.size(),1); QCOMPARE(errors[0][4].toString(),QString("response_limit")); }
         else { QCOMPARE(replies.size(),1); QVERIFY(!replies[0][3].toJsonObject().value("padding").toString().isEmpty()); }
@@ -1002,8 +1002,8 @@ private slots:
             });
             timer->start(1);
         };
-        AgentApiClient api; QVERIFY(api.setBaseUrl(source.url()));
-        QSignalSpy errors(&api,&AgentApiClient::requestError), replies(&api,&AgentApiClient::responseReceived);
+        TaskApi api; QVERIFY(api.setBaseUrl(source.url()));
+        QSignalSpy errors(&api,&TaskApi::requestError), replies(&api,&TaskApi::responseReceived);
         api.getTask(A); QTRY_COMPARE(replies.size(),1); QCOMPARE(errors.size(),0);
         QCOMPARE(replies[0][3].toJsonObject().value("note").toString(),note);
         BackendConnection connection; connection.setBaseUrl(source.url());
@@ -1260,8 +1260,8 @@ private slots:
         Source reservation;
         const auto url = reservation.url();
         reservation.close();
-        AgentApiClient api; QVERIFY(api.setBaseUrl(url));
-        QSignalSpy errors(&api, &AgentApiClient::requestError);
+        TaskApi api; QVERIFY(api.setBaseUrl(url));
+        QSignalSpy errors(&api, &TaskApi::requestError);
         api.listTasks();
         QTRY_COMPARE(errors.size(), 1);
         QCOMPARE(errors[0][4].toString(), "network_error");
@@ -1442,8 +1442,8 @@ private slots:
             if(r.path.endsWith("/approve")) Source::json(r,{{"error",QJsonObject{{"code","stale_plan"},{"message","Review current plan"}}}},409);
             else Source::json(r, snapshot(), r.method=="POST" ? 202 : 200);
         };
-        AgentApiClient client; QVERIFY(client.setBaseUrl(source.url()));
-        QSignalSpy ok(&client,&AgentApiClient::responseReceived), error(&client,&AgentApiClient::requestError);
+        TaskApi client; QVERIFY(client.setBaseUrl(source.url()));
+        QSignalSpy ok(&client,&TaskApi::responseReceived), error(&client,&TaskApi::requestError);
         client.createTask("D:/中文 仓库","修复问题"); QTRY_COMPARE(ok.size(),1);
         QCOMPARE(source.requests[0].body.value("prompt").toString(),QString("修复问题"));
         client.approveTask(A,7); QTRY_COMPARE(error.size(),1);
@@ -1456,8 +1456,8 @@ private slots:
         QVERIFY(!client.setBaseUrl(QUrl("http://remote.example")));
     }
     void apiAbortDoesNotCancelTask() {
-        Source source; AgentApiClient client; client.setBaseUrl(source.url());
-        QSignalSpy responses(&client,&AgentApiClient::responseReceived), errors(&client,&AgentApiClient::requestError);
+        Source source; TaskApi client; client.setBaseUrl(source.url());
+        QSignalSpy responses(&client,&TaskApi::responseReceived), errors(&client,&TaskApi::requestError);
         client.getTask(A); QTRY_COMPARE(source.requests.size(),1);
         client.abortPending(); Source::json(source.requests[0],snapshot());
         QTest::qWait(50); QCOMPARE(responses.size(),0); QCOMPARE(errors.size(),0); QCOMPARE(source.requests.size(),1);
