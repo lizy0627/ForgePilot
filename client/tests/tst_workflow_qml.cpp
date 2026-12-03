@@ -3084,13 +3084,23 @@ print(json.dumps(result))
         QTRY_VERIFY_WITH_TIMEOUT(pausedWriter() && ui.missions.synchronized(), 90000);
         auto *page = ui.find("workflowPage");
         QVERIFY(page);
+        // The QML graph publishes its stages after the controller snapshot commits.
+        QTRY_COMPARE(page->property("attentionNodeId").toString(), writer);
         if (repair) {
-            QTRY_COMPARE(page->property("attentionNodeId").toString(), writer);
             QVERIFY(ui.click("workflowAttentionButton"));
         } else {
+            if (page->property("detailsVisible").toBool()) {
+                QVERIFY(ui.click("workflowDetailsClose"));
+                QTRY_VERIFY(!page->property("detailsVisible").toBool());
+            }
             QVERIFY(ui.expandStage("implementation"));
-            QTRY_VERIFY(ui.find("workflowNode", "nodeId", writer));
-            QVERIFY(ui.chooseNode(writer));
+            // The ListView can create its delegate before the expanded stage is visible.
+            QPointer<QQuickItem> node;
+            QVERIFY(QTest::qWaitFor([&] {
+                node = ui.find("workflowNode", "nodeId", writer);
+                return node && node->isVisible() && node->isEnabled() && node->width() > 0 && node->height() > 0;
+            }, 5000));
+            QVERIFY(ui.click(node));
         }
         QTRY_COMPARE(page->property("selectedNodeId").toString(), writer);
         auto findVisible = [&](const QString &id) {

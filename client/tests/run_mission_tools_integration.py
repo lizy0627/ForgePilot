@@ -89,8 +89,8 @@ def run_qt(url, source, sid, output, *, task_id=None):
 def wait_plan(url, task_id):
     deadline = time.monotonic() + 30
     with httpx.Client(base_url=url, trust_env=False) as client:
-        while time.monotonic() < deadline:
-            response = client.get("/api/v2/missions/" + task_id)
+        while (remaining := deadline - time.monotonic()) > 0:
+            response = client.get("/api/v2/missions/" + task_id, timeout=remaining)
             response.raise_for_status()
             result = response.json()
             if result["status"] in {"awaiting_human", "failed", "retryable"}:

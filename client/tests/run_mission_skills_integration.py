@@ -70,7 +70,8 @@ async def scenario(root, output):
         # note and review reusable guidance from a real terminal graph.
         async with scope_app(case, root, git, analyst_provider=analyst) as app:
             with serve_app(app) as url, httpx.Client(base_url=url + "/api/v2/", trust_env=False) as api:
-                created = json_ok(api.post("missions", json={"repository_path": str(case.root),
+                # Admission creates a real Git worktree before the API returns.
+                created = json_ok(api.post("missions", timeout=60, json={"repository_path": str(case.root),
                                   "request": "Inspect negative inputs", "task_type": "bug_fix"}))
                 source = created["task_id"]
                 waiting = wait_plan(url, source)
