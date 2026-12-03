@@ -105,7 +105,8 @@ class AnalysisProvider:
                 "reason": "The current method increments the stored counter", "confidence": 0.8,
                 "path": "Counter.cpp", "start_line": 1, "end_line": 2, "symbol": "Counter::increment",
                 "file_hash": sha256((self.root / "Counter.cpp").read_bytes()).hexdigest(), "source": "local_repository"}],
-                "summary": "Lifecycle evidence" if stage == "root" else "Impact and tests evidence"}
+                "summary": ("Counter::increment updates the stored value." if stage == "root" else
+                            "Test the value before and after an increment.")}
         return reply(json.dumps(content), usage={"prompt_tokens": 20, "completion_tokens": 30, "total_tokens": 50})
 
     async def aclose(self):
@@ -142,6 +143,20 @@ async def test_natural_request_parallel_join_artifacts_single_approval(cpp_repo,
         assert result.status == NodeStatus.AWAITING_HUMAN
         assert provider.peak == 2
         assert provider.counts == {"draft": 1, "root": 1, "impact": 1, "plan": 1}
+        messages = next(messages for stage, messages, _ in provider.seen if stage == "plan")
+        payload = json.loads(next(message["content"] for message in messages if message["role"] == "user"))
+        joined = payload["evidence"]
+        parents = [events.artifacts.get(artifact_id) for artifact_id in joined["parent_artifact_ids"]]
+        assert {parent.producer_node: parent.content.summary for parent in parents} == {
+            "root_cause_analysis": "Counter::increment updates the stored value.",
+            "impact_test_analysis": "Test the value before and after an increment.",
+        }
+        items = joined["content"]["items"]
+        assert [item["evidence_id"] for item in items] == ["EV-1", "EV-2"]
+        for parent, merged in zip(parents, items, strict=True):
+            original = parent.content.items[0].model_dump(mode="json")
+            assert merged == {**original, "evidence_id": merged["evidence_id"]}
+            assert f"{parent.producer_node}: {parent.content.summary}" in joined["content"]["summary"]
         trace = service.runner.events(task_id)
         started = [e.sequence for e in trace if e.event_type == "node_started" and e.node_id in {"root_cause_analysis", "impact_test_analysis"}]
         finished = [e.sequence for e in trace if e.event_type == "node_finished" and e.node_id in {"root_cause_analysis", "impact_test_analysis"}]

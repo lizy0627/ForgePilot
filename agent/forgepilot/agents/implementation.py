@@ -151,7 +151,7 @@ class ImplementationService:
                     kwargs = {**kwargs, "intelligence": tools.intelligence, "retrieval": tools.retrieval}
                 self._analysis_services[task_id] = AnalysisService(
                     self.events, repository, self.gateway, single_agent=self.single_agent,
-                    graph_storage=self.graph_storage, **kwargs)
+                    graph_storage=self.graph_storage, task_id=task_id, **kwargs)
             return self._analysis_services[task_id]
 
     def _analysis_handler(self, context):

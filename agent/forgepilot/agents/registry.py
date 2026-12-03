@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from ..errors import ForgePilotError
 from .definitions import AgentDefinition, AgentLimits
+from .prompts import AGENT_PROMPT_VERSIONS
 
 
 def _limits(model=8, tools=40, input_tokens=64_000, output_tokens=12_000, timeout=900):
@@ -19,7 +20,7 @@ def _limits(model=8, tools=40, input_tokens=64_000, output_tokens=12_000, timeou
     )
 
 
-BUILTIN_AGENT_DEFINITIONS = (
+_V1_DEFINITIONS = (
     AgentDefinition(
         agent_id="orchestrator.v1", display_name="Orchestrator", role="orchestrator",
         role_description="Produces task specifications, merges evidence, and creates verifiable plans.",
@@ -72,6 +73,11 @@ BUILTIN_AGENT_DEFINITIONS = (
     ),
 )
 
+V1_ANALYSIS_DEFINITIONS = tuple(d for d in _V1_DEFINITIONS if d.agent_id in AGENT_PROMPT_VERSIONS)
+BUILTIN_AGENT_DEFINITIONS = tuple(
+    d.model_copy(update={"prompt_version": AGENT_PROMPT_VERSIONS[d.agent_id]})
+    if d.agent_id in AGENT_PROMPT_VERSIONS else d for d in _V1_DEFINITIONS)
+
 # Opt-in baseline role. Ordinary multi-Agent missions keep their existing
 # registry and routes; a trusted single-Agent mission explicitly installs it.
 GENERALIST_DEFINITION = AgentDefinition(
@@ -93,7 +99,8 @@ class AgentRegistry:
         # This is a manifest of known prompt versions, not executable prompts.
         # Custom declarations must supply a trusted version->role manifest.
         self._prompt_versions = dict(prompt_versions) if prompt_versions is not None else {
-            definition.prompt_version: definition.role for definition in BUILTIN_AGENT_DEFINITIONS
+            definition.prompt_version: definition.role
+            for definition in (*BUILTIN_AGENT_DEFINITIONS, *V1_ANALYSIS_DEFINITIONS)
         }
         if include_generalist:
             self._prompt_versions.setdefault(GENERALIST_DEFINITION.prompt_version, GENERALIST_DEFINITION.role)
@@ -120,6 +127,16 @@ class AgentRegistry:
 
     def all(self) -> tuple[AgentDefinition, ...]:
         return tuple(self._definitions.values())
+
+    @classmethod
+    def for_analysis(cls, graph, *, include_generalist):
+        # These three prompts shipped together. The caller still rebuilds and
+        # checks every node and the complete graph hash against durable storage.
+        if graph is not None and not include_generalist:
+            old = {(d.agent_id, d.definition_hash) for d in V1_ANALYSIS_DEFINITIONS}
+            if any((node.agent_id, node.agent_definition_hash) in old for node in graph.nodes):
+                return cls(_V1_DEFINITIONS)
+        return cls(include_generalist=include_generalist)
 
     @classmethod
     def from_json(cls, raw: str | bytes, *, prompt_versions=None, router=None):

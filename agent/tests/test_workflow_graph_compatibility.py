@@ -1,11 +1,13 @@
 """Frozen workflow definitions captured from bdbcd08 before graph composition changed."""
 from contextlib import ExitStack
 from dataclasses import replace
+from hashlib import sha256
+import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
-from forgepilot.agents.analysis import AnalysisService
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.agents.implementation import ImplementationService
 from forgepilot.artifacts.canonical import content_sha256
@@ -15,15 +17,68 @@ from forgepilot.missions import MissionService
 from forgepilot.mission_tools import MissionToolDependencies
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.orchestration.graph import validate_graph
+from forgepilot.orchestration.models import GraphDefinition, NodeStatus
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.task_host import TaskHost
 from forgepilot.workspace_manager import WorkspaceManager
-from test_analysis_workflow import request, spec_data
+from test_analysis_workflow import AnalysisProvider, request, spec_data
+from test_bootstrap_analysis import repository
 from test_mission_factory import configuration
 
 
 IMPLEMENTATION_ANALYSIS_V1 = "ba7d3e4455d04043bfa755ad94d3274806df02fee99df58b5735b64827505921"
 DELIVERY_ANALYSIS_V2 = "5d2c814436dd98764ffc093e97ed8be5d8779d6377b906e0a67a69ee5be69665"
+V1_ANALYSIS_HASHES = {
+    "orchestrator.v1": "3abaeb6bbde1d17e686a9d91a58c57ff7a18367bfde8cff0c47faf4620c7e9c7",
+    "root-cause-analyst.v1": "993883c07eed3ab66162fcd4638620608f27bf55642f880af9629548bbac50ee",
+    "impact-test-analyst.v1": "5ce96bc51dfd45d7b6c79477db46aedbedf706c415c6689e5ef3727c095e8c41",
+}
+
+
+def with_v1_analysis(graph):
+    definition = graph.to_dict()
+    for node in definition["nodes"]:
+        if node["agent_id"] in V1_ANALYSIS_HASHES:
+            node["agent_definition_hash"] = V1_ANALYSIS_HASHES[node["agent_id"]]
+    return GraphDefinition.from_dict(definition)
+
+
+@pytest.mark.asyncio
+async def test_frozen_v1_analysis_executes_the_original_prompts_and_join(tmp_path, git_exe):
+    root = repository(tmp_path, git_exe, {"Counter.cpp": b"int Counter::increment() {\nreturn ++n; }\n"})
+    provider = AnalysisProvider(root)
+    gateway = ModelGateway(configuration(), secret_resolver=lambda _: "offline",
+                           provider_factory=lambda *_: provider)
+    manager = WorkspaceManager(tmp_path / "workspaces", git_executable=git_exe)
+    events = SqliteEventStore(tmp_path / "frozen.sqlite3", workspace_backend=manager)
+    task_id = str(uuid4())
+    try:
+        manager.create(root, task_id)
+        validator = SimpleNamespace(workspace=manager)
+        initial = DeliveryWorkflow(events, manager, gateway, validator=validator)
+        graph = with_v1_analysis(initial.build_analysis_graph(task_id, request()))
+        initial._create_run(task_id, graph, ())
+        reopened = DeliveryWorkflow(events, manager, gateway, validator=validator)
+        result = await reopened.run(task_id)
+        assert result.status is NodeStatus.AWAITING_HUMAN
+        assert result.definition_hash == graph.definition_hash
+        # SHA-256 of the exact stage-specific system messages at 51fcc9d.
+        assert {stage: sha256(messages[0]["content"].encode()).hexdigest()
+                for stage, messages, _ in provider.seen} == {
+            "draft": "9b6c96442c325a87ecb4a09e089fd5ec2bcdf9f6c9720725cf85e3e027e320b6",
+            "root": "9f4666612ea8025358e479806a6db89d211e3aab2e3bd924abee0356499a002e",
+            "impact": "1f337d9dab20c34085692b77e2e320050a731971959993b05a49b096f4d98583",
+            "plan": "c9f08bdeb892c61d03e5f1d284b12f457e1585016eec93172a9a9f3720f2cfc1",
+        }
+        plan_messages = next(messages for stage, messages, _ in provider.seen if stage == "plan")
+        payload = json.loads(next(m["content"] for m in plan_messages if m["role"] == "user"))
+        assert payload["evidence"]["content"]["summary"] == (
+            "Root Cause and Impact/Test evidence joined; original provenance retained in parent artifacts.")
+        assert {call.prompt_version for call in gateway.accounting.snapshot()} == {
+            "orchestrator-prompt.v1", "root-cause-analyst-prompt.v1", "impact-test-analyst-prompt.v1"}
+    finally:
+        await gateway.aclose()
+        events.close()
 
 
 @pytest.fixture
@@ -40,11 +95,25 @@ def graph_workflow_factory(tmp_path):
         if frozen_selection is not None:
             selection = SimpleNamespace(to_dict=lambda: frozen_selection)
             service.configure_mission_tools(MissionToolDependencies("frozen", selection, {}))
-        service._analysis_services["frozen"] = AnalysisService(events, None, gateway, single_agent=single_agent)
+        service.repository_for = lambda _: None
         return service
 
     with sessions:
         yield make
+
+
+def test_mixed_analysis_versions_cannot_resume_as_a_frozen_graph(graph_workflow_factory):
+    service = graph_workflow_factory(DeliveryWorkflow)
+    current = service.build_analysis_graph("frozen", request())
+    mixed = with_v1_analysis(current).to_dict()
+    for node in mixed["nodes"]:
+        if node["node_id"] == "generate_plan":
+            node["agent_definition_hash"] = current.node("generate_plan").agent_definition_hash
+    service.runner.store.create_run("frozen", validate_graph(GraphDefinition.from_dict(mixed)))
+    service.events.close()
+    reopened = graph_workflow_factory(DeliveryWorkflow)
+    with pytest.raises(ForgePilotError, match="graph_definition"):
+        reopened.load_frozen_graph("frozen")
 
 
 @pytest.mark.parametrize("paused,action", [
@@ -153,7 +222,9 @@ def test_workflow_rebuilds_frozen_graph(
         graph = service.graph()
     else:
         locked = spec_data() if mode == "locked" else None
-        graph = service.build_analysis_graph("frozen", request(), locked_task_spec=locked)
+        current = service.build_analysis_graph("frozen", request(), locked_task_spec=locked)
+        graph = with_v1_analysis(current)
+        assert (current.definition_hash == graph.definition_hash) == single_agent
     service.runner.store.create_run("frozen", validate_graph(graph))
     service.events.close()
     reopened = open_workflow()
@@ -185,4 +256,4 @@ def test_composition_identifies_approval_in_reordered_fragments(
     monkeypatch.setattr(workflow, "graph", lambda task_id: execution_graph)
 
     combined = workflow.build_analysis_graph("frozen", analysis_request)
-    assert combined.definition_hash == frozen_hash
+    assert with_v1_analysis(combined).definition_hash == frozen_hash

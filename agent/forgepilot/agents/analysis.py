@@ -153,13 +153,22 @@ class AnalysisService:
 
     def __init__(self, event_store, repository, gateway, *, retrieval=None,
                  intelligence=None, approved_mcp=(), approved_server_ids=(), policy=None,
-                 single_agent=False, graph_storage: GraphStorage | None = None):
+                 single_agent=False, graph_storage: GraphStorage | None = None, task_id=None):
         self.events, self.repository, self.gateway = event_store, repository, gateway
         self.retrieval, self.intelligence = retrieval, intelligence
         self.approved_mcp = tuple(approved_mcp)
         self.approved_server_ids = tuple(approved_server_ids)
         self.single_agent = single_agent
-        self.agents = AgentRegistry(include_generalist=single_agent)
+        graph = None
+        if task_id is not None and not single_agent:
+            try:
+                frozen = event_store.missions.get_graph_run(task_id)
+            except ForgePilotError as exc:
+                if exc.code != "unknown_graph":
+                    raise
+            else:
+                graph = GraphDefinition.from_dict(json.loads(frozen["definition_json"]))
+        self.agents = AgentRegistry.for_analysis(graph, include_generalist=single_agent)
         stages = ("generalist_analysis", "generalist_plan") if single_agent else (
             "draft_task_spec", "root_cause_analysis", "impact_test_analysis", "generate_plan")
         for agent_id in {STAGES[stage][0] for stage in stages}:
@@ -441,7 +450,8 @@ class AnalysisService:
             approved_server_ids=self.approved_server_ids if mcp_enabled else (),
             external_mcp_allowed=data_policy.external_mcp_allowed,
             redactor=self.gateway.redactor)
-        messages = [{"role": "system", "content": get_prompt(definition.agent_id, stage)},
+        messages = [{"role": "system", "content": get_prompt(definition.agent_id, stage,
+                                                            prompt_version=definition.prompt_version)},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
         if bootstrap:
             messages.insert(1, {"role": "system", "content": _bootstrap_guidance(stage)})
@@ -639,11 +649,14 @@ class AnalysisService:
                 self.verify_evidence(context.task_id, bundle.content)
                 for item in bundle.content.items:
                     items.append(item.model_copy(update={"evidence_id": f"EV-{len(items)+1}"}))
-            summary = ("Verified single-Agent analysis evidence joined; original provenance retained in parent artifact."
-                       if self.single_agent else
-                       "Root Cause and Impact/Test evidence joined; original provenance retained in parent artifacts.")
-            if is_bootstrap(self.project_context(context.task_id)):
+            if ((not self.single_agent and self.agents.get("orchestrator.v1").prompt_version != "orchestrator-prompt.v1")
+                    or is_bootstrap(self.project_context(context.task_id))):
                 summary = "\n\n".join(f"{bundle.producer_node}: {bundle.content.summary}" for bundle in bundles)
+            elif self.single_agent:
+                summary = "Verified single-Agent analysis evidence joined; original provenance retained in parent artifact."
+            else:
+                # Replaying a frozen v1 analysis keeps the planner's original input.
+                summary = "Root Cause and Impact/Test evidence joined; original provenance retained in parent artifacts."
             merged = EvidenceBundle(items=tuple(items), summary=summary)
             self.verify_evidence(context.task_id, merged)
             artifact = create_artifact(task_id=context.task_id, producer="orchestrator.v1",

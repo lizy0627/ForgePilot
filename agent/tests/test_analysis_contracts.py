@@ -245,6 +245,16 @@ def test_plan_coverage_requires_matching_verification_not_only_ids():
             Draft202012Validator(output_schema("generate_plan", task_spec=spec)).validate(invalid)
 
 
+def test_analysis_prompts_do_not_require_demo_specific_evidence():
+    plan = get_prompt("orchestrator.v1", "generate_plan")
+    assert "StatusController" not in plan and "this Qt demo" not in plan
+    root = " ".join(get_prompt("root-cause-analyst.v1", "root_cause_analysis").split())
+    assert "thread affinity, signal/slot connections, ownership, cancellation" not in root
+    impact = " ".join(get_prompt("impact-test-analyst.v1", "impact_test_analysis").split())
+    assert "covering the test, signal connection and build target" not in impact
+    assert "CMake" in impact and "Qt" in impact
+
+
 def test_analysis_definitions_prompts_budgets_and_capabilities_are_bound():
     registry = AgentRegistry()
     for agent_id, prompt_version in AGENT_PROMPT_VERSIONS.items():

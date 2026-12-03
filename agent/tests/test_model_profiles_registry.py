@@ -130,6 +130,9 @@ def test_registry_loads_versioned_manifest_and_validates_prompt_role(tmp_path):
     path = tmp_path / "agents.json"
     path.write_text(registry_json(definition), encoding="utf-8")
     assert AgentRegistry.load(path).get("implementer.v1") == definition
+    old_analyst = AgentRegistry().get("root-cause-analyst.v1").model_copy(
+        update={"prompt_version": "root-cause-analyst-prompt.v1"})
+    assert AgentRegistry.from_json(registry_json(old_analyst)).get(old_analyst.agent_id) == old_analyst
     invalid = definition.model_dump(mode="json")
     for prompt in ("unversioned", "implementer-prompt.v2", "reviewer-prompt.v1"):
         invalid["prompt_version"] = prompt
