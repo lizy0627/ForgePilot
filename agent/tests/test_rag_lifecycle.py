@@ -106,6 +106,40 @@ def management(events, embeddings, vectors):
 
 
 @pytest.mark.asyncio
+async def test_file_changes_supersede_finished_operation(tmp_path):
+    root = tmp_path / "repository"
+    root.mkdir()
+    (root / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
+    events = SqliteEventStore(tmp_path / "rag.sqlite3")
+    manager, coordinator = management(events, ControlledEmbeddings(), MemoryVectors())
+    try:
+        started = await coordinator.start(str(root))
+        await coordinator._runs[started["repository_id"]].task
+        ready = await coordinator.status(str(root))
+        assert ready["status"] == "ready" and ready["operation_id"] == started["operation_id"]
+
+        indexer = manager.for_repository(repository(root)).indexer
+        indexer.mark_dirty("a.py")
+        pending = await coordinator.status(str(root))
+        assert (pending["status"], pending["dirty_file_count"]) == ("pending", 1)
+        assert not pending["running"] and pending["operation_id"] is None
+
+        (root / "b.py").write_text("VALUE = 2\n", encoding="utf-8")
+        await indexer.index_file("a.py")
+        await indexer.index_file("b.py")
+        updated = await coordinator.status(str(root))
+        assert updated["status"] == "ready" and updated["dirty_file_count"] == 0
+        assert updated["file_count"] == updated["total_files"] == updated["chunks"] == 2
+        assert updated["operation_id"] is None
+        restored = RagIndexCoordinator(manager, coordinator.open_repository)
+        assert await restored.status(str(root)) == updated
+    finally:
+        await coordinator.close()
+        await manager.aclose()
+        events.close()
+
+
+@pytest.mark.asyncio
 async def test_clear_cancels_old_request_refresh_and_allows_rebuild(tmp_path):
     root = tmp_path / "repository"
     root.mkdir()

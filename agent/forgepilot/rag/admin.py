@@ -57,7 +57,7 @@ class RagIndexCoordinator:
         repository = await self.open_repository(repository_path)
         return repository, repository_id_for(repository.root)
 
-    def _persisted(self, repository_id: str) -> dict:
+    def snapshot(self, repository_id: str) -> dict:
         states = self.manager.file_store.list(repository_id)
         indexed = [state for state in states if state.status == "indexed"]
         failed = sum(state.status == "failed" for state in states)
@@ -77,6 +77,7 @@ class RagIndexCoordinator:
             status = "ready" if states else "empty"
         last = max((state.indexed_at for state in indexed), default=None)
         values = {
+            "repository_id": repository_id,
             "enabled": self.manager.enabled,
             "available": self.manager.index_available,
             "status": status,
@@ -96,46 +97,31 @@ class RagIndexCoordinator:
             "error_code": self.manager.reason if not self.manager.index_available else None,
         }
         record = self.run_store.get(repository_id)
-        # A terminal operation remains reconnectable after restart. A later
-        # external dirty mark wins over an old successful terminal snapshot.
-        latest_state = max((state.indexed_at for state in states), default=None)
-        record_is_current = (latest_state is None or latest_state <= record.updated_at) if record else False
-        if (self.manager.enabled and self.manager.index_available and record is not None
-                and (record.status == status
-                     or (record.status in {"failed", "cancelled"} and record_is_current))):
-            values.update(
-                status=record.status,
-                total_files=record.total_files,
-                processed=record.processed,
-                skipped=record.skipped,
-                failed=record.failed,
-                chunks=record.chunks,
-                operation_id=record.operation_id,
-                operation=record.operation,
-                revision=record.revision,
-                error_code=record.error_code,
-            )
-        return values
+        if not (self.manager.enabled and self.manager.index_available and record):
+            return values
 
-    def snapshot(self, repository_id: str) -> dict:
-        values = self._persisted(repository_id)
-        run = self._runs.get(repository_id)
-        if run is not None:
-            record = run.record
-            values.update(
-                status=record.status,
-                total_files=record.total_files,
-                processed=record.processed,
-                skipped=record.skipped,
-                failed=record.failed,
-                chunks=record.chunks,
-                running=record.status not in TERMINAL_RUN_STATES,
-                operation_id=record.operation_id,
-                operation=record.operation,
-                revision=record.revision,
-                error_code=record.error_code,
-            )
-        return {"repository_id": repository_id, **values}
+        running = record.status not in TERMINAL_RUN_STATES
+        if not running:
+            # A background refresh or dirty mark can outlive the last operation.
+            if any(state.indexed_at > record.updated_at for state in states):
+                return values
+            if record.status in {"ready", "empty"} and (dirty or failed or record.chunks != chunks):
+                return values
+
+        values.update(
+            status=record.status,
+            total_files=record.total_files,
+            processed=record.processed,
+            skipped=record.skipped,
+            failed=record.failed,
+            chunks=record.chunks if running else chunks,
+            running=running,
+            operation_id=record.operation_id,
+            operation=record.operation,
+            revision=record.revision,
+            error_code=record.error_code,
+        )
+        return values
 
     def _advance(self, run: _Run, *, progress: IndexProgress | None = None,
                  status: str | None = None, error_code=_UNCHANGED) -> None:
@@ -290,22 +276,21 @@ class RagIndexCoordinator:
             self._advance(run, progress=empty, error_code=None)
             return {**self.snapshot(repository_id), "deleted_files": removed}
         except asyncio.CancelledError:
-            values = self._persisted(repository_id)
-            total = max(values["file_count"], 1)
-            failed = IndexProgress(repository_id=repository_id, status="failed",
-                total_files=total, processed=total, failed=total, chunks=values["chunks"])
-            self._advance(run, progress=failed, error_code="rag_index_interrupted")
+            self._clear_failed(repository_id, run, "rag_index_interrupted")
             raise
         except Exception as exc:
-            values = self._persisted(repository_id)
-            total = max(values["file_count"], 1)
-            failed = IndexProgress(repository_id=repository_id, status="failed",
-                total_files=total, processed=total, failed=total, chunks=values["chunks"])
             code = exc.code if isinstance(exc, ForgePilotError) else "rag_index_clear_failed"
-            self._advance(run, progress=failed, error_code=code)
+            self._clear_failed(repository_id, run, code)
             raise ForgePilotError(code, "Code index could not be cleared") from None
         finally:
             self.manager.finish_index(repository_id)
+
+    def _clear_failed(self, repository_id: str, run: _Run, code: str) -> None:
+        states = self.manager.file_store.list(repository_id)
+        total = max(len(states), 1)
+        failed = IndexProgress(repository_id=repository_id, status="failed",
+            total_files=total, processed=total, failed=total, chunks=sum(s.chunk_count for s in states))
+        self._advance(run, progress=failed, error_code=code)
 
     async def close(self) -> None:
         self._closed = True
