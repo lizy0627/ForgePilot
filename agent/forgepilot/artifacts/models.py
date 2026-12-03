@@ -14,6 +14,7 @@ SHA256_PATTERN = r"^[0-9a-f]{64}$"
 IDENTIFIER_PATTERN = r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
 CRITERION_ID_PATTERN = r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$"
 STEP_ID_PATTERN = r"^[A-Z][A-Z0-9]*-[1-9][0-9]*$"
+IMPLEMENTER_STEP_OWNERS = frozenset({"implementer", "implementer.v1"})
 
 UuidText = Annotated[str, Field(pattern=UUID_PATTERN)]
 Sha256Text = Annotated[str, Field(pattern=SHA256_PATTERN)]

@@ -217,6 +217,21 @@ def test_external_evidence_is_explicit_and_reasons_are_short_without_private_tra
             validate_evidence_bundle(invalid)
 
 
+def test_plan_owner_uses_file_and_test_declarations():
+    spec = validate_task_spec(task_payload())
+    plan = plan_payload()
+    step = plan["steps"][0]
+    step["owner"] = "implementer"
+    assert validate_execution_plan(spec, plan).steps[0].owner == "implementer"
+
+    # Keep the same action text to exercise the structured declarations alone.
+    step.update(owner="validator", expected_files=[], adds_tests=False)
+    assert validate_execution_plan(spec, plan).steps[0].owner == "validator"
+    step["adds_tests"] = True
+    with pytest.raises(ArtifactRelationshipError, match="STEP-1.*adds_tests=true.*validator"):
+        validate_execution_plan(spec, plan)
+
+
 def test_plan_coverage_requires_matching_verification_not_only_ids():
     spec = validate_task_spec(task_payload())
     assert validate_execution_plan(spec, plan_payload()).steps[0].adds_tests

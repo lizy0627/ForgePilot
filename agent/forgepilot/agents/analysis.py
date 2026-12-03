@@ -14,7 +14,7 @@ from pydantic import Field
 
 from ..artifacts.models import DataPolicy, EvidenceBundle, ExecutionPlan, TaskSpec
 from ..artifacts.store import ArtifactStorageError
-from ..artifacts.validation import create_artifact
+from ..artifacts.validation import ArtifactRelationshipError, create_artifact
 from ..errors import ForgePilotError, node_failure_reason
 from ..mission_observability import model_call, tool_call, validate_tool
 from ..models.accounting import ModelBudget
@@ -450,10 +450,12 @@ class AnalysisService:
             messages.append({"role": "user", "content": (
                 "Return only one JSON object with exactly task_spec_artifact_id, steps, summary. "
                 f"task_spec_artifact_id must be {spec_artifact.artifact_id}. "
-                "Each step must have exactly step_id (STEP-1 etc.), owner (implementer), "
+                "Each step must have exactly step_id (STEP-1 etc.), owner, "
                 "depends_on (array), expected_files (array of concrete repository-relative files "
                 "to edit), action, verification (array), risk, adds_tests (boolean), and "
-                "acceptance_criteria_ids (array). A single step is sufficient for a small fix. "
+                "acceptance_criteria_ids (array). Assign steps that edit files or add tests to implementer. "
+                "A verification-only step may use validator with empty expected_files and adds_tests=false. "
+                "A single step is sufficient for a small fix. "
                 "Cover every criterion with its exact verification method; the required pairs are "
                 + json.dumps([(item.id, item.verification) for item in criteria]) + ". "
                 "Do not plan changes to read-only existing tests or forbidden files. No Markdown."
@@ -522,13 +524,13 @@ class AnalysisService:
         if stage in {"generate_plan", "generalist_plan"}:
             def checked_plan(message):
                 plan = ExecutionPlan.model_validate_json(message.content)
-                validate_execution_plan(spec_artifact.content, plan)
+                # Check path permissions before including a proposed filename in correction feedback.
                 self._validate_plan_paths(spec_artifact.content, plan)
-                return plan
+                return validate_execution_plan(spec_artifact.content, plan)
 
             try:
                 content = checked_plan(response.message)
-            except ValueError:
+            except ValueError as exc:
                 # JSON Schema cannot express every dependency, Artifact, file
                 # scope, or test-policy invariant. One correction is permitted;
                 # Repository/permission ForgePilotError denials are not caught.
@@ -536,9 +538,10 @@ class AnalysisService:
                     raise
                 if context.is_cancelled():
                     return NodeResult(NodeStatus.CANCELLED)
+                reason = (str(exc) if isinstance(exc, ArtifactRelationshipError)
+                          else "Check the dependencies, file scope and test policy.")
                 messages.append({"role": "user", "content": (
-                    "The ExecutionPlan failed a dependency, acceptance-criterion, file-scope, "
-                    "or test-policy check. Regenerate the complete ExecutionPlan from the "
+                    f"The ExecutionPlan failed validation. {reason} Regenerate the complete ExecutionPlan from the "
                     "supplied TaskSpec and evidence. Keep steps acyclic, use exact concrete "
                     "file paths within the approved scope and file budget, and honor the "
                     "existing/new test policy. Do not change task policy or request tools.")})

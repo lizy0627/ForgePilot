@@ -18,7 +18,7 @@ from pydantic import Field, model_validator
 from typing import Literal
 
 from ..artifacts.canonical import content_sha256
-from ..artifacts.models import ArtifactModel, TaskSpec, ExecutionPlan, EvidenceBundle
+from ..artifacts.models import IMPLEMENTER_STEP_OWNERS, ArtifactModel, TaskSpec, ExecutionPlan, EvidenceBundle
 from ..artifacts.store import ArtifactStorageError
 from ..artifacts.validation import create_artifact, validate_plan_coverage
 from ..delivery_store import DeliveryRepository
@@ -563,7 +563,7 @@ class ImplementationService:
                    "evidence": [item.content.model_dump(mode="json") for item in evidence]
                                if context.node.node_id == "implementer" else [],
                    "allowed_paths": sorted({path for step in plan.content.steps
-                                            if step.owner in {"implementer", "implementer.v1"} for path in step.expected_files}),
+                                            if step.owner in IMPLEMENTER_STEP_OWNERS for path in step.expected_files}),
                    "approved_existing_tests": list(approved_tests)}
         payload.update(self._extra_agent_payload(context))
         project_context = (self._analysis_for(context.task_id).project_context(context.task_id)

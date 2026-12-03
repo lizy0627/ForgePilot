@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from ..artifacts.models import (
-    AcceptanceCriterion, ArtifactModel, DataPolicy, EvidenceBundle,
+    IMPLEMENTER_STEP_OWNERS, AcceptanceCriterion, ArtifactModel, DataPolicy, EvidenceBundle,
     EvidenceBundleArtifact, EvidenceItem, ExecutionPlan, RepositorySpec, TaskSpec,
     TaskSpecArtifact, TestPolicy, Text,
 )
@@ -185,6 +185,12 @@ def validate_evidence_bundle(bundle: EvidenceBundle | dict, *,
 def validate_execution_plan(spec: TaskSpec, plan: ExecutionPlan | dict) -> ExecutionPlan:
     checked = ExecutionPlan.model_validate(plan)
     validate_plan_coverage(spec, checked)
+    for step in checked.steps:
+        if (step.expected_files or step.adds_tests) and step.owner not in IMPLEMENTER_STEP_OWNERS:
+            change = (f"declares a change to {step.expected_files[0]!r}" if step.expected_files
+                      else "declares adds_tests=true")
+            raise ArtifactRelationshipError(
+                f"{step.step_id} {change} with owner {step.owner!r}. Assign the write step to implementer.")
     for criterion in spec.acceptance_criteria:
         if not any(criterion.id in step.acceptance_criteria_ids
                    and criterion.verification in step.verification for step in checked.steps):

@@ -9,7 +9,9 @@ from uuid import uuid4
 from pydantic import Field
 
 from ..artifacts.canonical import content_sha256
-from ..artifacts.models import ChangeSet, ExecutionPlan, PlanFileCriteria, STEP_ID_PATTERN, TaskSpec
+from ..artifacts.models import (
+    IMPLEMENTER_STEP_OWNERS, ChangeSet, ExecutionPlan, PlanFileCriteria, STEP_ID_PATTERN, TaskSpec,
+)
 from ..artifacts.validation import create_artifact
 from ..errors import ForgePilotError
 from ..integrity import is_test_path
@@ -27,7 +29,7 @@ def _revised_contents(spec, plan, files, repository, new_spec_id):
     spec_data = spec.model_dump(mode="json")
     plan_data = plan.model_dump(mode="json")
     steps = {step["step_id"]: step for step in plan_data["steps"]}
-    writer_paths = {path_key(path) for step in steps.values() if step["owner"] in {"implementer", "implementer.v1"}
+    writer_paths = {path_key(path) for step in steps.values() if step["owner"] in IMPLEMENTER_STEP_OWNERS
                     for path in step["expected_files"]}
     requested = set()
     scope = spec_data["allowed_scope"]
@@ -38,7 +40,7 @@ def _revised_contents(spec, plan, files, repository, new_spec_id):
         if any(fnmatchcase(key, path_key(pattern)) for pattern in spec.forbidden_scope):
             raise ValueError("Scope expansion cannot override a forbidden path")
         step = steps.get(item.plan_step_id)
-        if not step or step["owner"] not in {"implementer", "implementer.v1"}:
+        if not step or step["owner"] not in IMPLEMENTER_STEP_OWNERS:
             raise ValueError("File must reference an existing Implementer-owned step")
         if not set(item.acceptance_criteria_ids) <= set(step["acceptance_criteria_ids"]):
             raise ValueError("File criteria must already belong to the selected step")

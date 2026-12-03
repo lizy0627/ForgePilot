@@ -40,11 +40,13 @@ def frames(text):
 
 
 class AnalysisProvider:
-    def __init__(self, case, *, public_only=False, draft_types=()):
+    def __init__(self, case, *, public_only=False, draft_types=(), plan_owners=()):
         self.case = case
         self.public_only = public_only
         self.draft_types = iter(draft_types)
         self.draft_inputs = []
+        self.plan_owners = iter(plan_owners)
+        self.plan_messages = []
 
     async def chat(self, messages, tools=None):
         payload = json.loads(next(message["content"] for message in messages if message["role"] == "user"))
@@ -58,8 +60,18 @@ class AnalysisProvider:
                 result["acceptance_criteria"][0].update(
                     description="Public regression behavior passes", verification="ctest")
         elif "evidence" in payload:
+            self.plan_messages.append(messages)
             result = self.case.plan.content.model_dump(mode="json")
             result["task_spec_artifact_id"] = payload["task_spec"]["artifact_id"]
+            owner = next(self.plan_owners, None)
+            if owner is not None:
+                result["steps"][0].update(owner=owner, action="Clamp negative input to zero in src/value.cpp",
+                                          verification=["protected_test"], acceptance_criteria_ids=["AC-1"])
+                result["steps"].append({
+                    "step_id": "STEP-2", "owner": "validator", "depends_on": ["STEP-1"],
+                    "expected_files": [], "action": "Build and run CTest", "verification": ["build", "ctest"],
+                    "risk": "Toolchain unavailable", "adds_tests": False, "acceptance_criteria_ids": ["AC-2", "AC-3"],
+                })
             if self.public_only:
                 result["steps"][0]["verification"] = ["build", "ctest"]
         else:
@@ -203,6 +215,46 @@ async def test_http_task_type_at_draft(tmp_path, git_exe, selection, outputs, ex
             else:
                 assert [a["content"]["task_type"] for a in specs] == [expected]
                 assert mission["status"] == "awaiting_human"
+    finally:
+        await gateway.aclose()
+        await case.gateway.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owners,accepted", [
+    (["implementer.v1"], True),
+    (["reviewer.v1", "implementer.v1"], True),
+    (["reviewer.v1", "reviewer.v1"], False),
+])
+async def test_http_write_step_owner_before_approval(tmp_path, git_exe, owners, accepted):
+    case = await make_loop_case(tmp_path, git_exe)
+    analyst = AnalysisProvider(case, plan_owners=owners)
+    gateway = analysis_gateway(case, analyst)
+    app = create_app(lambda _: None, store=case.events, mission_factory=lambda events:
+        DeliveryWorkflow(events, case.manager, gateway, validator=case.validator))
+    try:
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            created = await client.post("/api/v2/missions", json={
+                "repository_path": str(case.root), "request": "Fix negative input behavior", "task_type": "bug_fix"})
+            assert created.status_code == 202, created.text
+            path = "/api/v2/missions/" + created.json()["task_id"]
+            mission = await poll(client, path, {"awaiting_human", "failed", "retryable"})
+            assert len(analyst.plan_messages) == len(owners)
+            if len(owners) == 2:
+                correction = next(m["content"] for m in reversed(analyst.plan_messages[1]) if m["role"] == "user")
+                for detail in ("STEP-1", "src/value.cpp", "reviewer.v1"):
+                    assert detail in correction
+            artifacts = (await client.get(path + "/artifacts")).json()["items"]
+            plans = [item for item in artifacts if item["artifact_type"] == "ExecutionPlan"]
+            if accepted:
+                assert mission["status"] == "awaiting_human" and mission["review"]
+                write, verify = plans[0]["content"]["steps"]
+                assert (write["owner"], write["expected_files"]) == ("implementer.v1", ["src/value.cpp"])
+                assert (verify["owner"], verify["expected_files"]) == ("validator", [])
+            else:
+                assert mission["status"] == "failed"
+                assert mission["review"] is None and plans == []
     finally:
         await gateway.aclose()
         await case.gateway.aclose()

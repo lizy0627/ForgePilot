@@ -17,7 +17,7 @@ import re
 import secrets
 from tempfile import TemporaryDirectory
 
-from .artifacts.models import (ChangedFile, ChangeSet, DeliveryBundle, ExecutionPlanArtifact,
+from .artifacts.models import (IMPLEMENTER_STEP_OWNERS, ChangedFile, ChangeSet, DeliveryBundle, ExecutionPlanArtifact,
                                ReviewReport, TaskSpecArtifact, ValidationReport)
 from .artifacts.validation import validate_artifact
 from .errors import ForgePilotError
@@ -104,7 +104,7 @@ class DeliveryMixin:
                 forbidden = any(fnmatchcase(key, path_key(pattern)) for pattern in spec.forbidden_scope)
                 if key not in approved or not allowed or forbidden or is_test_path(path):
                     _fail("workspace_scope", "Observed recovery is limited to approved production files")
-                steps = [step for step in plan.steps if step.owner in {"implementer", "implementer.v1"}
+                steps = [step for step in plan.steps if step.owner in IMPLEMENTER_STEP_OWNERS
                          and key in {path_key(name) for name in step.expected_files}]
                 if (len(steps) != 1 or not steps[0].acceptance_criteria_ids
                         or not set(steps[0].acceptance_criteria_ids) <= criteria):

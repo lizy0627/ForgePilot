@@ -16,7 +16,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
-from ..artifacts.models import (ChangeSet, ChangedFile, ExecutionPlanArtifact,
+from ..artifacts.models import (IMPLEMENTER_STEP_OWNERS, ChangeSet, ChangedFile, ExecutionPlanArtifact,
                                 TaskSpecArtifact, STEP_ID_PATTERN, CRITERION_ID_PATTERN)
 from ..artifacts.validation import validate_plan_coverage
 from ..changes import ChangeSet as FileChanges, digest
@@ -162,7 +162,7 @@ class ImplementationTools:
         normalized = self._read_path(path)
         key = path_key(normalized)
         step = self._steps.get(plan_step_id)
-        if step is None or step.owner not in {"implementer", "implementer.v1"}:
+        if step is None or step.owner not in IMPLEMENTER_STEP_OWNERS:
             raise ForgePilotError("mapping_invalid", "Write must map to an Implementer-owned plan step")
         if key not in self._step_paths[plan_step_id]:
             raise ForgePilotError("scope_approval_required", "File is not approved for this frozen plan step")

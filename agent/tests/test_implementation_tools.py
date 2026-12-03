@@ -10,7 +10,7 @@ import pytest
 
 from forgepilot.agents.implementation_tools import ImplementationTools
 from forgepilot.artifacts import (AcceptanceCriterion, AllowedScope, ExecutionPlan, PlanStep,
-    RepositorySpec, TaskProblem, TaskSpec, TestPolicy as ArtifactTestPolicy, create_artifact)
+    RepositorySpec, TaskProblem, TaskSpec, TestPolicy as ArtifactTestPolicy, create_artifact, validate_artifact)
 from forgepilot.errors import ForgePilotError
 from forgepilot.policy import LEGACY_ALIASES
 from forgepilot.repository import Repository
@@ -26,7 +26,7 @@ def digest(value):
 
 def controller(root, *, files=("src/a.py", "src/b.py", "tests/test_new.py", "scratch.txt"),
                max_files=8, test_policy=None, capabilities=CAPABILITIES, adds_tests=True,
-               criteria=("AC-1",), file_criteria=(), **kwargs):
+               criteria=("AC-1",), file_criteria=(), owner="implementer.v1", action="Change result", **kwargs):
     task_id = str(uuid4())
     spec = create_artifact(task_id=task_id, producer="orchestrator.v1", producer_node="spec",
         content=TaskSpec(task_type="bug_fix", title="Correct result", objective="Return the expected value.",
@@ -38,8 +38,8 @@ def controller(root, *, files=("src/a.py", "src/b.py", "tests/test_new.py", "scr
             forbidden_scope=("src/private/**",), test_policy=test_policy or ArtifactTestPolicy(), risk_level="low"))
     plan = create_artifact(task_id=task_id, producer="orchestrator.v1", producer_node="plan",
         parent_artifact_ids=(spec.artifact_id,), content=ExecutionPlan(task_spec_artifact_id=spec.artifact_id,
-            summary="Fix code and add regression coverage", steps=(PlanStep(step_id="STEP-1", owner="implementer.v1",
-                expected_files=files, action="Change result", verification=("test",), risk="Low risk", adds_tests=adds_tests,
+            summary="Fix code and add regression coverage", steps=(PlanStep(step_id="STEP-1", owner=owner,
+                expected_files=files, action=action, verification=("test",), risk="Low risk", adds_tests=adds_tests,
                 acceptance_criteria_ids=criteria, file_criteria=file_criteria),)))
     return ImplementationTools(Repository(root.resolve(), "unused"), spec, plan, capabilities=capabilities, **kwargs)
 
@@ -64,8 +64,9 @@ def patch(path="src/a.py", old="value = 1\n", new="value = 3\n", **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_cross_file_changeset_has_real_diff_hashes_and_mapping(tree):
-    tools = controller(tree)
+@pytest.mark.parametrize("owner", ["implementer", "implementer.v1"])
+async def test_cross_file_changeset_has_real_diff_hashes_and_mapping(tree, owner):
+    tools = controller(tree, owner=owner)
     first = await tools.registry.execute("repository_apply_patch", patch())
     second = await tools.registry.execute("repository_apply_patch", patch("src/b.py", "value = 2\n", "value = 4\n"))
     added = await tools.registry.execute("repository_create_file", mapped("tests/test_new.py", content="def test_result():\n    assert 3 + 1 == 4\n"))
@@ -80,6 +81,22 @@ async def test_cross_file_changeset_has_real_diff_hashes_and_mapping(tree):
     assert content.files[0].acceptance_criteria_ids == ("AC-1",)
     assert content.files[2].test_change == "new_test"
     assert not content.requires_additional_approval
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("owner", "files", "action"), [
+    ("validator", (), "Run the existing tests"),
+    ("reviewer.v1", ("src/a.py",), "Change result"),
+])
+async def test_frozen_nonwriter_steps_remain_readable_without_granting_patch(tree, owner, files, action):
+    original = controller(tree, owner=owner, files=files, action=action, adds_tests=False)
+    frozen = validate_artifact(original.plan_artifact.model_dump_json())
+    assert frozen == original.plan_artifact
+    tools = ImplementationTools(original.repository, original.spec_artifact, frozen, capabilities=CAPABILITIES)
+    result = await tools.registry.execute("repository_apply_patch", patch())
+    assert not result.success and "mapping_invalid" in result.error
+    assert (tree / "src/a.py").read_bytes() == b"value = 1\n"
+    assert not tools.changes.snapshots
 
 
 @pytest.mark.asyncio

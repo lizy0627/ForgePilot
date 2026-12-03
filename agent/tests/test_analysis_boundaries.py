@@ -78,6 +78,7 @@ class PlanSemanticsProvider(AnalysisProvider):
         content = json.loads(response.message.content)
         if self.mode == "denied":
             content["steps"][0]["expected_files"] = [".git/config"]
+            content["steps"][0]["owner"] = "reviewer.v1"
         elif self.mode in {"repair_scope", "repeat_scope", "exhausted"}:
             content["steps"][0]["expected_files"] = ["outside.h"]
         else:
