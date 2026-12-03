@@ -54,6 +54,8 @@ public:
     void setBaseUrl(const QUrl &url);
     void setRepositoryPath(const QString &path);
     void setUseForTasks(bool enabled);
+    Q_INVOKABLE void openSettings(const QString &repository);
+    Q_INVOKABLE void closeSettings();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void buildIndex();
     Q_INVOKABLE void cancelIndex();
@@ -70,13 +72,14 @@ private:
     void openEvents();
     void readEvents(QNetworkReply *reply, quint64 generation);
     void stopEvents();
-    void startPolling();
+    void updatePolling();
     void scheduleRecovery();
     void reset();
     void setError(const QString &message);
     QString m_repository, m_repositoryId, m_operationId, m_status{"disabled"};
     QString m_lastIndexed, m_error, m_statusErrorCode;
     bool m_useForTasks = true;
+    bool m_settingsOpen = false;
     bool m_enabled = false, m_available = false, m_reachable = false, m_running = false;
     bool m_statusReadFailed = false;
     int m_fileCount = 0, m_chunks = 0, m_dirty = 0, m_failedFiles = 0;

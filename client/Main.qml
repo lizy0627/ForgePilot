@@ -402,12 +402,14 @@ ApplicationWindow {
         onAboutToShow: {
             if (window.rag) {
                 const target = window.agentMode ? workflowLoader.item.indexRepositoryPath : window.conversations.repositoryPath
-                if (target === window.rag.repositoryPath) window.rag.refresh()
-                else window.rag.repositoryPath = target
+                window.rag.openSettings(target)
             }
         }
         onOpened: if (window.mcp) window.mcp.open()
-        onClosed: { if (window.mcp) window.mcp.close() }
+        onClosed: {
+            if (window.rag) window.rag.closeSettings()
+            if (window.mcp) window.mcp.close()
+        }
         contentItem: SettingsPanel {
             id: settings; objectName: "settingsPanel"
             backendConnection: window.backendConnection

@@ -101,7 +101,7 @@ private slots:
                 Source::json(r,empty);
             } else Source::json(r,{{"error",QJsonObject{{"code","route_not_found"},{"message","missing"}}}},404);
         };
-        RagController rag; rag.setBaseUrl(source.url()); rag.setRepositoryPath(repository);
+        RagController rag; rag.setBaseUrl(source.url()); rag.openSettings(repository);
         QTRY_COMPARE(statusReads,1); QTRY_COMPARE(rag.status(),QString("ready"));
         QCOMPARE(rag.fileCount(),2); QCOMPARE(rag.chunkCount(),7); QCOMPARE(rag.lastIndexedAt(),QString("2026-10-15T08:00:00+00:00"));
         rag.buildIndex(); QTRY_COMPARE(indexPosts,1); QTRY_VERIFY(!rag.busy()); QVERIFY(rag.error().isEmpty());
@@ -154,8 +154,9 @@ private slots:
                 Source::json(r,state("cancelled",false,2));
             } else Source::json(r,{{"error",QJsonObject{{"code","route_not_found"},{"message","missing"}}}},404);
         };
-        RagController rag; rag.setBaseUrl(source.url()); rag.setRepositoryPath(repository);
+        RagController rag; rag.setBaseUrl(source.url()); rag.openSettings(repository);
         QTRY_VERIFY(rag.running()); QTRY_VERIFY(stream.socket);
+        rag.closeSettings();
         if (switchBackend) {
             Source next;
             next.handle = [&](const Request &r) { Source::json(r,state("ready",false,1)); };
@@ -167,6 +168,8 @@ private slots:
             QCOMPARE(rag.repositoryPath(),repository); QCOMPARE(cancellations,0);
             return;
         }
+        QTRY_VERIFY_WITH_TIMEOUT(pendingStatus.socket, 7000);
+        Source::json(pendingStatus,state("indexing",true,2)); QTRY_VERIFY(!rag.busy());
         rag.cancelIndex(); QTRY_COMPARE(cancellations,1); QTRY_COMPARE(rag.status(),QString("cancelled"));
         QVERIFY(!rag.running()); QVERIFY(rag.error().isEmpty());
     }
@@ -196,8 +199,16 @@ private slots:
         QCOMPARE(rag.chunkCount(),3); QVERIFY(!rag.running()); QVERIFY(rag.error().isEmpty());
     }
 
+    void ragControllerRecoversFromBrokenStreamByPolling_data() {
+        QTest::addColumn<bool>("stillRunning");
+        QTest::newRow("terminal-status") << false;
+        QTest::newRow("resume-events") << true;
+    }
+
     void ragControllerRecoversFromBrokenStreamByPolling() {
-        Source source; int reads=0;
+        QFETCH(bool,stillRunning);
+        Source source; int reads=0,streams=0;
+        Request firstStream;
         const QString operation=QString(32,'1');
         auto state=[&](QString status,bool running,int revision) {
             return QJsonObject{{"repository_id",QString(64,'2')},{"enabled",true},{"available",true},
@@ -208,15 +219,27 @@ private slots:
         };
         source.handle=[&](const Request &r) {
             if(r.path.startsWith("/api/v1/rag/status?")) {
-                ++reads; Source::json(r,state(reads==1?"indexing":"failed",reads==1,reads));
+                ++reads;
+                const bool running = reads == 1 || stillRunning;
+                Source::json(r,state(running?"indexing":"failed",running,reads));
             } else if(r.path.startsWith("/api/v1/rag/index/events?")) {
-                QVERIFY(r.headers.toLower().contains("last-event-id: "+operation.toUtf8()+":1"));
-                Source::json(r,{{"error",QJsonObject{{"code","server_stopping"},{"message","safe"}}}},503);
+                ++streams;
+                QVERIFY(r.headers.toLower().contains("last-event-id: "+operation.toUtf8()+':'+QByteArray::number(reads)));
+                if (streams == 1) firstStream = r;
+                else {
+                    const auto frame = "id: "+operation.toUtf8()+":3\nevent: rag_index_progress\ndata: "
+                        +QJsonDocument(state("failed",false,3)).toJson(QJsonDocument::Compact)+"\n\n";
+                    Source::stream(r,frame);
+                }
             }
         };
-        RagController rag; rag.setBaseUrl(source.url()); rag.setRepositoryPath("C:/restart");
+        RagController rag; rag.setBaseUrl(source.url()); rag.openSettings("C:/restart");
+        QTRY_VERIFY(firstStream.socket);
+        rag.closeSettings();
+        Source::json(firstStream,{{"error",QJsonObject{{"code","server_stopping"},{"message","safe"}}}},503);
         QTRY_COMPARE_WITH_TIMEOUT(rag.status(),QString("failed"),3000);
-        QVERIFY(reads>=2); QCOMPARE(rag.statusErrorCode(),QString("rag_index_interrupted"));
+        QCOMPARE(reads,2); QCOMPARE(streams,stillRunning?2:1);
+        QCOMPARE(rag.statusErrorCode(),QString("rag_index_interrupted"));
         QVERIFY(rag.reachable()); QVERIFY(!rag.running()); QVERIFY(rag.error().isEmpty());
     }
 

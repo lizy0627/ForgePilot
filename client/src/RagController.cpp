@@ -56,21 +56,43 @@ void RagController::setBaseUrl(const QUrl &url)
 {
     if (url == baseUrl() || !Protocol::validBaseUrl(url)) return;
     m_api.setBaseUrl(url); reset();
-    startPolling();
+    updatePolling();
+    refresh();
 }
 
 void RagController::setRepositoryPath(const QString &path)
 {
     if (path == m_repository) return;
     m_repository = path; reset();
-    startPolling();
+    updatePolling();
+    refresh();
 }
 
-void RagController::startPolling()
+void RagController::openSettings(const QString &repository)
 {
-    if (m_repository.isEmpty()) return;
-    m_poll.start();
-    refresh();
+    m_settingsOpen = true;
+    if (repository != m_repository) {
+        setRepositoryPath(repository);
+    } else {
+        updatePolling();
+        refresh();
+    }
+}
+
+void RagController::closeSettings()
+{
+    m_settingsOpen = false;
+    updatePolling();
+}
+
+void RagController::updatePolling()
+{
+    if (m_repository.isEmpty() || (!m_settingsOpen && !m_running)) {
+        m_poll.stop();
+        m_recover.stop();
+    } else if (!m_poll.isActive()) {
+        m_poll.start();
+    }
 }
 
 void RagController::refresh()
@@ -180,6 +202,7 @@ bool RagController::applyStatus(const QJsonObject &body)
     m_total = body.value("total_files").toInt(); m_processed = body.value("processed").toInt();
     m_lastIndexed = indexedAt.toString();
     m_statusErrorCode = statusError.toString();
+    updatePolling();
     return true;
 }
 
@@ -193,7 +216,7 @@ void RagController::stopEvents()
 
 void RagController::scheduleRecovery()
 {
-    if (!m_repository.isEmpty() && !m_recover.isActive()) m_recover.start(1000);
+    if (m_poll.isActive() && !m_recover.isActive()) m_recover.start(1000);
 }
 
 void RagController::openEvents()

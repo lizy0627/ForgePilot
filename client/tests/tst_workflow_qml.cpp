@@ -1036,6 +1036,17 @@ private slots:
         exerciseIndex("workbenchSettingsButton", task.path());
         QVERIFY(ui.click("workflowDemandToggle"));
         exerciseIndex("workbenchSettingsButton", chat.path());
+        auto *dialog = ui.window->findChild<QObject *>("settingsDialog"); QVERIFY(dialog);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        const auto beforeIdle = operations.count("GET status");
+        QTest::qWait(11000);  // Two full production polling intervals.
+        const auto idleReads = operations.count("GET status") - beforeIdle;
+        QElapsedTimer reopen; reopen.start();
+        QVERIFY(ui.click("workbenchSettingsButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(operations.count("GET status"), beforeIdle + idleReads + 1, 1500);
+        qInfo() << "RAG closed idle GETs in 11s:" << idleReads
+                << "reopen to loopback GET observed (ms):" << reopen.elapsed();
+        QCOMPARE(idleReads, 0);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void runtimeConfigurationFirstRunAndSettingsShareFormWithoutBackend()
