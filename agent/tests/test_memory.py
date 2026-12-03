@@ -14,7 +14,7 @@ import pytest
 from conftest import reply,ScriptedLLM,drop_skill_schema
 from forgepilot.api import create_app
 from forgepilot.chat_service import ChatService,READ_TOOLS
-from forgepilot.memory_context import SUMMARY_SYSTEM,project_identity
+from forgepilot.memory_context import SUMMARY_INPUT_CHARS,SUMMARY_SYSTEM,project_identity
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION
 from forgepilot.task_service import TaskService
@@ -24,7 +24,7 @@ from test_conversation_deletion import eventually
 
 
 class Capture:
-    def __init__(self): self.requests=[]; self.summaries=[]; self.closed=0
+    def __init__(self): self.requests=[]; self.summaries=[]; self.summary_sizes=[]; self.closed=0
     def model(self):
         capture=self
         class Model:
@@ -32,6 +32,7 @@ class Capture:
                 data=deepcopy(messages)
                 if messages[0]['content']==SUMMARY_SYSTEM:
                     assert tools is None
+                    capture.summary_sizes.append(len(messages[1]['content']))
                     source=json.loads(messages[1]['content']); capture.summaries.append(source)
                     return reply('历史目标摘要，覆盖消息 '+str(source['messages'][-1]['message_id'])+'；代码事实需重新读取验证。')
                 capture.requests.append((data,deepcopy(tools)))
@@ -55,8 +56,13 @@ async def memory_api(path=':memory:',*,capture=None,model=None,summary_model=Non
 
 def seed(store,cid,n=10):
     for i in range(n):
-        rid=str(uuid4()); store.begin_conversation_request(cid,rid,'chat',f'原文 {i} '+('文'*1000),'')
-        store.finish_conversation_request(rid,'completed',f'回答 {i} '+('答'*1000))
+        seed_turn(store,cid,f'原文 {i} '+('文'*1000),f'回答 {i} '+('答'*1000))
+
+
+def seed_turn(store,cid,question,answer):
+    rid=str(uuid4())
+    store.begin_conversation_request(cid,rid,'chat',question,'')
+    store.finish_conversation_request(rid,'completed',answer)
 
 
 def background(capture,index=-1):
@@ -161,6 +167,82 @@ async def test_summary_contiguous_coverage_recent_originals_and_incremental_rest
         assert cap.summaries and all(m['message_id']>cursor for s in cap.summaries for m in s['messages'])
         assert cap.summaries[0]['previous_summary']
         assert store.summary_state(cid)['summary']['through_message_id']>cursor
+
+
+@pytest.mark.asyncio
+async def test_summary_budget_keeps_long_question_and_answer_together():
+    async with memory_api() as (c,app,store,cap):
+        cid=store.create_conversation()['conversation_id']
+        for i in range(3):
+            seed_turn(store,cid,f'Q{i}'+('?'*8098),f'A{i}'+('!'*8098))
+        for i in range(2):
+            seed_turn(store,cid,f'q{i}',f'a{i}')
+        await send(c,cid,'third short question')
+        await wait_summary(app,cid)
+
+        original=store.conversation_detail(cid)['messages']
+        covered=cap.summaries[0]['messages']
+        assert [m['message_id'] for m in covered]==[m['message_id'] for m in original[:4]]
+        assert [m['content'] for m in covered]==[m['content'] for m in original[:4]]
+        assert cap.summary_sizes[0]<=SUMMARY_INPUT_CHARS
+        assert store.summary_state(cid)['summary']['through_message_id']==covered[-1]['message_id']
+        await send(c,cid,'continue')
+        recent=cap.requests[-1][0][2:-1]  # Exclude system, summary and current question.
+        assert recent==[{'role':m['role'],'content':m['content']} for m in original[4:]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('kind','legacy'),[('backslashes',False),('backslashes',True),('compact_json',False)])
+async def test_oversized_summary_turn_preserves_original_and_allows_later_turns(kind,legacy):
+    async with memory_api() as (c,app,store,cap):
+        cid=store.create_conversation()['conversation_id']
+        question='Which values?'
+        if kind=='backslashes':
+            head,body,tail='START','\\'*26000,'END'
+        else:
+            # Compact JSON expands when the model-bound payload is redacted and serialized.
+            head,body,tail='[71,','0,'*16000,'89]'
+        answer=head+body+tail
+        seed_turn(store,cid,question,answer)
+        first=store.conversation_detail(cid)['messages']
+        assert first[1]['content']==answer
+        if legacy:
+            # Persist the state written by the old selector after it covered only the question.
+            with store._transaction():
+                store._db.execute('INSERT INTO conversation_summaries VALUES(?,?,?,NULL,?)',
+                    (cid,'old summary',first[0]['message_id'],first[0]['created_at']))
+                store._db.execute('UPDATE conversations SET summary_revision=1 WHERE conversation_id=?',(cid,))
+            recent,_=store.conversation_context(cid)
+            assert [m['role'] for m in recent]==['user','assistant']
+        for i in range(17):
+            seed_turn(store,cid,f'q{i}',f'a{i}')
+        await send(c,cid,'summarize first batch')
+        await wait_summary(app,cid)
+        assert len(cap.summaries)==1
+        assert cap.summary_sizes[0]<=SUMMARY_INPUT_CHARS
+        first_input=cap.summaries[0]
+        if legacy:
+            assert first_input['previous_summary']=='old summary'
+        else:
+            assert first_input['messages'][0]['content']==question
+        by_id={m['message_id']:m['content'] for m in first_input['messages']}
+        answer_id=first[1]['message_id']
+        assert answer_id in by_id
+        excerpt=by_id[answer_id]
+        assert excerpt.startswith(head) and excerpt.endswith(tail)
+        assert '省略' in excerpt[len(head):-len(tail)]
+        cursor=store.summary_state(cid)['summary']['through_message_id']
+        assert cursor>=answer_id and cursor==first_input['messages'][-1]['message_id']
+        assert first_input['messages'][-1]['role']=='assistant'
+
+        await send(c,cid,'summarize second batch')
+        await wait_summary(app,cid)
+        assert len(cap.summaries)==2 and cap.summary_sizes[1]<=SUMMARY_INPUT_CHARS
+        second=cap.summaries[1]['messages']
+        assert second[0]['message_id']>cursor and second[0]['role']=='user'
+        assert second[-1]['role']=='assistant'
+        assert store.summary_state(cid)['summary']['through_message_id']==second[-1]['message_id']
+        assert store.conversation_detail(cid)['messages'][:2]==first
 
 
 @pytest.mark.asyncio

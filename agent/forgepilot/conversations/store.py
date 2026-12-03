@@ -265,7 +265,8 @@ class ConversationStore:
                 ORDER BY MAX(m.message_id) DESC LIMIT ?""", (cid,after,HISTORY_MESSAGES//2+1)).fetchall()
             pairs, used = [], 0
             for turn in turns:
-                pair = self._db.execute('SELECT role,content FROM conversation_messages WHERE request_id=? AND message_id>? ORDER BY message_id', (turn[0],after)).fetchall()
+                # A legacy summary may cover the question but leave its answer in recent history.
+                pair = self._db.execute('SELECT role,content FROM conversation_messages WHERE request_id=? ORDER BY message_id', (turn[0],)).fetchall()
                 size = sum(len(r['content']) for r in pair)
                 if len(pairs)>=HISTORY_MESSAGES//2 or used+size>HISTORY_CHARS:
                     break

@@ -1,11 +1,41 @@
 """SQLite manual preferences and one replaceable, cursor-based summary per conversation."""
 import json
+from itertools import groupby
+from operator import itemgetter
 from uuid import uuid4
 
 from .store import stamp
 from ..errors import ForgePilotError
 from .context import (project_identity, checked_text, MEMORY_LIMIT, MEMORY_CHARS, MEMORY_LENGTH,
     SUMMARY_LENGTH, SUMMARY_INPUT_CHARS, SUMMARY_TRIGGER_CHARS, SUMMARY_TRIGGER_MESSAGES, RECENT_MESSAGES)
+
+
+def _fits_summary(previous_summary, messages):
+    payload = dict(previous_summary=previous_summary, messages=messages)
+    return len(json.dumps(payload, ensure_ascii=False)) <= SUMMARY_INPUT_CHARS
+
+
+def _excerpt(text, side_chars):
+    if text is None or len(text) <= 2 * side_chars:
+        return text
+    return text[:side_chars] + '\n[…中间已省略…]\n' + text[-side_chars:]
+
+
+def _excerpt_summary_turn(previous_summary, turn):
+    # Share the budget across both ends of each message. Short fields stay intact.
+    best = []
+    low, high = 1, SUMMARY_INPUT_CHARS // 2
+    while low <= high:
+        side_chars = (low + high) // 2
+        messages = [dict(message, content=_excerpt(message['content'], side_chars),
+                         repository_path=_excerpt(message['repository_path'], side_chars))
+                    for message in turn]
+        if _fits_summary(previous_summary, messages):
+            best = messages
+            low = side_chars + 1
+        else:
+            high = side_chars - 1
+    return best
 
 
 class MemoryStore:
@@ -113,17 +143,32 @@ class MemoryStore:
             joined='conversation_messages m JOIN conversation_requests r ON r.request_id=m.request_id'
             count,size=self._db.execute('SELECT COUNT(*),COALESCE(SUM(length(m.content)),0) FROM '+joined+' WHERE '+where,(cid,after)).fetchone()
             if count<=SUMMARY_TRIGGER_MESSAGES and size<SUMMARY_TRIGGER_CHARS: return None
-            rows=self._db.execute('SELECT m.message_id,m.role,m.content,r.repository_path FROM '+joined+' WHERE '+where+
-                                  ' ORDER BY m.message_id LIMIT ?',(cid,after,max(0,min(count-RECENT_MESSAGES,100)))).fetchall()
-            chosen=[]; base=dict(previous_summary=previous['content'] if previous else '',messages=chosen)
-            for row in rows:
-                chosen.append(dict(row))
-                if len(json.dumps(base,ensure_ascii=False))>SUMMARY_INPUT_CHARS:
-                    chosen.pop(); break
+            limit = min(count - RECENT_MESSAGES, 100)
+            if limit <= 0: return None
+            # One extra row identifies a turn crossing the recent-history or batch boundary.
+            rows = self._db.execute('SELECT m.request_id,m.message_id,m.role,m.content,r.repository_path FROM ' +
+                                    joined + ' WHERE ' + where + ' ORDER BY m.message_id LIMIT ?',
+                                    (cid, after, limit + 1))
+            previous_summary = self.redactor.data(previous['content']) if previous else ''
+            chosen = []
+            # After a legacy mid-turn cursor, the first group contains only the uncovered answer.
+            for _, request_rows in groupby(rows, key=itemgetter('request_id')):
+                turn = [{key: row[key] for key in ('message_id', 'role', 'content', 'repository_path')}
+                        for row in request_rows]
+                if len(chosen) + len(turn) > limit: break
+                # The sender also redacts structured JSON inside message text. Budget that
+                # representation before excerpting, while the whole JSON is still available.
+                turn = self.redactor.data(turn)
+                if not _fits_summary(previous_summary, chosen + turn):
+                    if not chosen:
+                        chosen = _excerpt_summary_turn(previous_summary, turn)
+                    break
+                chosen.extend(turn)
             if not chosen: return None
             return dict(conversation_id=cid,revision=state['revision'],
                         previous_through_message_id=after,
-                        through_message_id=chosen[-1]['message_id'],input=base)
+                        through_message_id=chosen[-1]['message_id'],
+                        input=dict(previous_summary=previous_summary, messages=chosen))
 
     def commit_summary(self,plan,content):
         value=checked_text(content,self.redactor,SUMMARY_LENGTH)
