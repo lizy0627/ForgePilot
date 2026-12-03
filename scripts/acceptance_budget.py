@@ -23,13 +23,15 @@ from forgepilot.models.openai import OpenAICompatibleClient
 
 
 class RequestBudget:
-    def __init__(self, path: Path, limit: int = 300_000, *, existing_only: bool = False, enforce_limit: bool = True):
+    def __init__(self, path: Path, limit: int = 300_000, *, existing_only: bool = False, enforce_limit: bool = True,
+                 reopen: bool = False):
         if type(limit) is not int or limit < 1:
             raise ValueError("Invalid acceptance token limit")
         if type(enforce_limit) is not bool:
             raise ValueError("Invalid acceptance budget enforcement mode")
         self.path = Path(path).resolve()
-        if existing_only and (Path(path).absolute() != self.path or not self.path.is_file()
+        create = not (existing_only or reopen)
+        if not create and (Path(path).absolute() != self.path or not self.path.is_file()
                               or self.path.stat().st_nlink != 1):
             raise ValueError("Existing campaign ledger must be a regular file at its original path")
         self.lock = RLock()
@@ -37,15 +39,15 @@ class RequestBudget:
         self.enforce_limit = enforce_limit
         self._requires_recovery = existing_only
         self._authorized_audit = None
-        target = self.path.as_uri() + "?mode=rw" if existing_only else self.path
-        self.db = sqlite3.connect(target, uri=existing_only, isolation_level=None, check_same_thread=False)
+        target = self.path if create else self.path.as_uri() + "?mode=rw"
+        self.db = sqlite3.connect(target, uri=not create, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
-            if not existing_only:
+            if create:
                 self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
-                if not existing_only:
+                if create:
                     self.db.execute("CREATE TABLE IF NOT EXISTS campaign (id INTEGER PRIMARY KEY, cap INTEGER, held INTEGER)")
                     self.db.execute("""CREATE TABLE IF NOT EXISTS requests (
                         id TEXT PRIMARY KEY, label TEXT, reserved INTEGER, charged INTEGER,

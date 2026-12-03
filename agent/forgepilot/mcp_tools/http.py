@@ -174,9 +174,9 @@ class _LimitedStream(httpx.AsyncByteStream):
 
 
 class _BoundedTransport(httpx.AsyncBaseTransport):
-    def __init__(self, owner):
+    def __init__(self, owner, inner=None):
         self.owner = owner
-        self.inner = httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0)
+        self.inner = inner if inner is not None else httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0)
         self.closed = False
 
     async def handle_async_request(self, request):
@@ -243,7 +243,7 @@ class _BoundedTransport(httpx.AsyncBaseTransport):
 
 
 class MCPHttpClient:
-    def __init__(self, config):
+    def __init__(self, config, *, transport=None):
         self.config = config.checked()
         self.redactor = Redactor((config.secret,) if config.secret else ())
         self.owner = self.closer = self.ready = None
@@ -254,7 +254,7 @@ class MCPHttpClient:
         self._active_request = None
         self._validated_rpc_error = None
         self._stopping = False
-        self.transport = _BoundedTransport(self)
+        self.transport = _BoundedTransport(self, transport)
         self.http = None
 
     def _abort(self, error):

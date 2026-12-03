@@ -17,6 +17,7 @@ import subprocess
 import sys
 from time import monotonic
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import httpx
 import uvicorn
@@ -27,6 +28,8 @@ from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
 from forgepilot.artifacts.models import DataPolicy
 from forgepilot.errors import ForgePilotError
+from forgepilot.build_process import build_environment
+from forgepilot.process import executable, safe_environment
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.toolchain import ToolchainProfile
 from forgepilot.validation import ProtectedOracle, ValidationService
@@ -53,7 +56,35 @@ def _public_view(value):
     return result
 
 
-async def run_mission(gateway, output: Path):
+def reproduce(source, build, output, profile):
+    """Require the named public regression to fail after a successful native build."""
+    junit = output / "before-ctest.xml"
+    commands = ([profile.cmake, "-S", source, "-B", build, "-G", "Visual Studio 17 2022", "-A", "x64"],
+                [profile.cmake, "--build", build, "--config", "Release"],
+                [profile.ctest, "--test-dir", build, "-C", "Release", "--output-junit", junit])
+    for index, command in enumerate(commands):
+        result = subprocess.run(command, capture_output=True, timeout=180, env=build_environment())
+        (output / f"before-{index}.log").write_bytes(result.stdout + result.stderr)
+        if index < 2:
+            result.check_returncode()
+    cases = ElementTree.parse(junit).findall(".//testcase")
+    if result.returncode != 8 or len(cases) != 1 or cases[0].get("name") != "public_behavior" or cases[0].find("failure") is None:
+        raise ValueError("Expected exactly the baseline public_behavior failure")
+
+
+def checked_patch(receipt, diff):
+    if receipt["mode"] != "patch" or not receipt.get("patch"):
+        raise ValueError("No patch delivery receipt")
+    record = receipt["patch"]
+    raw = Path(record["path"]).read_bytes()
+    if not raw or len(raw) != record["size"] or sha256(raw).hexdigest() != record["sha256"]:
+        raise ValueError("Invalid exported patch")
+    changed = {f["path"] for item in diff["change_sets"] for f in item["content"]["files"]}
+    if changed != {"src/value.cpp"}:
+        raise ValueError("Bug fix escaped the requested scope")
+
+
+async def run_mission(gateway, output: Path, *, stage=lambda name: None):
     """Run real API v2 and return a finite result; no request is sent on import.
 
     Awaiting approval produces output/review-package.json. The trusted caller may
@@ -65,7 +96,8 @@ async def run_mission(gateway, output: Path):
     output.mkdir(parents=True, exist_ok=True)
     if (output / "mission-result.json").exists():
         raise FileExistsError("Choose a fresh Mission evidence directory")
-    short = Path("D:/") / ("FPAdv1108-" + uuid4().hex[:8])
+    stage("prepare_bug_repository")
+    short = Path(output.anchor) / ("FPBug-" + uuid4().hex[:12])
     short.mkdir(exist_ok=False)
     source = short / "s"
     oracle = short / "o"
@@ -98,7 +130,7 @@ async def run_mission(gateway, output: Path):
     git_records = []
     def git(*arguments):
         command = [git_exe, "-C", str(source), *arguments]
-        result = subprocess.run(command, capture_output=True, check=False)
+        result = subprocess.run(command, capture_output=True, check=False, env=safe_environment())
         git_records.append({"argv": command, "exit_code": result.returncode})
         if result.returncode:
             raise RuntimeError("Disposable Git setup failed")
@@ -110,10 +142,12 @@ async def run_mission(gateway, output: Path):
     git("add", "--all")
     git("commit", "-qm", "Disposable Mission baseline")
     before_head = git("rev-parse", "HEAD")
+    profile = ToolchainProfile(cmake=executable(None, "cmake"), ctest=executable(None, "ctest"))
+    stage("reproduce_public_test_failure")
+    reproduce(source, short / "before", output, profile)
     workspace = WorkspaceManager(short / "w", git_executable=git_exe)
     store = SqliteEventStore(short / "mission.sqlite3", artifact_root=short / "a", workspace_backend=workspace,
                             redactor=gateway.redactor)
-    profile = ToolchainProfile(cmake="D:/CMake/bin/cmake.exe", ctest="D:/CMake/bin/ctest.exe")
     def factory(events):
         validator = ValidationService(workspace, profile, build_root=short / "v",
             oracle=ProtectedOracle(oracle), configuration="Release", generator="Visual Studio 17 2022",
@@ -130,7 +164,7 @@ async def run_mission(gateway, output: Path):
     server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False, log_config=None))
     serving = asyncio.create_task(server.serve(sockets=[sock]))
     result = {"status": "not_verified", "scope": "live_multi_agent_functional_check",
-              "fixture_root": str(short), "source_repository": str(source),
+              "fixture_root": str(short), "source_repository": str(source), "original_head": before_head,
               "evaluator_database": str(short / "mission.sqlite3"), "delivery_mode": "patch_only",
               "process_isolation_acceptance": "not_claimed", "http": [],
               "checks": {name: {"status": "not_verified"} for name in (
@@ -161,14 +195,19 @@ async def run_mission(gateway, output: Path):
         return state, graph, artifacts, validation
     async def wait(client, *, final=False, seconds=600):
         deadline = monotonic() + seconds
+        previous = None
         while monotonic() < deadline:
             state = await get(client)
+            graph = await get(client, "/graph")
+            active = [n["node_id"] for n in graph["nodes"] if n["status"] in {"running", "failed", "retryable"}]
+            if active and active != previous:
+                stage("mission:" + ",".join(active))
+                previous = active
             if not final and state["status"] == "awaiting_human" and state.get("review"):
                 return state
-            if state["status"] in {"failed", "cancelled", "retryable", "skipped"}:
+            if state["status"] in {"failed", "cancelled", "retryable", "skipped", "interrupted"}:
                 return state
             if final:
-                graph = await get(client, "/graph")
                 delivery = next((node for node in graph["nodes"] if node["node_id"] == "delivery_bundle"), {})
                 if delivery.get("status") == "succeeded" or state["status"] == "awaiting_human":
                     return state
@@ -183,7 +222,8 @@ async def run_mission(gateway, output: Path):
             if monotonic() > deadline:
                 raise TimeoutError("Mission HTTP server readiness timed out")
             await asyncio.sleep(.1)
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{sock.getsockname()[1]}", timeout=200) as client:
+        stage("mission_analysis")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{sock.getsockname()[1]}", timeout=200, trust_env=False) as client:
             created = (await request(client, "POST", "/api/v2/missions", {
                 "repository_path": str(source), "base_ref": "HEAD", "task_type": "bug_fix",
                 "orchestration_mode": "multi_agent", "toolchain_profile": "cmake-ctest-v1", "language": "zh-CN",
@@ -202,8 +242,9 @@ async def run_mission(gateway, output: Path):
             state = await wait(client)
             state, graph, artifacts, _ = await snapshot(client, "analysis")
             if state["status"] != "awaiting_human" or not state.get("review"):
-                result.update(status="failed", reason="analysis_or_baseline_did_not_reach_review", graph_status=state["status"])
-                result["checks"]["mission_create_and_parallel_analysis"] = {"status": "failed"}
+                status = "not_verified" if state["status"] in {"cancelled", "retryable", "interrupted"} else "failed"
+                result.update(status=status, reason="analysis_or_baseline_did_not_reach_review", graph_status=state["status"])
+                result["checks"]["mission_create_and_parallel_analysis"] = {"status": status}
                 return result
             review = state["review"]
             package = {"task_id": task_id, "source_repository": str(source), "review": review,
@@ -218,6 +259,7 @@ async def run_mission(gateway, output: Path):
             _save(output / "mission-result.json", result)
             print("MISSION_REVIEW_READY", str(output / "review-package.json"), flush=True)
             approval_path = output / "human-approval.json"
+            stage("await_exact_plan_approval")
             deadline = monotonic() + 600
             while not approval_path.is_file() and monotonic() < deadline:
                 await asyncio.sleep(.5)
@@ -232,9 +274,14 @@ async def run_mission(gateway, output: Path):
                 "expected_revision": review["revision"], "approval_type": "execution", "decision": "approved",
                 "task_spec_hash": review["task_spec_hash"], "plan_hash": review["plan_hash"], "scope_hash": review["scope_hash"]})
             result["checks"]["frozen_execution_approval"] = {"status": "passed"}
+            stage("implementation_validation_review")
             await wait(client, final=True)
             state, graph, artifacts, validation = await snapshot(client, "final")
-            _save(output / "final-diff.json", _public_view(await get(client, "/diff")))
+            if state["status"] in {"cancelled", "retryable", "interrupted", "awaiting_human"}:
+                result.update(status="not_verified", reason="mission_" + state["status"])
+                return result
+            diff = await get(client, "/diff")
+            _save(output / "final-diff.json", _public_view(diff))
             _save(output / "observability.json", _public_view(await get(client, "/observability")))
             latest = validation.get("latest")
             content = latest.get("content", {}) if isinstance(latest, dict) else {}
@@ -245,9 +292,11 @@ async def run_mission(gateway, output: Path):
                 independent_reviewer_approved=bool(reviewer and reviewer[-1].get("recommend_delivery")),
                 delivery_bundle_created=delivered)
             complete = (state["status"] == "succeeded" and content.get("status") == "passed"
-                and content.get("hidden_oracle") == "passed" and delivered and result["independent_reviewer_approved"])
+                and content.get("tests_passed", 0) > 0 and content.get("hidden_oracle") == "passed"
+                and delivered and result["independent_reviewer_approved"])
             result["checks"]["implementation_validation_independent_review"] = {"status": "passed" if complete else "failed"}
             if complete:
+                stage("export_verified_patch")
                 stream = await request(client, "GET", f"/api/v2/missions/{task_id}/events")
                 (output / "mission-events.txt").write_text(stream.text, encoding="utf-8")
                 preview = (await request(client, "POST", f"/api/v2/missions/{task_id}/delivery", {
@@ -258,6 +307,7 @@ async def run_mission(gateway, output: Path):
                         "expected_revision": preview["mission"]["current_revision"], "mode": "patch",
                         "token": preview["delivery"]["token"]})).json()
                     _save(output / "delivery-export.json", _public_view(export))
+                    checked_patch(export["delivery"], diff)
                     result["patch_exported"] = True
                     result["checks"]["patch_delivery"] = {"status": "passed"}
                 else:
@@ -267,10 +317,18 @@ async def run_mission(gateway, output: Path):
             result["original_source_unchanged"] = original_unchanged
             result["checks"]["original_repository_preserved"] = {"status": "passed" if original_unchanged else "failed"}
             result["status"] = "passed" if complete and result.get("patch_exported") and original_unchanged else "failed"
+            if complete and original_unchanged and approval.get("allow_patch_export") is not True:
+                result.update(status="not_verified", reason="patch_export_not_approved")
             result["phase_roles"] = [row["role"] for row in store._db.execute(
                 "SELECT role FROM model_calls WHERE task_id=? ORDER BY created_at", (task_id,))]
             return result
-    except BaseException as exc:
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        result.update(status="not_verified", reason="interrupted")
+        raise
+    except (TimeoutError, httpx.TransportError) as exc:
+        result.update(status="not_verified", reason=type(exc).__name__)
+        return result
+    except Exception as exc:
         result.update(status="failed", error_code=exc.code if isinstance(exc, ForgePilotError) else type(exc).__name__)
         result["run_error"] = result["error_code"]
         return result
