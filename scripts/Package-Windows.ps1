@@ -2,7 +2,8 @@ param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
     [string]$Version = 'local',
     [string]$OutputDirectory,
-    [switch]$Verify
+    [switch]$Verify,
+    [string]$ClientReleaseDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -132,7 +133,9 @@ Get-ChildItem -LiteralPath $frozen -Recurse -File | Sort-Object FullName | ForEa
     Copy-File $_.FullName (Join-Path 'bin' $relative)
 }
 
-$clientSource = Join-Path $root 'client\build\Release'
+$clientSource = if ($ClientReleaseDirectory) {
+    [IO.Path]::GetFullPath($ClientReleaseDirectory)
+} else { Join-Path $root 'client\build\Release' }
 Copy-File (Join-Path $clientSource 'ForgePilotClient.exe') 'client\build\Release\ForgePilotClient.exe'
 Get-ChildItem -LiteralPath $clientSource -File | Where-Object {
     $_.Extension -eq '.dll' -or $_.Name -eq 'vc_redist.x64.exe'
