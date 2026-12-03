@@ -60,7 +60,7 @@ def node_failure_reason(error: ForgePilotError, *, action="分析") -> str:
     if code in {"repository_denied", "repository_boundary"}:
         return f"{action}尝试访问受限制路径。"
     if code in {"analysis_contract", "implementation_contract", "review_contract", "llm_schema",
-                "llm_protocol", "llm_tool_schema", "invalid_arguments"}:
+                "llm_protocol", "llm_tool_schema", "llm_tool_protocol", "invalid_arguments"}:
         return f"模型返回结果不符合{action}格式。"
     if code in {"evidence_stale", "stale_evidence"}:
         return "分析引用的代码证据已变化，请重新分析。"
@@ -80,6 +80,7 @@ def node_failure_reason(error: ForgePilotError, *, action="分析") -> str:
         return {
             "authentication": "模型鉴权失败，请检查凭据和服务地址。",
             "permission": "模型访问被拒绝，请检查访问权限。",
+            "network": "模型请求超时，请检查模型服务后重试。",
             "rate_limit": "模型服务调用受限，请稍后重试。",
             "server": "模型服务暂时不可用，请稍后重试。",
         }.get(getattr(error, "category", None), "模型服务拒绝请求，请检查模型配置。")

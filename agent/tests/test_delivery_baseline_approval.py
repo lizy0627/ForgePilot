@@ -14,7 +14,7 @@ from forgepilot.artifacts import create_artifact
 from forgepilot.artifacts.models import ExecutionPlan
 from forgepilot.build_process import CommandResult
 from forgepilot.errors import ForgePilotError
-from forgepilot.orchestration.models import NodeStatus
+from forgepilot.orchestration.models import FailureKind, NodeStatus
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
 from forgepilot.sqlite_store import SqliteEventStore
@@ -137,7 +137,10 @@ async def test_configure_failure_pauses_only_baseline_and_retry_precedes_writer(
     case.monkeypatch.setattr("forgepilot.validation.run_build_process", unavailable)
     paused = await case.service.approve(case.review)
     assert paused.status is NodeStatus.RETRYABLE
-    assert node(case, "baseline_capture").status is NodeStatus.RETRYABLE
+    baseline = node(case, "baseline_capture")
+    assert baseline.status is NodeStatus.RETRYABLE
+    assert baseline.result.error_summary == "validation_infrastructure"
+    assert baseline.result.failure_kind is FailureKind.BUILD_CONFIGURATION
     assert case.calls == ["failed configure"]
     assert_no_writer(case)
     assert case.events._db.execute("SELECT count(*) FROM validation_runs").fetchone()[0] == 0

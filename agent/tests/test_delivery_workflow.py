@@ -12,7 +12,7 @@ from closed_loop_support import (
     FIXED, ORACLE_BROKEN, ORIGINAL, TEST_BROKEN, FakeProvider, create, done,
     make_loop_case, patch, review_response,
 )
-from forgepilot.orchestration.models import NodeStatus
+from forgepilot.orchestration.models import FailureKind, NodeStatus
 from forgepilot.errors import ForgePilotError
 
 
@@ -258,7 +258,12 @@ async def test_validation_and_review_share_three_rounds_and_exhaust_fail_closed(
         assert len(case.artifacts("ValidationReport")) == 4
         assert len(case.artifacts("ReviewReport")) == 3
         assert not case.artifacts("DeliveryBundle")
-        assert "exhaust" in str(result).lower() or "budget" in str(result).lower()
+        nodes = {node.node_id: node for node in result.nodes}
+        assert all(nodes[f"repair_{number}"].attempt == 1 for number in (1, 2, 3))
+        exhausted = nodes["reviewer_3"]
+        assert exhausted.status is NodeStatus.FAILED
+        assert exhausted.result.error_summary == "repair_exhausted"
+        assert exhausted.result.failure_kind is FailureKind.BUILD_CODE_ERROR
     finally:
         await case.close()
 

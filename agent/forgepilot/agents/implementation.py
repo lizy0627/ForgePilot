@@ -459,20 +459,21 @@ class ImplementationService:
         except ArtifactStorageError:
             raise
         except ForgePilotError as exc:
-            return self._error_result(context, exc.code, reason=node_failure_reason(exc, action="实现"))
+            return self._error_result(context, exc)
         except (ValueError, TypeError):
-            return self._error_result(context, "implementation_contract", reason=node_failure_reason(
-                ForgePilotError("implementation_contract", "Invalid implementation output"), action="实现"))
+            return self._error_result(context, ForgePilotError(
+                "implementation_contract", "Invalid implementation output"))
 
     def _metrics(self, context):
         budget = self._budgets.get((context.task_id, context.node.node_id))
         return NodeMetrics() if budget is None else NodeMetrics(model_calls=budget.model_calls,
             tool_calls=budget.tool_calls, total_tokens=budget.input_tokens + budget.output_tokens)
 
-    def _error_result(self, context, code, *, reason=None):
-        human = code in _NEEDS_HUMAN
+    def _error_result(self, context, exc: ForgePilotError):
+        human = exc.code in _NEEDS_HUMAN
         return NodeResult(NodeStatus.AWAITING_HUMAN if human else NodeStatus.FAILED,
-            decision_summary=reason or code, error_summary=code, metrics=self._metrics(context),
+            decision_summary=node_failure_reason(exc, action="实现"), error_summary=exc.code,
+            metrics=self._metrics(context),
             failure_kind=None if human else FailureKind.TOOL_POLICY_VIOLATION)
 
     def _cancelled(self, context):
