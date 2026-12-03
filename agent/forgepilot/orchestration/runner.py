@@ -15,7 +15,7 @@ from ..errors import ForgePilotError
 from .graph import ValidatedGraph, validate_graph
 from .execution import ExecutionCoordinator
 from .models import (
-    FailureKind, GraphDefinition, GraphEvent, GraphSnapshot, NodeResult,
+    FailureKind, GraphDefinition, GraphEvent, GraphSnapshot, NodeDefinition, NodeResult,
     NodeState, NodeStatus, NodeType, PolicyAction, idempotency_key,
 )
 from .node_handlers import HandlerRegistry, NodeContext, NodeExecutionError
@@ -39,6 +39,7 @@ class GraphRunner:
     def __init__(self, event_store: GraphStorage | GraphStorageOwner, handlers: HandlerRegistry, *,
                  artifact_store=None, policy: FailurePolicy | None = None,
                  workspace_backend=None, coordinator: ExecutionCoordinator | None = None,
+                 check_replay_budget: Callable[[str, NodeDefinition, int], None] | None = None,
                  resolve_approved_inputs: Callable[[str, tuple[str, ...]], tuple[str, ...]] | None = None) -> None:
         storage, self.coordinator = resolve_graph_storage(event_store, coordinator)
         self.store = storage.graphs
@@ -48,7 +49,8 @@ class GraphRunner:
         self.policy = policy or DefaultFailurePolicy()
         self.recovery = RecoveryManager(storage, artifacts=self.artifacts,
                                         workspace_backend=workspace_backend or getattr(event_store, "workspace_backend", None),
-                                        policy_hash=self.policy.definition_hash, coordinator=self.coordinator)
+                                        policy_hash=self.policy.definition_hash, coordinator=self.coordinator,
+                                        check_replay_budget=check_replay_budget)
         self.checkpoints = self.recovery.checkpoints
 
     def run(self, task_id: str, graph: GraphDefinition, *,
@@ -222,11 +224,11 @@ class GraphRunner:
     def cancel(self, task_id: str, *, expected_revision: int) -> GraphSnapshot:
         return self.store.cancel(task_id, expected_revision=expected_revision)
 
-    def prepare_recovery(self, task_id: str, graph: GraphDefinition):
+    def prepare_recovery(self, task_id: str, graph: GraphDefinition, *, read_only=False):
         with self._exclusive_control():
             validated = validate_graph(graph)
             self.assert_definition(self.store.snapshot(task_id), validated)
-            return self.recovery.prepare(task_id, graph)
+            return self.recovery.prepare(task_id, graph, read_only=read_only)
 
     def confirm_recovery(self, task_id: str, graph: GraphDefinition, *, token: str,
                          expected_revision: int) -> GraphSnapshot:

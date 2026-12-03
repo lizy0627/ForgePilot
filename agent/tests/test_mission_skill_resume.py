@@ -63,12 +63,15 @@ async def test_resume_after_task_spec_uses_frozen_skills_at_first_dispatch(tmp_p
             monkeypatch.setenv("FORGEPILOT_DISABLE_SKILL_ENTRIES", "1")
         elif rollback == "missing_catalog":
             monkeypatch.setattr(builtin_skills, "builtin_resource_directory", lambda: tmp_path / "missing")
-        async with session(case, tmp_path, git_exe, restarted_provider, restart=True) as (client, _):
+        async with session(case, tmp_path, git_exe, restarted_provider, restart=True) as (client, host):
             mission = (await client.get(path)).json()
             assert mission["recovery_required"]
+            before_preview = host.store._db.total_changes
             preview = await client.post(path + "/resume", json={"expected_revision": mission["current_revision"]})
             assert preview.status_code == 202, preview.text
             plan = preview.json()["recovery"]
+            assert host.store._db.total_changes == before_preview
+            assert plan["revision"] == mission["current_revision"]
             assert plan["checkpoint_id"] == checkpoint.checkpoint_id and plan["blocked_reason"] is None
             assert restarted_provider.calls == []
             confirmed = await client.post(path + "/resume", json={

@@ -79,8 +79,10 @@ class MissionQueries:
             actionable = (snapshot.graph_id not in LEGACY_DELIVERY_GRAPH_IDS
                           and not missing_frozen_config(metadata, snapshot))
             approvals = self._pending_actions(snapshot, run) if actionable else {}
+            retries = {}
+            if actionable and run["recovery_required"] and snapshot.status is NodeStatus.AWAITING_HUMAN:
+                retries = {node_id: ["resume"] for node_id in self.store.missions.paused_recovery_nodes(task_id)}
         definition = json.loads(run["definition_json"])
-        retries = {}
         if actionable:
             states = {state.node_id: state for state in snapshot.nodes}
             for node in GraphDefinition.from_dict(definition).nodes:

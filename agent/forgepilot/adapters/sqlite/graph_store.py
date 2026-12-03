@@ -499,7 +499,7 @@ class GraphStore:
             raise ForgePilotError("workspace_corrupted", "Graph and Worktree records disagree")
         return row
 
-    def reconcile_events(self, task_id: str) -> None:
+    def reconcile_events(self, task_id: str, *, repair=True) -> None:
         """Repair a missing event from a consistent durable projection, never execute a node.
 
         Normal publication is atomic. This also handles imported/older partial records;
@@ -535,6 +535,8 @@ class GraphStore:
                     if ((last and last[0] == node["status"] and last[1] == node["attempt"])
                             or (not last and node["status"] == "pending" and node["attempt"] == 0)):
                         continue
+                    if not repair:
+                        raise ForgePilotError("recovery_integrity", "Node event history requires reconciliation")
                     revision += 1
                     sequence += 1
                     changed = True

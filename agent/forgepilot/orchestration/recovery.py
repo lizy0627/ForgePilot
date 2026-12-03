@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 
 from ..artifacts.models import ChangeSet, ExecutionPlan
-from ..errors import ForgePilotError
+from ..errors import ForgePilotError, node_failure_reason
 from .execution import ExecutionCoordinator
 from .models import GraphDefinition, NodeDefinition, NodeResult, NodeState, NodeStatus, NodeType, idempotency_key
 from .storage import GraphStorage, GraphStorageOwner, resolve_graph_storage
@@ -91,23 +91,31 @@ class RecoveryPlan:
     blocked_reason: str | None = None
     requires_confirmation: bool = True
     evidence: dict | None = None
+    blocked_node_id: str | None = None
+    blocked_detail: str | None = None
 
     def to_dict(self):
-        return {"task_id": self.task_id, "revision": self.revision, "token": self.token,
-                "checkpoint_id": self.checkpoint_id, "actions": list(self.actions),
-                "checks": list(self.checks), "blocked_reason": self.blocked_reason,
-                "requires_confirmation": self.requires_confirmation, "evidence": self.evidence}
+        result = {"task_id": self.task_id, "revision": self.revision, "token": self.token,
+                  "checkpoint_id": self.checkpoint_id, "actions": list(self.actions),
+                  "checks": list(self.checks), "blocked_reason": self.blocked_reason,
+                  "requires_confirmation": self.requires_confirmation, "evidence": self.evidence}
+        if self.blocked_node_id:
+            result.update(blocked_node_id=self.blocked_node_id, blocked_detail=self.blocked_detail)
+        return result
 
 
 class RecoveryManager:
     def __init__(self, event_store: GraphStorage | GraphStorageOwner, *, artifacts=None,
-                 workspace_backend=None, policy_hash: str, coordinator: ExecutionCoordinator | None = None):
+                 workspace_backend=None, policy_hash: str, coordinator: ExecutionCoordinator | None = None,
+                 check_replay_budget=None):
         storage, self.coordinator = resolve_graph_storage(event_store, coordinator)
         self.store = storage.graphs
         self.checkpoints = storage.checkpoints
         self.artifacts = storage.artifacts if artifacts is None else artifacts
         self.workspace = workspace_backend or UnavailableWorkspaceBackend()
         self.policy_hash = policy_hash
+        self._previews: dict[str, RecoveryPlan] = {}
+        self.check_replay_budget = check_replay_budget
 
     def _artifact_pairs(self, task_id, ids):
         pairs = []
@@ -236,7 +244,7 @@ class RecoveryManager:
             idempotency_key=payload["idempotency_key"],
         )
 
-    def _inspect(self, task_id, graph: GraphDefinition):
+    def _inspect(self, task_id, graph: GraphDefinition, *, read_only=False):
         checks = []
         self.store.verify_recovery_integrity()
         checks.append("sqlite")
@@ -298,8 +306,11 @@ class RecoveryManager:
             NodeStatus.INTERRUPTED, NodeStatus.RUNNING, NodeStatus.RETRYABLE}]
         if len(abandoned_writers) > 1:
             raise ForgePilotError("workspace_corrupted", "Multiple abandoned writers have ambiguous ownership")
-        if current is not None:
-            if (latest is None or latest.workspace_id != current.workspace_id) and intent_workspace is None:
+        # A model may stop before publishing the very first checkpoint. Check
+        # the attempt's replay budget before reporting the missing safe point.
+        missing_initial_checkpoint = current is not None and latest is None and intent_workspace is None
+        if current is not None and not missing_initial_checkpoint:
+            if intent_workspace is None and latest.workspace_id != current.workspace_id:
                 raise ForgePilotError("checkpoint_required", "Worktree has no verified safe checkpoint")
             if intent_workspace is not None and intent_workspace.head_commit != (
                     latest.head_commit if latest else record["head_commit"]):
@@ -312,9 +323,10 @@ class RecoveryManager:
                     task_id, abandoned_writers[0].node_id, abandoned_writers[0].attempt) is not None \
                     and dict(current.file_hashes) != dict(latest.file_hashes):
                 raise ForgePilotError("workspace_corrupted", "Completed writer files differ from its checkpoint")
-        checks.append("file_hash")
+        if not missing_initial_checkpoint:
+            checks.append("file_hash")
         reconcile = getattr(self.artifacts, "reconcile_for_task", None)
-        artifacts = tuple(reconcile(task_id)) if reconcile else ()
+        artifacts = tuple(reconcile(task_id, repair=not read_only)) if reconcile else ()
         self._verify_pairs(task_id, self.store.initial_inputs(task_id))
         for checkpoint in checkpoints:
             self._verify_pairs(task_id, checkpoint.input_artifacts)
@@ -416,6 +428,26 @@ class RecoveryManager:
                     action.update(action="rollback_writer", checkpoint_id=latest.checkpoint_id)
             actions.append(action)
         checks.append("artifact_hash")
+        checkpoint_id = latest.checkpoint_id if latest else None
+        if self.check_replay_budget:
+            # Confirmed checkpoint adoption and intent publication never call the
+            # handler. Only check attempts that will actually dispatch again.
+            replay_nodes = {action["node_id"] for action in actions if action["action"] in {
+                "retry_frozen", "rollback_writer", "rerun_validation"}}
+            for state in snapshot.nodes:
+                if not state.attempt or (state.status is not NodeStatus.READY and state.node_id not in replay_nodes):
+                    continue
+                try:
+                    self.check_replay_budget(task_id, definitions[state.node_id], state.attempt)
+                except ForgePilotError as exc:
+                    if exc.code != "llm_budget":
+                        raise
+                    plan = RecoveryPlan(task_id, snapshot.revision, "", checkpoint_id, (), tuple(checks),
+                        blocked_reason="model_budget_unavailable", requires_confirmation=False,
+                        blocked_node_id=state.node_id, blocked_detail=node_failure_reason(exc))
+                    return plan, record, current
+        if missing_initial_checkpoint:
+            raise ForgePilotError("checkpoint_required", "Worktree has no verified safe checkpoint")
         fingerprint = {"task_id": task_id, "revision": snapshot.revision,
                        "definition": graph.definition_hash, "policy": self.policy_hash,
                        "workspace": self._snapshot_data(current),
@@ -424,9 +456,8 @@ class RecoveryManager:
                        "artifacts": [(item.artifact_id, item.content_sha256) for item in artifacts],
                        "actions": actions}
         token = sha256(json.dumps(fingerprint, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        return RecoveryPlan(task_id, snapshot.revision, token,
-                            latest.checkpoint_id if latest else None, tuple(actions), tuple(checks),
-                            evidence=fingerprint), record, current
+        return RecoveryPlan(task_id, snapshot.revision, token, checkpoint_id, tuple(actions),
+                            tuple(checks), evidence=fingerprint), record, current
 
     def _same_authorized_effects(self, saved, plan, current):
         """Recognize only effects journaled by this exact confirmed plan.
@@ -481,24 +512,30 @@ class RecoveryManager:
             return False
         return workspace_matches
 
-    def prepare(self, task_id, graph):
+    def prepare(self, task_id, graph, *, read_only=False):
         with self.store.recovery_boundary():
             self.coordinator.assert_recovery_idle(task_id)
-            return self._prepare(task_id, graph)
+            return self._prepare(task_id, graph, read_only=read_only)
 
-    def _prepare(self, task_id, graph):
+    def _prepare(self, task_id, graph, *, read_only):
         snapshot = self.store.snapshot(task_id)
         if snapshot.status in {NodeStatus.CANCELLED, NodeStatus.SUCCEEDED, NodeStatus.FAILED}:
             return RecoveryPlan(task_id, snapshot.revision, "", None, (), (), "terminal_graph", False)
         try:
             self.store.assert_recovery_storage()
-            self.store.reconcile_events(task_id)
-            plan, _, _ = self._inspect(task_id, graph)
+            self.store.reconcile_events(task_id, repair=not read_only)
+            plan, _, _ = self._inspect(task_id, graph, read_only=read_only)
         except Exception as exc:
             code = exc.code if isinstance(exc, ForgePilotError) else "recovery_integrity"
             snapshot = self.store.snapshot(task_id)
             plan = RecoveryPlan(task_id, snapshot.revision, "", None, (), (), code)
-        self.store.save_recovery_plan(task_id, expected_revision=plan.revision, plan=plan.to_dict())
+        if read_only:
+            # Execution already needs confirmation. Keep the inspected evidence until
+            # confirmation, when the existing recovery journal takes ownership.
+            self._previews[task_id] = plan
+        else:
+            self.store.save_recovery_plan(task_id, expected_revision=plan.revision, plan=plan.to_dict())
+            self._previews.pop(task_id, None)
         return plan
 
     def confirm(self, task_id, graph, *, token, expected_revision):
@@ -513,14 +550,18 @@ class RecoveryManager:
         saved = json.loads(run["recovery_plan_json"] or "{}")
         if saved.get("token") == token and token and saved.get("confirmed"):
             return self.store.snapshot(task_id)
+        preview = self._previews.get(task_id)
+        if preview is not None and not (saved.get("applying") and saved.get("token") == token):
+            saved = preview.to_dict()
         if (not token or saved.get("token") != token or saved.get("blocked_reason")
                 or run["current_revision"] != expected_revision or saved.get("revision") != expected_revision):
             raise ForgePilotError("graph_conflict", "Recovery confirmation is stale or blocked")
         plan, record, current = self._inspect(task_id, graph)
-        if plan.token != token and not self._same_authorized_effects(saved, plan, current):
+        if plan.blocked_reason or (plan.token != token and not self._same_authorized_effects(saved, plan, current)):
             raise ForgePilotError("recovery_changed", "Recovery evidence changed; inspect and confirm again")
         saved["applying"] = True
         self.store.save_recovery_plan(task_id, expected_revision=expected_revision, plan=saved)
+        self._previews.pop(task_id, None)
         current_run = self.store.run_record(task_id)
         if current_run["current_revision"] != expected_revision or current_run["status"] in {"cancelled", "failed", "succeeded"}:
             raise ForgePilotError("graph_conflict", "Graph changed before recovery effects")

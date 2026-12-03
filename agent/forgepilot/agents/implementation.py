@@ -99,7 +99,7 @@ class ImplementationService:
         self.runner = GraphRunner(self.graph_storage, HandlerRegistry({
             "execution_approval": self._gate, "implementer.v1": self._handler,
         }), workspace_backend=workspace_manager, coordinator=coordinator_for_storage(events),
-            resolve_approved_inputs=self._approved_inputs)
+            resolve_approved_inputs=self._approved_inputs, check_replay_budget=self._check_replay_budget)
         if single_agent:
             self.runner.handlers.register("generalist.v1", self._handler)
         # Optional composition is declared before graph creation, never appended
@@ -498,23 +498,33 @@ class ImplementationService:
             with suppress(asyncio.CancelledError):
                 await monitor
 
+    def _writer_budget(self, task_id, node, previous_attempt):
+        from ..orchestration.models import _plain_json
+        limits = self.agents.validate_limits(node.agent_id or self.definition.agent_id,
+            _plain_json(node.settings["limits"]) if "limits" in node.settings else self.limits)
+        key = (task_id, node.node_id)
+        paused_usage = self.scope_expansions.approved_budget(*key, previous_attempt) if previous_attempt else None
+        if paused_usage is not None:
+            return ModelBudget.resume(limits, paused_usage)
+        if key in self._budgets:
+            return self._budgets[key]
+        if previous_attempt:
+            raise ForgePilotError("llm_budget", "Restart cannot replenish an unknown implementation budget")
+        return ModelBudget.from_limits(limits)
+
+    def _check_replay_budget(self, task_id, node, previous_attempt):
+        from .analysis import STAGES
+        if node.handler in STAGES:
+            self._analysis_for(task_id).check_replay_budget(task_id, node, previous_attempt)
+        elif node.handler in {"implementer.v1", "generalist.v1", "repair.v1"}:
+            self._writer_budget(task_id, node, previous_attempt)
+
     async def _agent(self, context):
         definition = self.agents.get(context.node.agent_id or self.definition.agent_id)
-        from ..orchestration.models import _plain_json
-        limits = self.agents.validate_limits(definition.agent_id,
-            _plain_json(context.node.settings["limits"]) if "limits" in context.node.settings else self.limits)
         spec, plan, evidence = self._package(context.task_id, context.input_artifact_ids)
         repository = self.repository_for(context.task_id)
         key = (context.task_id, context.node.node_id)
-        paused_usage = (self.scope_expansions.approved_budget(*key, context.attempt - 1)
-                        if context.attempt > 1 else None)
-        if paused_usage is not None:
-            self._budgets[key] = ModelBudget.resume(limits, paused_usage)
-        elif key not in self._budgets:
-            if context.attempt > 1:
-                raise ForgePilotError("llm_budget", "Restart cannot replenish an unknown implementation budget")
-            self._budgets[key] = ModelBudget.from_limits(limits)
-        budget = self._budgets[key]
+        budget = self._budgets[key] = self._writer_budget(context.task_id, context.node, context.attempt - 1)
         approved_tests = spec.content.test_policy.modifiable_existing_test_patterns if self._granted(
             context.task_id, spec, plan, "existing_tests") else ()
 

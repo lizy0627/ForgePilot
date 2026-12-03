@@ -348,7 +348,7 @@ class SqliteArtifactStore:
             "content_sha256": artifact.content_sha256, "size_bytes": len(payload),
         }, node_id=artifact.producer_node, actor=artifact.producer)
 
-    def reconcile_for_task(self, task_id: str) -> tuple[ArtifactEnvelope, ...]:
+    def reconcile_for_task(self, task_id: str, *, repair=True) -> tuple[ArtifactEnvelope, ...]:
         """Verify immutable payloads and rebuild only provable missing parent edges.
 
         The envelope, rather than partially written relationship rows, is the
@@ -414,8 +414,11 @@ class SqliteArtifactStore:
                     for artifact in artifacts for parent_id in artifact.parent_artifact_ids
                     if (parent_id, artifact.artifact_id) not in existing
                 ]
-                self.events._db.executemany("""INSERT INTO artifact_relations(
-                    parent_artifact_id,child_artifact_id,relation,created_at) VALUES(?,?,?,?)""", missing)
+                if missing:
+                    if not repair:
+                        raise ArtifactIntegrityError("Artifact parent relationships require reconciliation")
+                    self.events._db.executemany("""INSERT INTO artifact_relations(
+                        parent_artifact_id,child_artifact_id,relation,created_at) VALUES(?,?,?,?)""", missing)
                 return artifacts
         except sqlite3.Error:
             raise ArtifactStorageError("Artifact relationships could not be reconciled") from None

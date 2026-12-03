@@ -574,6 +574,27 @@ class MissionRepository:
             run = self.get_graph_run(task_id)
             yield metadata, run, self.events.graphs.snapshot(task_id)
 
+    def paused_recovery_nodes(self, task_id):
+        """Recovery can finish a paused agent's durable result or unlock a human gate.
+
+        A writer's published proposal takes its own decision path. Match its
+        attempt so a historical decision cannot block a later pause.
+        """
+        with self.events.locked_connection() as db:
+            rows = db.execute("""SELECT n.node_id FROM graph_node_states n
+                WHERE n.task_id=? AND n.status='awaiting_human'
+                AND NOT EXISTS (
+                    SELECT 1 FROM writer_scope_expansions x JOIN graph_node_states p
+                    ON (p.task_id,p.node_id,p.attempt)=(x.task_id,x.node_id,x.attempt)
+                    WHERE x.task_id=n.task_id AND p.status='awaiting_human'
+                    AND x.status IN ('pending','rejected'))
+                AND (n.node_type!='agent' OR EXISTS (
+                    SELECT 1 FROM checkpoints c
+                    WHERE (c.task_id,c.node_id,c.attempt)=(n.task_id,n.node_id,n.attempt))
+                OR EXISTS (SELECT 1 FROM checkpoint_intents i
+                    WHERE (i.task_id,i.node_id,i.attempt)=(n.task_id,n.node_id,n.attempt)))""", (task_id,))
+            return {row[0] for row in rows}
+
     def owned_artifact(self, task_id, artifact_id):
         with self.events._lock:
             if self.events.artifacts.metadata_for_task(task_id, artifact_id) is None:

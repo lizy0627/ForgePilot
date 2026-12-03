@@ -180,7 +180,8 @@ class AnalysisService:
         self.runner = GraphRunner(event_store.graph_storage if graph_storage is None else graph_storage,
                                   HandlerRegistry(handlers), policy=policy,
                                   workspace_backend=event_store.workspace_backend,
-                                  coordinator=coordinator_for_storage(event_store))
+                                  coordinator=coordinator_for_storage(event_store),
+                                  check_replay_budget=self.check_replay_budget)
         self._loop = None
         self._budgets = {}
         self._receipts = {}
@@ -363,14 +364,15 @@ class AnalysisService:
         return NodeResult(NodeStatus.FAILED, failure_kind=kind, error_summary=error.code,
                           decision_summary=node_failure_reason(error), metrics=metrics)
 
+    def check_replay_budget(self, task_id, node, previous_attempt):
+        if (previous_attempt and node.handler in STAGES
+                and (task_id, node.node_id) not in self._budgets):
+            raise ForgePilotError("llm_budget", "Restarted analysis requires a new task budget")
+
     def _budget_for(self, context, definition):
         key = (context.task_id, context.node.node_id)
+        self.check_replay_budget(context.task_id, context.node, context.attempt - 1)
         if key not in self._budgets:
-            if context.attempt > 1:
-                # Restart never silently replenishes a spent node budget. An
-                # unfinished stream has unknown usage, so a fresh analysis task
-                # is required instead of guessing a safe remaining allowance.
-                raise ForgePilotError("llm_budget", "Restarted analysis requires a new task budget")
             self._budgets[key] = ModelBudget.from_limits(definition.limits)
         return self._budgets[key]
 

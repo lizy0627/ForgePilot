@@ -115,6 +115,15 @@ async def pending(client, path, writer):
     return preview, nodes
 
 
+async def assert_pause_has_no_generic_resume(client, path, mission, nodes, writer):
+    assert nodes[writer]["retry_actions"] == []
+    payload = {"expected_revision": mission["current_revision"]}
+    preview = await client.post(path + "/resume", json=payload)
+    assert preview.status_code == 409 and preview.json()["error"]["code"] == "invalid_state", preview.text
+    assert (await client.get(path)).json() == mission
+    assert {n["node_id"]: n for n in (await client.get(path + "/graph")).json()["nodes"]} == nodes
+
+
 def decide(preview, decision):
     return {"approval_type": "scope_expansion", "decision": decision,
             "expected_revision": preview["revision"], **{key: preview[key] for key in HASHES}}
@@ -215,7 +224,8 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
             integrity = case.validator.guard.root / task_id / "integrity.json"
             first_baseline = integrity.read_bytes()
         async with server(case, tmp_path, git_exe, restart=True) as client:
-            persisted, _ = await pending(client, path, "repair_1")
+            persisted, nodes = await pending(client, path, "repair_1")
+            await assert_pause_has_no_generic_resume(client, path, (await client.get(path)).json(), nodes, "repair_1")
             assert persisted["revision"] > preview["revision"]
             assert persisted == {**preview, "revision": persisted["revision"]}
             stale = await client.post(path + "/approvals", json=decide(preview, "approved"))
@@ -253,6 +263,12 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
                 confirmation = decide(preview, decision) | {"expected_revision": current["current_revision"]}
                 duplicate = await client.post(path + "/approvals", json=confirmation)
                 assert duplicate.status_code == 409, duplicate.text
+        async with server(case, tmp_path, git_exe, restart=True) as client:
+            restored, nodes = await mission_at(client, path, "awaiting_human")
+            assert restored["recovery_required"] and nodes["implementer"]["pending_action"] is None
+            await assert_pause_has_no_generic_resume(client, path, restored, nodes, "implementer")
+            assert (await client.get(path + "/scope-expansion")).json() == {
+                **retained, "revision": restored["current_revision"]}
             assert len(case.providers["implement"].seen) == 2
             assert not (case.root / HELPER).exists()
     finally:
@@ -262,7 +278,7 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("free_text", [True, False], ids=["legacy-free-text", "denied-write"])
 async def test_only_structured_voluntary_requests_allow_scope_review(tmp_path, git_exe, free_text):
-    summary = f"Please allow {HELPER} for STEP-1 and AC-1"
+    summary = f"请批准新增 {HELPER}，用于 STEP-1，满足 AC-1。"
     output = (response(json.dumps({"status": "awaiting_human", "summary": summary})) if free_text
               else create(HELPER, HEADER))
     case = await make_loop_case(tmp_path, git_exe, implement=[output])
@@ -273,13 +289,28 @@ async def test_only_structured_voluntary_requests_allow_scope_review(tmp_path, g
             assert all(node["pending_action"] is None for node in nodes.values())
             if free_text:
                 assert nodes["implementer"]["result"]["decision_summary"] == summary
+                await assert_pause_has_no_generic_resume(client, path, mission, nodes, "implementer")
             assert (await client.get(path + "/scope-expansion")).status_code == 404
             confirmation = {"expected_revision": mission["current_revision"], "decision": "approved",
                             "approval_type": "scope_expansion", **{name: review[name] for name in HASHES}}
             refused = await client.post(path + "/approvals", json=confirmation)
             assert refused.status_code in {404, 409}
+            if free_text:
+                execution = await client.post(path + "/approvals", json={**confirmation, "approval_type": "execution"})
+                assert execution.status_code == 409 and execution.json()["error"]["code"] == "invalid_state"
+                assert (await client.get(path)).json() == mission
             worktree = case.manager.record(mission["task_id"])["worktree_path"]
             assert not (Path(worktree) / HELPER).exists()
+        if free_text:
+            async with server(case, tmp_path, git_exe, restart=True) as client:
+                restored, nodes = await mission_at(client, path, "awaiting_human")
+                assert restored["recovery_required"]
+                assert nodes["implementer"]["pending_action"] is None
+                assert nodes["implementer"]["result"]["decision_summary"] == summary
+                await assert_pause_has_no_generic_resume(client, path, restored, nodes, "implementer")
+                assert (await client.get(path + "/scope-expansion")).status_code == 404
+                assert len(case.providers["implement"].seen) == 1
+                assert not (Path(worktree) / HELPER).exists()
     finally:
         await case.gateway.aclose()
 

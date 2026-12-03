@@ -232,6 +232,8 @@ async def test_graph_action_and_revision_share_one_read_snapshot(tmp_path, git_e
             ("execution_approval", "execution")]
         assert after["current_revision"] == before["current_revision"] + 1
         assert all(n["pending_action"] is None for n in after["nodes"])
+        assert [(n["node_id"], n["retry_actions"]) for n in after["nodes"] if n["retry_actions"]] == [
+            ("execution_approval", ["resume"])]
     finally:
         await missions.close()
         await tasks.close()

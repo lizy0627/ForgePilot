@@ -442,6 +442,11 @@ class DeliveryWorkflow(ImplementationService):
                 "remaining_repair_rounds": MAX_REPAIR_ROUNDS - round_number + 1,
                 "repair_round": round_number}
 
+    def _check_replay_budget(self, task_id, node, previous_attempt):
+        if node.handler == "reviewer.v1" and previous_attempt and (task_id, node.node_id) not in self._budgets:
+            raise ForgePilotError("llm_budget", "Restart cannot replenish Reviewer budget")
+        super()._check_replay_budget(task_id, node, previous_attempt)
+
     def _review_handler(self, context):
         spec, plan, evidence = self._package(context.task_id, context.input_artifact_ids)
         round_number = context.node.settings["repair_round"]
@@ -454,8 +459,7 @@ class DeliveryWorkflow(ImplementationService):
         try:
             key = context.task_id, context.node.node_id
             if key not in self._budgets:
-                if context.attempt > 1:
-                    raise ForgePilotError("llm_budget", "Restart cannot replenish Reviewer budget")
+                self._check_replay_budget(context.task_id, context.node, context.attempt - 1)
                 self._budgets[key] = ModelBudget.from_limits(self.reviewer.definition.limits)
             report = self._await(self._review_agent(context, spec, changes, validation, evidence,
                 self._budgets[key], require_oracle=self._requires_oracle(context.task_id, spec, plan)))

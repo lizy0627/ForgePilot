@@ -8,6 +8,7 @@ from uuid import uuid4
 from ..errors import ForgePilotError
 from ..mission_events import safe_event_data
 from ..orchestration.models import NodeStatus
+from ..orchestration.recovery import node_retry_action
 
 
 def revision_conflict():
@@ -187,16 +188,9 @@ class MissionControl:
     async def _resume(self, task_id, revision, token):
         async with self._control(task_id):
             snapshot = self._check_revision(task_id, revision)
+            if snapshot.status is NodeStatus.AWAITING_HUMAN and not self.store.missions.paused_recovery_nodes(task_id):
+                raise ForgePilotError("invalid_state", "This pause has no recovery action; inspect the current node")
             self._idle(task_id)
-            if snapshot.status is NodeStatus.AWAITING_HUMAN:
-                try:
-                    expansion = self.scope_expansions.preview(task_id)
-                except ForgePilotError as exc:
-                    if exc.code != "scope_expansion_not_found":
-                        raise
-                else:
-                    if expansion["status"] in {"pending", "rejected"}:
-                        raise ForgePilotError("invalid_state", "This writer is paused for scope review")
             workflow = self._workflow(task_id)
             graph = workflow.load_frozen_graph(task_id)
             if token is None:
@@ -206,9 +200,15 @@ class MissionControl:
                     if recovered:
                         snapshot = self.graphs.snapshot(task_id)
                         revision = snapshot.revision
-                if snapshot.status not in {NodeStatus.SUCCEEDED, NodeStatus.FAILED, NodeStatus.CANCELLED}:
+                # A node that already requires confirmation can be inspected
+                # without requesting another gate or advancing the revision.
+                read_only = self.graphs.recovery_required(task_id) or any(
+                    node_retry_action(state, graph.node(state.node_id), graph_status=snapshot.status,
+                                      recovery_required=False) == "resume"
+                    for state in snapshot.nodes if state.status in {NodeStatus.RETRYABLE, NodeStatus.INTERRUPTED})
+                if not read_only and snapshot.status not in {NodeStatus.SUCCEEDED, NodeStatus.FAILED, NodeStatus.CANCELLED}:
                     self.store.missions.request_recovery(task_id, revision)
-                plan = await asyncio.to_thread(workflow.runner.prepare_recovery, task_id, graph)
+                plan = await asyncio.to_thread(workflow.runner.prepare_recovery, task_id, graph, read_only=read_only)
                 return {"mission": self.get(task_id), "recovery": plan.to_dict()}
             await asyncio.to_thread(workflow.runner.confirm_recovery, task_id, graph,
                                     token=token, expected_revision=revision)
