@@ -1,7 +1,7 @@
 """Pause new skill admissions and extraction for this installation or store."""
 import os
 
-from .errors import ForgePilotError
+from ..errors import ForgePilotError
 
 
 def skill_entries_enabled(store) -> bool:

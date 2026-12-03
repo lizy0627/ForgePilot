@@ -8,7 +8,7 @@ from conftest import drop_skill_schema
 from forgepilot.artifacts.canonical import canonical_json_bytes, content_sha256
 from forgepilot.errors import ForgePilotError
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION
-from forgepilot.skill_models import SkillContent
+from forgepilot.skills.models import SkillContent
 from forgepilot.sqlite_store import SqliteEventStore
 import forgepilot.sqlite_store as sqlite_store_module
 

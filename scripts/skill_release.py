@@ -19,7 +19,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
-from forgepilot.builtin_skills import builtin_resource_directory, read_catalog  # noqa: E402
+from forgepilot.skills.builtin import builtin_resource_directory, read_catalog  # noqa: E402
 
 
 def catalog_files(directory):
@@ -57,7 +57,7 @@ def check_resources(directory):
 def server_inventory(command, profile, *, agent_path=None):
     """Start the actual server against a fresh default database in this profile."""
     from forgepilot.artifacts.canonical import content_sha256
-    from forgepilot.skill_models import SkillContent
+    from forgepilot.skills.models import SkillContent
 
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(("FORGEPILOT_", "PYTHON"))}
@@ -110,7 +110,7 @@ def server_inventory(command, profile, *, agent_path=None):
 
 
 def add_fixture(directory):
-    from forgepilot.skill_package import export_skill_package
+    from forgepilot.skills.package import export_skill_package
     from forgepilot.sqlite_store import SqliteEventStore
     sys.path.insert(0, str(ROOT / "eval"))
     from forgepilot_eval.reviewed_qt_skill import publish_qt_skill

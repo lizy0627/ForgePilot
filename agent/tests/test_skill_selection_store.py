@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from forgepilot.errors import ForgePilotError
-from forgepilot.skill_selection import skill_manifest_sha256
+from forgepilot.skills.selection import skill_manifest_sha256
 from forgepilot.sqlite_store import SqliteEventStore
 
 
@@ -75,7 +75,7 @@ def test_ordered_receipts_and_corruption_survive_restart(tmp_path, qt_draft, mon
         store.skills.disable(selected[0].skill_id, expected_revision=1)
 
     # A later release may lower the admission limit while old Missions still use both snapshots.
-    monkeypatch.setattr("forgepilot.skill_selection.MISSION_SKILL_SELECTION_LIMIT", 1)
+    monkeypatch.setattr("forgepilot.skills.selection.MISSION_SKILL_SELECTION_LIMIT", 1)
     with closing(SqliteEventStore(path)) as store:
         with pytest.raises(ForgePilotError, match="invalid_skill_selection"):
             store.skills.resolve_selection(refs)

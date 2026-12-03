@@ -8,7 +8,7 @@ from forgepilot.agents.contracts import validate_task_spec
 from forgepilot.agents.analysis_tools import AnalysisToolRegistry
 from forgepilot.agents.registry import AgentRegistry
 from forgepilot.errors import ForgePilotError
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.orchestration.models import GraphDefinition, _plain_json
 
 from test_analysis_contracts import task_payload
@@ -33,7 +33,7 @@ def fields(root, spec):
 async def test_locked_task_spec_is_bound_to_durable_graph_without_model_draft(
         tmp_path, git_exe, rg_exe, committed_repo):
     host, gateway, _ = build_host(tmp_path, git_exe, rg_exe)
-    missions = MissionHost(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
+    missions = MissionService(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
     spec = validate_task_spec(frozen_payload())
     await host.start()
     try:
@@ -64,7 +64,7 @@ async def test_locked_task_spec_is_bound_to_durable_graph_without_model_draft(
 async def test_locked_task_spec_rejects_request_mismatch_before_workspace(
         tmp_path, git_exe, rg_exe, committed_repo):
     host, gateway, provider = build_host(tmp_path, git_exe, rg_exe)
-    missions = MissionHost(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
+    missions = MissionService(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
     spec = validate_task_spec(frozen_payload())
     await host.start()
     try:
@@ -82,7 +82,7 @@ async def test_locked_task_spec_rejects_request_mismatch_before_workspace(
 async def test_locked_single_agent_uses_one_identity_and_stage_scoped_tools(
         tmp_path, git_exe, rg_exe, committed_repo):
     host, gateway, provider = build_host(tmp_path, git_exe, rg_exe)
-    missions = MissionHost(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
+    missions = MissionService(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
     spec = validate_task_spec(frozen_payload())
     await host.start()
     try:
@@ -114,7 +114,7 @@ async def test_locked_single_agent_uses_one_identity_and_stage_scoped_tools(
 async def test_locked_editable_test_scope_requires_manifest_binding_and_separate_grant(
         tmp_path, git_exe, rg_exe, committed_repo):
     host, gateway, provider = build_host(tmp_path, git_exe, rg_exe)
-    missions = MissionHost(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
+    missions = MissionService(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe))
     payload = frozen_payload()
     payload["test_policy"] = {"existing_tests_read_only": False, "allow_new_tests": True,
                               "modifiable_existing_test_patterns": ["test/existing.cpp"]}

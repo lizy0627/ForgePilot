@@ -9,8 +9,8 @@ import pytest
 from forgepilot_eval.reviewed_qt_skill import QT_SKILL_SHA256
 
 from forgepilot.errors import ForgePilotError
-from forgepilot.skill_models import SkillDraftData
-from forgepilot.skill_package import export_skill_package, read_skill_package
+from forgepilot.skills.models import SkillDraftData
+from forgepilot.skills.package import export_skill_package, read_skill_package
 from forgepilot.sqlite_store import SqliteEventStore
 
 

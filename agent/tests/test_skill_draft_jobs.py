@@ -14,7 +14,7 @@ from forgepilot.models.contracts import ChatReply
 from forgepilot.models.errors import http_error
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
-from forgepilot.skill_draft_jobs import SkillDraftJobs
+from forgepilot.skills.jobs import SkillDraftJobs
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.task_capacity import TaskCapacity
 from test_artifact_protocol import TASK_ID, all_contents

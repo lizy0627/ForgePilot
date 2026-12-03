@@ -6,7 +6,7 @@ import re
 from statistics import median
 
 from forgepilot.artifacts.canonical import content_sha256
-from forgepilot.skill_models import SelectedSkill
+from forgepilot.skills.models import SelectedSkill
 
 
 ARMS = ("off", "on")

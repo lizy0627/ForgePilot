@@ -1,7 +1,7 @@
 """Local launcher restart gate on the existing admission loop."""
 from pydantic import BaseModel, ConfigDict
 
-from .errors import ForgePilotError
+from ..errors import ForgePilotError
 
 
 class RuntimeStatus(BaseModel):

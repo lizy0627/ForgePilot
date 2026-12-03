@@ -9,8 +9,8 @@ from ..api_v2_models import (
     MissionErrorResponse, MissionID, PublishLocalSkill, RegenerateSkillDraft,
     SaveSkillDraft, SkillDraftPage, SkillPage, SkillRecommendationRequest, SkillRecommendations,
 )
-from ..skill_api_contract import skill_responses
-from ..skill_models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
+from .skill_contract import skill_responses
+from ..skills.models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
 from ..skills import SkillService
 
 

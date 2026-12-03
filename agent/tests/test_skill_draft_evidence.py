@@ -10,11 +10,11 @@ from forgepilot.artifacts.models import DataPolicy
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_tools import MissionToolSelection
 from forgepilot.security import Redactor
-from forgepilot.skill_draft_evidence import (
+from forgepilot.skills.draft_evidence import (
     MAX_INPUT_BYTES, MAX_INPUT_CHARS, TEMPLATE_VERSION, prepare_draft_input, suggestion_schema, validate_suggestion,
 )
-from forgepilot.skill_mission_drafts import create_mission_draft
-from forgepilot.skill_models import SkillDraftData, SkillEvidenceRef
+from forgepilot.skills.drafts import create_mission_draft
+from forgepilot.skills.models import SkillDraftData, SkillEvidenceRef
 from forgepilot.sqlite_store import SqliteEventStore
 from test_artifact_protocol import PLAN_ID, TASK_ID, TASK_SPEC_ID, all_contents
 from test_mission_events import make_mission

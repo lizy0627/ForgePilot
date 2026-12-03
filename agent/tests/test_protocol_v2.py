@@ -18,7 +18,7 @@ from forgepilot.api_v2_models import (
 from forgepilot.export_protocol import export, generated_protocol
 from forgepilot.http_api.events import MissionEvent
 from forgepilot.protocol_examples import examples
-from forgepilot.skill_models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
+from forgepilot.skills.models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
 
 
 ROOT = Path(__file__).resolve().parents[2]

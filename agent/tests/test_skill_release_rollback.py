@@ -8,9 +8,9 @@ import sys
 
 import pytest
 
-from forgepilot import builtin_skills
+from forgepilot.skills import builtin as builtin_skills
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION
-from forgepilot.skill_selection import skill_manifest_sha256
+from forgepilot.skills.selection import skill_manifest_sha256
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.workspace_manager import WorkspaceManager
 from test_api_v2 import request_body

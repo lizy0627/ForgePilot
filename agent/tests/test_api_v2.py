@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from forgepilot.api import create_app
-from forgepilot.api_v2 import MAX_MISSION_BODY
+from forgepilot.http_api.missions import MAX_MISSION_BODY
 from forgepilot.errors import ForgePilotError
 
 

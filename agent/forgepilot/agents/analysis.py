@@ -26,7 +26,7 @@ from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
 from ..orchestration.runner import GraphRunner
 from ..orchestration.storage import GraphStorage
 from ..orchestration.execution import coordinator_for_storage
-from ..skill_models import SkillStage
+from ..skills.models import SkillStage
 from ..skills.selection import skill_manifest_sha256, skill_reference_payload
 from .definitions import AgentRole
 from .registry import AgentRegistry

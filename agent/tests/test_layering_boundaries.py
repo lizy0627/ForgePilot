@@ -44,7 +44,7 @@ PURE_LIBRARIES = {
     "contextlib",
 }
 APPLICATIONS = (
-    "mission_host.py", "missions/service.py", "missions/create.py", "missions/queries.py",
+    "missions/service.py", "missions/create.py", "missions/queries.py",
     "missions/control.py", "missions/delivery.py", "agents/analysis.py", "agents/implementation.py", "agents/delivery.py",
     "orchestration/runner.py", "orchestration/recovery.py", "mission_observability.py",
     "conversations/application.py", "conversations/service.py",
@@ -54,7 +54,8 @@ TRANSPORTS = {"fastapi", "starlette", "uvicorn", "httpx", "requests", "aiohttp",
 SQLITE_IMPLEMENTATIONS = {
     "forgepilot.sqlite_store", "forgepilot.artifacts.sqlite_store",
     "forgepilot.adapters.sqlite.graph_store", "forgepilot.adapters.sqlite.mission_store",
-    "forgepilot.orchestration.store", "forgepilot.mission_store",
+    "forgepilot.adapters.sqlite.skill_schema", "forgepilot.adapters.sqlite.skill_store",
+    "forgepilot.adapters.sqlite.skill_version_reader",
 }
 NETWORK_IMPLEMENTATIONS = {"forgepilot.models.openai", "forgepilot.mcp", "forgepilot.mcp_tools.stdio", "forgepilot.mcp_tools.http"}
 DATABASE_PRIVATE = {"_db", "_lock", "_transaction", "_graph_execution_lock", "_graph_active_tasks"}
@@ -275,13 +276,49 @@ def test_cross_file_private_imports_have_exact_historical_bounds():
 
 
 def test_skill_http_routes_use_the_public_service_and_transport_contracts():
-    contracts = {"forgepilot.api_v2_models", "forgepilot.skill_api_contract", "forgepilot.skill_models"}
+    contracts = {"forgepilot.api_v2_models", "forgepilot.http_api.skill_contract", "forgepilot.skills.models"}
     for line, module, names in imported_modules(ROOT / "http_api" / "skills.py"):
         assert module.split(".")[0] != "sqlite3", f"http_api/skills.py:{line}: {module}"
         if module == "forgepilot.skills":
             assert names == ["SkillService"]
         elif module.startswith("forgepilot"):
             assert module in contracts, f"http_api/skills.py:{line}: {module}"
+
+
+def test_feature_http_adapters_use_public_operations_without_sqlite():
+    for path in (ROOT / "http_api").rglob("*.py"):
+        for line, module, names in imported_modules(path):
+            candidates = {module, *(module + "." + name for name in names or ())}
+            assert not candidates & SQLITE_IMPLEMENTATIONS, (path.name, line, module)
+            assert not any(name.split(".")[0] == "sqlite3" or name.startswith("forgepilot.adapters.sqlite")
+                           for name in candidates), (path.name, line, module)
+        for node in ast.walk(tree(path)):
+            if not isinstance(node, ast.Attribute):
+                continue
+            name = node.attr
+            assert name not in {"store", "_db", "_transaction", "execute", "executemany", "executescript"}, (
+                path.name, node.lineno, ast.unparse(node))
+            if name.startswith("_") and not name.startswith("__"):
+                # The SSE subscription releases its own stream's subscriber slot.
+                if path.name == "events.py" and ast.unparse(node) == "self.stream._release":
+                    continue
+                assert isinstance(node.value, ast.Name) and node.value.id == "self", (
+                    path.name, node.lineno, ast.unparse(node))
+
+
+def test_production_routes_use_the_checked_adapters_and_mission_control():
+    from forgepilot.api import create_app
+
+    app = create_app(None)
+    try:
+        endpoints = {(method, route.path): route.endpoint.__module__ for route in app.routes
+                     if route.path.startswith("/api/") for method in route.methods}
+        for operation, module in endpoints.items():
+            assert module.startswith("forgepilot.http_api."), (operation, module)
+        assert endpoints["POST", "/api/v2/missions/{task_id}/approvals"] == "forgepilot.http_api.missions"
+        assert app.state.mission_host.approve.__module__ == "forgepilot.missions.control"
+    finally:
+        app.state.task_host.store.close()
 
 
 @pytest.mark.parametrize("relative", ["mission_events.py", "http_api/events.py"])

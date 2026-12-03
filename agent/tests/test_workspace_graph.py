@@ -10,7 +10,7 @@ from forgepilot.orchestration import (
     GraphDefinition, GraphRunner, NodeDefinition, NodeResult, NodeStatus, NodeType, validate_graph,
 )
 from forgepilot.orchestration.node_handlers import HandlerRegistry
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.workspace_manager import WorkspaceManager
 from test_artifact_protocol import (

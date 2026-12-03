@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .artifacts.canonical import content_sha256
 from .orchestration.models import FailureKind, NodeResult, NodeStatus
-from .skill_models import SkillContent, SkillDraftContent
+from .skills.models import SkillContent, SkillDraftContent
 
 
 TASK_ID = "11111111-1111-4111-8111-111111111111"

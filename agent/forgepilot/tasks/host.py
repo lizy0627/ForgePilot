@@ -90,6 +90,18 @@ class TaskHost:
     def has_active_task(self, task_id):
         return task_id in self._tasks
 
+    def list_page(self, limit=20, before=None, conversation_id=None):
+        return self.store.list_page(limit, before, conversation_id)
+
+    def get(self, task_id):
+        return self.store.get(task_id)
+
+    def trace_page(self, task_id, after=0, limit=50):
+        return self.store.trace_page(task_id, after, limit)
+
+    def trace_detail(self, task_id, sequence):
+        return self.store.trace_detail(task_id, sequence)
+
     def mark_cancel_for_deletion(self, task_id):
         """Worker-loop only: reject racing approvals before deletion yields."""
         entry = self._tasks.get(task_id)

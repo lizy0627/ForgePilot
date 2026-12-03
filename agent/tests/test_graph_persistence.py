@@ -12,7 +12,7 @@ from forgepilot.orchestration import (
     validate_graph,
 )
 from forgepilot.orchestration.node_handlers import HandlerRegistry
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.orchestration.models import idempotency_key
 from forgepilot.orchestration.policies import DefaultFailurePolicy
 from forgepilot.security import Redactor

@@ -26,10 +26,10 @@ from .adapters.sqlite.mission_store import (
     create_scope_expansion_schema, recover_graph_runs,
 )
 from .artifacts.sqlite_store import SqliteArtifactStore
-from .builtin_skills import import_builtin_skills
-from .skill_rollout import skill_entries_enabled
-from .skill_schema import create_generation_schema, create_promotion_schema, create_skill_schema
-from .skill_store import SkillRepository
+from .skills.builtin import import_builtin_skills
+from .skills.rollout import skill_entries_enabled
+from .adapters.sqlite.skill_schema import create_generation_schema, create_promotion_schema, create_skill_schema
+from .adapters.sqlite.skill_store import SkillRepository
 from .schema_versions import CURRENT_SCHEMA_VERSION, SchemaVersion, requires_upgrade_backup
 from .history_cursor import encode_cursor, decode_cursor
 from uuid import uuid4

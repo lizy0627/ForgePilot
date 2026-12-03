@@ -1,8 +1,8 @@
 """Read immutable reviewed skill versions from an existing SQLite connection."""
 import sqlite3
 
-from .errors import ForgePilotError
-from .skill_models import SkillContent, SkillVersion
+from ...errors import ForgePilotError
+from ...skills.models import SkillContent, SkillVersion
 
 
 def skill_version_from_row(row: sqlite3.Row) -> SkillVersion:

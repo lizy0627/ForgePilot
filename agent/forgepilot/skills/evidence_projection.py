@@ -5,10 +5,10 @@ from collections.abc import Iterable, Iterator
 from itertools import groupby
 from operator import attrgetter
 
-from .artifacts.models import ArtifactContent, ArtifactEnvelope, ChangeSet, EvidenceBundle, TaskSpec, ValidationReport
-from .artifacts.store import ArtifactNotFoundError
-from .errors import ForgePilotError
-from .skill_evidence_ref import SkillEvidenceRef
+from ..artifacts.models import ArtifactContent, ArtifactEnvelope, ChangeSet, EvidenceBundle, TaskSpec, ValidationReport
+from ..artifacts.store import ArtifactNotFoundError
+from ..errors import ForgePilotError
+from .evidence_ref import SkillEvidenceRef
 
 # Model jobs must be able to verify the entire envelope before projecting any field.
 MAX_GENERATION_ARTIFACT_BYTES = 1_048_576

@@ -46,7 +46,7 @@ def test_production_callers_use_only_the_public_conversations_boundary():
     legacy_modules = {"forgepilot." + name for name in LEGACY}
     owner_implementations = {
         "forgepilot.api", "forgepilot.http_api", "forgepilot.server", "forgepilot.task_host", "forgepilot.tasks",
-        "forgepilot.sqlite_store", "forgepilot.mission_host", "forgepilot.mission_store",
+        "forgepilot.sqlite_store", "forgepilot.adapters.sqlite", "forgepilot.missions",
         "forgepilot.orchestration", "forgepilot.agents",
     }
     sources = list((AGENT / "forgepilot").rglob("*.py"))
@@ -59,8 +59,8 @@ def test_production_callers_use_only_the_public_conversations_boundary():
                 candidates.update(module + "." + name for name in names)
             if candidates & legacy_modules:
                 errors.append(f"{path.relative_to(ROOT)}:{line}: legacy import {module}")
-            if internal and any(module == owner or module.startswith(owner + ".")
-                                for owner in owner_implementations):
+            if internal and any(candidate == owner or candidate.startswith(owner + ".")
+                                for owner in owner_implementations for candidate in candidates):
                 errors.append(f"{path.relative_to(ROOT)}:{line}: reverse implementation import {module}")
             if not internal and module.startswith("forgepilot.conversations."):
                 errors.append(f"{path.relative_to(ROOT)}:{line}: internal import {module}")

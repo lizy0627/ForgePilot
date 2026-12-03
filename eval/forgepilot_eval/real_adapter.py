@@ -1,4 +1,4 @@
-"""Trusted adapter from the five locked public issues to MissionHost.
+"""Trusted adapter from the five locked public issues to MissionService.
 
 The adapter never exposes Oracle source to an Agent. Paid execution remains
 guarded by the evaluator's isolation and campaign preflight.
@@ -281,7 +281,7 @@ async def run_offline_locked_arm(arm: LockedMissionArm, *, gateway, isolation: I
     """
     from datetime import datetime, timezone
     from forgepilot.artifacts.models import ValidationReport
-    from forgepilot.mission_host import MissionHost
+    from forgepilot.missions import MissionService
     from forgepilot.presets import BuildConfig
     from forgepilot.sqlite_store import SqliteEventStore
     from forgepilot.tasks import TaskHost, TaskService
@@ -311,7 +311,7 @@ async def run_offline_locked_arm(arm: LockedMissionArm, *, gateway, isolation: I
     dependencies = MissionDependencies(gateway=gateway, events=store,
         rg_executable=rg, git_executable=git, build_config=build, redactor=redactor,
         mcp_connection_factory=host.mcp_service.connection_factory)
-    missions = MissionHost(host, workflow_factory=real_workflow_factory(dependencies, arm, isolation),
+    missions = MissionService(host, workflow_factory=real_workflow_factory(dependencies, arm, isolation),
                            locked_approval_authority=arm.approval_authority)
     started = perf_counter()
     mission = None

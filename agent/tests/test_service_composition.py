@@ -11,7 +11,7 @@ from conftest import reply
 from forgepilot import server
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_factory import build_mission_workflow
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.presets import BuildConfig
 from forgepilot.service_composition import (
@@ -257,7 +257,7 @@ def test_selected_mcp_dependencies_and_cloud_permission_are_explicit(tmp_path, g
 def test_mission_host_without_dependencies_never_uses_legacy_factory(tmp_path):
     store = SqliteEventStore(tmp_path / "unconfigured.sqlite3")
     try:
-        missions = MissionHost(TaskHost(unavailable, store=store))
+        missions = MissionService(TaskHost(unavailable, store=store))
         with pytest.raises(ForgePilotError) as caught:
             missions._new_workflow(())
         assert caught.value.code == "mission_unavailable"
@@ -276,7 +276,7 @@ def test_mission_host_rejects_dependencies_from_another_event_store(tmp_path, gi
     try:
         deps = resources.mission_dependencies(foreign, mcp_connection_factory=unavailable)
         with pytest.raises(ValueError, match="host event store"):
-            MissionHost(TaskHost(unavailable, store=store), dependencies=deps)
+            MissionService(TaskHost(unavailable, store=store), dependencies=deps)
         assert not gateway._providers
     finally:
         asyncio.run(gateway.aclose())
@@ -298,7 +298,7 @@ def test_custom_workflow_factory_takes_precedence_over_default_dependencies(
     monkeypatch.setattr("forgepilot.mission_factory.build_mission_workflow", unavailable)
     try:
         deps = resources.mission_dependencies(store, mcp_connection_factory=unavailable)
-        missions = MissionHost(TaskHost(unavailable, store=store), factory, dependencies=deps)
+        missions = MissionService(TaskHost(unavailable, store=store), factory, dependencies=deps)
         assert missions._new_workflow(()) is workflow
         assert not missions._services
         assert calls == [store]

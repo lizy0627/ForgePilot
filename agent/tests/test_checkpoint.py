@@ -17,7 +17,7 @@ from forgepilot.orchestration.models import (
     GraphDefinition, NodeDefinition, NodeResult, NodeStatus, NodeType, idempotency_key,
 )
 from forgepilot.orchestration.policies import DefaultFailurePolicy
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.schema_versions import CURRENT_SCHEMA_VERSION, SchemaVersion
 from forgepilot.sqlite_store import SqliteEventStore
 import forgepilot.sqlite_store as sqlite_store_module

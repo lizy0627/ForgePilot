@@ -11,12 +11,12 @@ from ..errors import ForgePilotError
 from ..mission_events import TERMINAL_MISSION_STATUSES
 from ..mission_tools import MissionToolSelection
 from ..repository import excluded
-from ..skill_evidence_projection import (
+from .evidence_projection import (
     MAX_GENERATION_ARTIFACT_BYTES, read_evidence_artifact, validate_artifact_ref, validate_mission_evidence_records,
 )
-from ..skill_evidence_ref import SkillEvidenceRef
-from ..skill_prose import contains_private_fragment
-from ..skill_suggestion import ModelLesson, SkillSuggestion, SuggestionBasis
+from .evidence_ref import SkillEvidenceRef
+from .prose import contains_private_fragment
+from .suggestion import ModelLesson, SkillSuggestion, SuggestionBasis
 
 
 TEMPLATE_VERSION = "skill-draft.v1"

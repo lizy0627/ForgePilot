@@ -7,9 +7,9 @@ import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .artifacts.models import Sha256Text
-from .skill_evidence_ref import SkillEvidenceRef
-from .skill_suggestion import EditedLesson, SkillSuggestion
+from ..artifacts.models import Sha256Text
+from .evidence_ref import SkillEvidenceRef
+from .suggestion import EditedLesson, SkillSuggestion
 
 
 class _SkillModel(BaseModel):

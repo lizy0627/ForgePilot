@@ -9,7 +9,7 @@ from ..tasks import TaskHost
 from .events import task_events_response
 
 
-def register_task_routes(app, host: TaskHost, errors, *, heartbeat_seconds):
+def register_task_routes(app, host: TaskHost, errors, *, event_reader, heartbeat_seconds):
     @app.post("/api/v1/tasks", response_model=TaskResponse, status_code=202, responses=errors)
     async def create_task(body: CreateTask):
         return await host.create(body.repository_path, body.prompt, use_rag=body.use_rag)
@@ -17,19 +17,19 @@ def register_task_routes(app, host: TaskHost, errors, *, heartbeat_seconds):
     @app.get("/api/v1/tasks", response_model=TaskList, responses=errors)
     def list_tasks(limit: int = Query(default=20, ge=1, le=100), before: str | None = Query(default=None, max_length=512),
                    conversation_id: str | None = Query(default=None, max_length=36)):
-        return host.store.list_page(limit, before, conversation_id)
+        return host.list_page(limit, before, conversation_id)
 
     @app.get("/api/v1/tasks/{task_id}", response_model=TaskResponse, responses=errors)
     def get_task(task_id: str):
-        return host.store.get(task_id)
+        return host.get(task_id)
 
     @app.get("/api/v1/tasks/{task_id}/trace", response_model=TracePage, responses=errors)
     def trace_page(task_id: str, after: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100)):
-        return host.store.trace_page(task_id, after, limit)
+        return host.trace_page(task_id, after, limit)
 
     @app.get("/api/v1/tasks/{task_id}/trace/{sequence}", response_model=TraceDetail, responses=errors)
     def trace_detail(task_id: str, sequence: int):
-        return host.store.trace_detail(task_id, sequence)
+        return host.trace_detail(task_id, sequence)
 
     @app.post("/api/v1/tasks/{task_id}/approve", response_model=TaskResponse, status_code=202, responses=errors)
     async def approve(task_id: str, body: ApproveTask):
@@ -48,4 +48,4 @@ def register_task_routes(app, host: TaskHost, errors, *, heartbeat_seconds):
               "content": {"text/event-stream": {"schema": {"type": "string"}}}},
         204: {"description": "Terminal stream already fully acknowledged"}})
     async def events(task_id: str, request: Request, last_event_id: str | None = Header(default=None)):
-        return await task_events_response(host.store, task_id, request, last_event_id, heartbeat_seconds)
+        return await task_events_response(event_reader, task_id, request, last_event_id, heartbeat_seconds)

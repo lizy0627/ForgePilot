@@ -14,7 +14,7 @@ from forgepilot.artifacts import (
 from forgepilot.errors import ForgePilotError
 from forgepilot.http_api.events import MissionEventStream
 from forgepilot.orchestration import GraphDefinition, NodeDefinition, NodeStatus, NodeType, validate_graph
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.sqlite_store import SqliteEventStore
 from test_artifact_protocol import TASK_ID
 from test_mission_events import make_mission

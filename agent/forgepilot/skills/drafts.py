@@ -5,8 +5,8 @@ from itertools import islice, zip_longest
 
 from ..errors import ForgePilotError
 from ..mission_events import TERMINAL_MISSION_STATUSES
-from ..skill_evidence_projection import MAX_GENERATION_ARTIFACT_BYTES, project_artifact_refs, read_evidence_artifact
-from ..skill_models import SkillDraft, SkillDraftData
+from .evidence_projection import MAX_GENERATION_ARTIFACT_BYTES, project_artifact_refs, read_evidence_artifact
+from .models import SkillDraft, SkillDraftData
 
 
 def _freeze_refs(missions, artifacts, mission_id, *, for_generation):

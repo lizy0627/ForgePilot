@@ -10,7 +10,7 @@ import pytest
 from forgepilot.artifacts.canonical import content_sha256
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
-from forgepilot.skill_models import SkillDraftData, SkillEvidenceRef
+from forgepilot.skills.models import SkillDraftData, SkillEvidenceRef
 from forgepilot.sqlite_store import SqliteEventStore
 from test_artifact_protocol import TASK_ID, task_spec
 from test_mission_events import finish_mission, make_mission

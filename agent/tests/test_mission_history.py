@@ -9,7 +9,7 @@ import pytest
 from forgepilot.api import create_app
 from forgepilot.errors import ForgePilotError
 from forgepilot.orchestration import GraphDefinition, NodeDefinition, NodeType, validate_graph
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.workspace_manager import WorkspaceManager

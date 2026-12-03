@@ -11,7 +11,7 @@ from forgepilot.agents.implementation import ImplementationService
 from forgepilot.artifacts.canonical import content_sha256
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_events import append_mission_event
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.mission_tools import MissionToolDependencies
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.orchestration.graph import validate_graph
@@ -60,7 +60,7 @@ def test_paused_single_agent_projects_actions_from_frozen_roles(graph_workflow_f
         events._db.execute("UPDATE task_graph_runs SET status='retryable' WHERE task_id='frozen'")
         events._db.execute("UPDATE graph_node_states SET status='retryable' WHERE task_id='frozen' AND node_id=?", (paused,))
 
-    host = MissionHost(TaskHost(lambda _: None, store=events))
+    host = MissionService(TaskHost(lambda _: None, store=events))
     projected = host.graph("frozen")
     assert {n["node_id"]: n["retry_actions"] for n in projected["nodes"] if n["retry_actions"]} == {paused: [action]}
     assert projected["definition"] == graph.to_dict()

@@ -5,7 +5,7 @@ from threading import Event
 import pytest
 
 from closed_loop_support import make_loop_case
-from forgepilot import builtin_skills
+from forgepilot.skills import builtin as builtin_skills
 from forgepilot.orchestration.checkpoint import CheckpointStore
 from forgepilot.orchestration.execution import coordinator_for_storage
 from test_mission_api_workflow import poll

@@ -241,13 +241,13 @@ async def test_shared_resources_close_after_drain_and_accepted_controls_settle()
 
 @pytest.mark.asyncio
 async def test_rejected_mission_controls_leave_no_unawaited_coroutines(tmp_path):
-    from forgepilot.mission_host import MissionHost
+    from forgepilot.missions import MissionService
     from forgepilot.sqlite_store import SqliteEventStore
     from forgepilot.task_capacity import TaskCapacity
 
     runtime = HostRuntime()
     store = SqliteEventStore(artifact_root=tmp_path / "artifacts")
-    missions = MissionHost(runtime=runtime, capacity=TaskCapacity(1), store=store,
+    missions = MissionService(runtime=runtime, capacity=TaskCapacity(1), store=store,
                            mcp_service=object(), mcp_disabled=True)
     await runtime.start()
     try:

@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 
-from forgepilot.skill_models import SkillDraftContent, SkillDraftData
+from forgepilot.skills.models import SkillDraftContent, SkillDraftData
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot_eval.reviewed_qt_skill import publish_qt_skill
 from skill_cases import load_cases

@@ -5,10 +5,10 @@ import sqlite3
 import sys
 from typing import Protocol
 
-from .artifacts.canonical import canonical_json_bytes
-from .errors import ForgePilotError
-from .recording import now
-from .skill_package import SkillPackage, read_package_json, read_skill_package, validate_slug
+from ..artifacts.canonical import canonical_json_bytes
+from ..errors import ForgePilotError
+from ..recording import now
+from .package import SkillPackage, read_package_json, read_skill_package, validate_slug
 
 
 class _BuiltinSkillStore(Protocol):
@@ -16,7 +16,7 @@ class _BuiltinSkillStore(Protocol):
 
 
 def builtin_resource_directory() -> Path:
-    root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
+    root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]
     return root / "resources" / "skills"
 
 

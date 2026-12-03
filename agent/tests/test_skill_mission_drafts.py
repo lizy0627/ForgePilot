@@ -8,7 +8,7 @@ import pytest
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_events import publish_mission_event
-from forgepilot.skill_mission_drafts import create_mission_draft
+from forgepilot.skills.drafts import create_mission_draft
 from forgepilot.sqlite_store import SqliteEventStore
 from test_artifact_protocol import PLAN_ID, TASK_ID, TASK_SPEC_ID, all_contents, task_spec
 from test_mission_events import make_mission

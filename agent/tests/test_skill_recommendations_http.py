@@ -7,15 +7,15 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from forgepilot.api_v2 import MAX_MISSION_BODY
+from forgepilot.http_api.missions import MAX_MISSION_BODY
 from forgepilot.git import SafeGit
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.models.gateway import GatewayClient
 from forgepilot.protocol_examples import examples
 from forgepilot.rag.embedding import OpenAICompatibleEmbeddingProvider
 from forgepilot.rag.vector_store import QdrantVectorStore
 from forgepilot.repository import Repository
-from forgepilot.skill_models import SkillDraftContent, SkillDraftData
+from forgepilot.skills.models import SkillDraftContent, SkillDraftData
 from forgepilot.workspace_manager import WorkspaceManager
 from test_api_network import serving
 
@@ -74,8 +74,10 @@ def test_published_protocol_examples_match_live_responses(api, qt_draft):
 def test_reviewed_qt_skill_explains_bilingual_matches_and_excludes_other_causes(api, qt_draft, caplog, monkeypatch):
     skills, client = api
     version = reviewed(skills, qt_draft)
-    monkeypatch.setattr(logging.getLogger("forgepilot.api_v2"), "propagate", True)
-    caplog.set_level(logging.INFO, logger="forgepilot.api_v2")
+    logger = logging.getLogger("forgepilot.api_v2")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    caplog.set_level(logging.INFO, logger=logger.name)
 
     # Missing project attributes still allow a symptom match.
     chinese, = recommend(client, SAVE_TASK)
@@ -151,7 +153,7 @@ def guard_recommendation_boundaries(monkeypatch):
     for owner, method in (
         (SafeGit, "run"), (subprocess, "Popen"), (Repository, "open"),
         (Repository, "_files"), (Repository, "audit_manifest"),
-        (WorkspaceManager, "create"), (MissionHost, "preview"), (GatewayClient, "_request"),
+        (WorkspaceManager, "create"), (MissionService, "preview"), (GatewayClient, "_request"),
         (OpenAICompatibleEmbeddingProvider, "_send_request"), (QdrantVectorStore, "__init__"),
         (QdrantVectorStore, "search"),
     ):

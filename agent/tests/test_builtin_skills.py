@@ -9,10 +9,10 @@ from uuid import uuid4
 
 import pytest
 
-from forgepilot import builtin_skills
+from forgepilot.skills import builtin as builtin_skills
 from forgepilot.errors import ForgePilotError
-from forgepilot.skill_package import export_skill_package
-from forgepilot.skill_recommendations import recommend_skills
+from forgepilot.skills.package import export_skill_package
+from forgepilot.skills.recommendations import recommend_skills
 from forgepilot.sqlite_store import SqliteEventStore
 
 
@@ -195,7 +195,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
-from forgepilot import builtin_skills
+from forgepilot.skills import builtin as builtin_skills
 from forgepilot.sqlite_store import SqliteEventStore
 
 class CrashAfterVersion(sqlite3.Connection):

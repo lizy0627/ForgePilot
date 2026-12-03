@@ -1,8 +1,8 @@
 """Frozen, local-only review fixture shared by skill evaluation and protocol tests."""
 from pathlib import Path
 
-from forgepilot.skill_models import SkillDraftData, SkillVersion
-from forgepilot.skill_store import SkillRepository
+from forgepilot.skills.models import SkillDraftData, SkillVersion
+from forgepilot.adapters.sqlite.skill_store import SkillRepository
 
 
 QT_SKILL_FILE = Path(__file__).resolve().parents[1] / "reviewed-qt-skill-v1.json"

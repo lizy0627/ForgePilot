@@ -15,8 +15,7 @@ from .api_models import ErrorResponse
 from .errors import ForgePilotError
 from .tasks import TaskHost
 from .conversations import ConversationHost
-from .api_v2 import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes
-from .mission_host import MissionHost
+from .http_api.missions import MissionRequestGuard, V2_ERROR_STATUS, register_mission_routes
 from .missions import MissionService
 from .http_api.conversations import register_conversation_routes
 from .http_api.build_repair import register_build_repair_routes
@@ -24,10 +23,10 @@ from .http_api.events import MissionEventStream
 from .http_api.settings import MCPRequestGuard, register_settings_routes
 from .http_api.skills import register_skill_routes
 from .http_api.tasks import register_task_routes
-from .runtime_control import register_runtime_routes
+from .http_api.runtime import register_runtime_routes
 from .skills import SkillService
 from .skills.jobs import SkillDraftJobs
-from .skill_models import MISSION_SKILL_SELECTION_LIMIT
+from .skills.models import MISSION_SKILL_SELECTION_LIMIT
 
 MAX_API_BODY = 1_048_576
 MAX_API_TARGET = 8_192
@@ -148,7 +147,7 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
         stream_max_subscribers=conversation_stream_max_subscribers,
         runtime=host.runtime, capacity=host.capacity, mcp_service=host.mcp_service,
         mcp_disabled=mcp_disabled)
-    missions = MissionHost(workflow_factory=mission_factory, runtime=host.runtime,
+    missions = MissionService(workflow_factory=mission_factory, runtime=host.runtime,
         capacity=host.capacity, store=host.store, mcp_service=host.mcp_service,
         mcp_disabled=mcp_disabled, development_config=development_config, git_executable=git_executable)
     mission_streams = MissionEventStream(host.store.missions, heartbeat_seconds=heartbeat_seconds,
@@ -249,10 +248,10 @@ def create_app(service_factory, *, store=None, max_tasks=32, heartbeat_seconds=1
     register_settings_routes(app, host, errors, heartbeat_seconds=heartbeat_seconds)
     register_conversation_routes(app, conversations, errors, heartbeat_seconds=heartbeat_seconds,
                                  idle_seconds=conversation_stream_idle_seconds)
-    register_mission_routes(app, MissionService(missions), mission_streams)
+    register_mission_routes(app, missions, mission_streams)
     register_skill_routes(app, skills)
     register_build_repair_routes(app, missions)
     register_runtime_routes(app, host)
-    register_task_routes(app, host, errors, heartbeat_seconds=heartbeat_seconds)
+    register_task_routes(app, host, errors, event_reader=host.store, heartbeat_seconds=heartbeat_seconds)
 
     return app

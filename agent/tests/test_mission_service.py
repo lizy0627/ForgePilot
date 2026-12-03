@@ -12,13 +12,12 @@ import pytest
 from forgepilot.agents.implementation import ImplementationService
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
-from forgepilot.mission_host import MissionHost
 from forgepilot.missions import MissionService
 from forgepilot.orchestration.analysis_review import AnalysisReviewStore
 from forgepilot.orchestration.models import FailureKind, GraphDefinition, NodeDefinition, NodeResult, NodeStatus, NodeType
 from forgepilot.orchestration.node_handlers import HandlerRegistry
 from forgepilot.orchestration.runner import GraphRunner
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.task_host import TaskHost
 from forgepilot.workspace_manager import WorkspaceManager
@@ -85,7 +84,7 @@ async def setup(tmp_path, git_exe, max_tasks=32, *, pause=False):
     workspace = WorkspaceManager(tmp_path / "workspace", git_executable=git_exe)
     events = SqliteEventStore(tmp_path / "mission.sqlite3", artifact_root=tmp_path / "artifacts", workspace_backend=workspace)
     tasks = TaskHost(lambda trace: None, store=events, max_tasks=max_tasks)
-    missions = MissionHost(tasks, lambda events: ControlledWorkflow(events, workspace, pause=pause))
+    missions = MissionService(tasks, lambda events: ControlledWorkflow(events, workspace, pause=pause))
     await tasks.start()
     return tasks, missions
 
@@ -161,12 +160,12 @@ async def test_disconnected_approval_and_competing_cancel_share_task_lock(
 
         monkeypatch.setattr(runner, "approve_human", hold_approval)
         monkeypatch.setattr(missions, "_cancel", observe_cancel)
-        approve = asyncio.create_task(MissionService(missions).approve(tid, **decision(waiting)))
+        approve = asyncio.create_task(missions.approve(tid, **decision(waiting)))
         assert await asyncio.to_thread(approving.wait, 10)
         approve.cancel()
         with pytest.raises(asyncio.CancelledError):
             await approve
-        cancel = asyncio.create_task(MissionService(missions).cancel(tid, expected_revision=waiting["current_revision"]))
+        cancel = asyncio.create_task(missions.cancel(tid, expected_revision=waiting["current_revision"]))
         assert await asyncio.to_thread(cancelling.wait, 10)
         release.set()
         with pytest.raises(ForgePilotError, match="mission_revision_conflict"):
@@ -497,7 +496,7 @@ async def test_cancel_waits_for_running_worker_to_release_the_worktree(tmp_path,
 @pytest.mark.asyncio
 async def test_delivery_recovers_committed_outcome_after_event_failure(tmp_path, git_exe, committed_repo, monkeypatch):
     import sqlite3
-    import forgepilot.mission_store as module
+    import forgepilot.adapters.sqlite.mission_store as module
     tasks, missions = await setup(tmp_path, git_exe)
     try:
         tid = (await create(missions, committed_repo))["task_id"]

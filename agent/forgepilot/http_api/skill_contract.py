@@ -1,5 +1,5 @@
 """Failure contracts for the local skill library's HTTP operations."""
-from .api_v2_models import MissionErrorResponse
+from ..api_v2_models import MissionErrorResponse
 
 
 SKILL_ERRORS = {

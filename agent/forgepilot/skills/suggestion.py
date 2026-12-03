@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .skill_evidence_ref import SkillEvidenceRef
+from .evidence_ref import SkillEvidenceRef
 
 
 class _SuggestionModel(BaseModel):

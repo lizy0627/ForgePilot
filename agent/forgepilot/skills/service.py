@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Literal
 
 from anyio.to_thread import run_sync
 
-from ..skill_models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
-from ..skill_rollout import require_skill_entries, skill_entries_enabled
+from .models import SkillDraft, SkillGenerationAttempt, SkillIdentity, SkillVersion
+from .rollout import require_skill_entries, skill_entries_enabled
 from .recommendations import recommend_skills
 
 if TYPE_CHECKING:

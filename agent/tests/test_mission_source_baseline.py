@@ -11,7 +11,7 @@ from conftest import reply
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
 from forgepilot.errors import ForgePilotError
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
 from forgepilot.orchestration.models import GraphDefinition
@@ -205,7 +205,7 @@ async def test_restore_frozen_configuration(tmp_path, git_exe, rg_exe, committed
     config = replace(original._build_config({}), configuration=stored_configuration)
     def development():
         return DevelopmentConfig(rg_exe, git_exe, config)
-    host = MissionHost(tasks, original.factory, development_config=development)
+    host = MissionService(tasks, original.factory, development_config=development)
     fields = {}
     try:
         if preset:
@@ -225,10 +225,10 @@ async def test_restore_frozen_configuration(tmp_path, git_exe, rg_exe, committed
         assert metadata["build_selection"]["configuration"] == (preset or "Debug")
 
         config = replace(config, configuration=restored_configuration)
-        restored = MissionHost(tasks, original.factory, development_config=development)
+        restored = MissionService(tasks, original.factory, development_config=development)
         assert restored._workflow(task_id).mission_build_selection == metadata["build_selection"]
         config = replace(config, configuration=changed_configuration)
-        changed = MissionHost(tasks, original.factory, development_config=development)
+        changed = MissionService(tasks, original.factory, development_config=development)
         with pytest.raises(ForgePilotError, match="build_selection_changed"):
             changed._workflow(task_id)
     finally:

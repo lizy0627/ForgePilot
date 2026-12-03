@@ -8,7 +8,7 @@ import pytest
 
 from conftest import reply
 from forgepilot.errors import ForgePilotError
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 from forgepilot.validation import ValidationService
 
 from test_mission_factory import build_dependencies, build_host
@@ -35,7 +35,7 @@ async def test_single_baseline_reaches_review_and_requires_separate_exact_test_g
     from forgepilot.agents.contracts import validate_task_spec
     spec = validate_task_spec(payload)
     host, gateway, provider = build_host(tmp_path, git_exe, rg_exe)
-    missions = MissionHost(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe),
+    missions = MissionService(host, dependencies=build_dependencies(host, gateway, git_exe, rg_exe),
         locked_approval_authority=lambda frozen, source, ref, actor:
         frozen == spec and source == "locked_benchmark_manifest" and ref == "a" * 64
         and actor == "benchmark-evaluator/" + "a" * 64)

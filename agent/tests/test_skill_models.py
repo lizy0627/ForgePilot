@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from forgepilot.artifacts.canonical import canonical_json_bytes, content_sha256
-from forgepilot.skill_models import SkillContent, SkillDraftData, SkillEvidenceRef
+from forgepilot.skills.models import SkillContent, SkillDraftData, SkillEvidenceRef
 
 
 @pytest.fixture

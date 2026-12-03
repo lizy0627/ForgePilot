@@ -6,11 +6,11 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 from pydantic.experimental.missing_sentinel import MISSING
 
 from .agents.project_context import ProjectContext
-from .skill_models import (
+from .skills.models import (
     FROZEN_SKILL_SELECTION_LIMIT, MISSION_SKILL_SELECTION_LIMIT, SelectedSkill, SkillDraft,
     SkillDraftContent, SkillIdentity, SkillStage,
 )
-from .skill_suggestion import EditedLesson
+from .skills.suggestion import EditedLesson
 
 
 MissionID = Annotated[str, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")]

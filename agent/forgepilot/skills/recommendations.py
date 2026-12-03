@@ -3,12 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import re
-from typing import TYPE_CHECKING
 
-from ..skill_models import normalize_match_text
-
-if TYPE_CHECKING:
-    from ..skill_store import SkillRepository
+from .models import normalize_match_text
 
 
 def _contains(text: str, phrase: str) -> bool:
@@ -20,7 +16,7 @@ def _contains(text: str, phrase: str) -> bool:
     return re.search(left + re.escape(phrase) + right, text) is not None
 
 
-def recommend_skills(repository: SkillRepository, *, description: str, task_type: str,
+def recommend_skills(repository, *, description: str, task_type: str,
                      project_tags: Sequence[str]) -> list[dict]:
     text = normalize_match_text(description)
     available_tags = {normalize_match_text(tag) for tag in project_tags}

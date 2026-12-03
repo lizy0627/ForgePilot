@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from .artifacts.models import ArtifactModel, Sha256Text
+from ..artifacts.models import ArtifactModel, Sha256Text
 
 
 class SkillEvidenceRef(ArtifactModel):

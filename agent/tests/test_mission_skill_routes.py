@@ -10,7 +10,7 @@ from forgepilot.artifacts.models import DataPolicy
 from forgepilot.errors import ForgePilotError
 from forgepilot.models.accounting import ModelBudget
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
-from forgepilot.skill_models import SKILL_STAGES
+from forgepilot.skills.models import SKILL_STAGES
 from test_model_gateway import completion, gateway_for
 
 

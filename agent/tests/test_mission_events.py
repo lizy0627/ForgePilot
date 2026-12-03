@@ -13,7 +13,7 @@ from forgepilot.mission_events import append_mission_event, publish_mission_even
 from forgepilot.orchestration import GraphDefinition, NodeDefinition, NodeResult, NodeStatus, NodeType, validate_graph
 from forgepilot.orchestration.node_handlers import HandlerRegistry
 from forgepilot.orchestration.runner import GraphRunner
-from forgepilot.orchestration.store import GraphStore
+from forgepilot.adapters.sqlite.graph_store import GraphStore
 from forgepilot.security import Redactor
 from forgepilot.sqlite_store import SqliteEventStore
 from test_artifact_protocol import TASK_ID, task_spec

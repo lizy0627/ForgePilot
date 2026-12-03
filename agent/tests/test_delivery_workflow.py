@@ -88,7 +88,7 @@ async def test_crlf_bug_fix_reaches_validation_review_and_delivery(tmp_path, git
 async def test_storage_failure_recovers_observed_writer_without_model_replay(tmp_path, git_exe, monkeypatch):
     from types import SimpleNamespace
     from forgepilot.artifacts.sqlite_store import ArtifactStorageError
-    from forgepilot.mission_host import MissionHost
+    from forgepilot.missions import MissionService
 
     case = await make_loop_case(tmp_path, git_exe, crlf_source=True,
         implement=[patch(before=ORIGINAL.replace("\n", "\r\n")), done()])
@@ -100,7 +100,7 @@ async def test_storage_failure_recovers_observed_writer_without_model_replay(tmp
     try:
         monkeypatch.setattr(case.events.artifacts, "put", interrupted_put)
         from forgepilot.task_host import TaskHost
-        host = MissionHost(TaskHost(lambda trace: None, store=case.events))
+        host = MissionService(TaskHost(lambda trace: None, store=case.events))
         host._services[case.task_id] = case.service
         await host._launch(case.task_id, case.service.approve(case.approval))
         failed = case.service.runner.store.snapshot(case.task_id)

@@ -7,7 +7,7 @@ from threading import Barrier
 import pytest
 
 from forgepilot.errors import ForgePilotError
-from forgepilot.skill_models import SkillDraftData
+from forgepilot.skills.models import SkillDraftData
 from forgepilot.sqlite_store import SqliteEventStore
 from test_artifact_protocol import TASK_ID
 from test_mission_events import finish_mission, make_mission
@@ -122,8 +122,8 @@ def test_generation_admission_preserves_but_never_opens_oversized_manual_referen
     from forgepilot.artifacts import create_artifact
     from forgepilot.artifacts.models import DataPolicy
     from forgepilot.mission_tools import MissionToolSelection
-    from forgepilot.skill_draft_evidence import prepare_draft_input
-    from forgepilot.skill_mission_drafts import create_mission_draft
+    from forgepilot.skills.draft_evidence import prepare_draft_input
+    from forgepilot.skills.drafts import create_mission_draft
     from test_artifact_protocol import all_contents
 
     with closing(SqliteEventStore(artifact_root=tmp_path)) as store:

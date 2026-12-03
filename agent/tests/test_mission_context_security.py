@@ -9,7 +9,7 @@ from forgepilot.agents.analysis import AnalysisService
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api_v2_models import CreateMission
 from forgepilot.errors import ForgePilotError
-from forgepilot.mission_host import MissionHost
+from forgepilot.missions import MissionService
 
 
 def _snapshot(server_id, *, read_only=True, secret_error=None, revision=3):
@@ -26,7 +26,7 @@ def test_mission_mcp_requires_exact_user_selected_task_server():
     available = [_snapshot(selected), _snapshot(other)]
     service = SimpleNamespace(snapshots=lambda mode, *, server_ids: [
         item for item in available if mode == "task" and item.server_id in server_ids])
-    host = MissionHost.__new__(MissionHost)
+    host = MissionService.__new__(MissionService)
     host.mcp_disabled, host.mcp_service = False, service
 
     assert host._selected_mcp_snapshots(()) == ()
@@ -51,7 +51,7 @@ def test_selected_mcp_snapshots_reach_custom_production_factory():
     selected = str(uuid4())
     snapshot = _snapshot(selected)
     captured = []
-    host = MissionHost.__new__(MissionHost)
+    host = MissionService.__new__(MissionService)
     host.mcp_disabled = False
     host.mcp_service = SimpleNamespace(snapshots=lambda mode, *, server_ids: (snapshot,))
     host.store = object()
