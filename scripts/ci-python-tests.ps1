@@ -72,7 +72,19 @@ try {
     } else {
         $selection = @('tests')
     }
-    & $python -m coverage run --branch --source=forgepilot --data-file=$dataFile -m pytest -q @selection
+    # Git fixtures create their own repositories and configuration. Scope the
+    # cleanup to the suite process so the caller keeps its injected Git settings.
+    $runCoverage = @'
+import os
+import re
+import runpy
+
+for name in tuple(os.environ):
+    if re.fullmatch(r'GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)', name):
+        del os.environ[name]
+runpy.run_module('coverage', run_name='__main__', alter_sys=True)
+'@
+    & $python -c $runCoverage run --branch --source=forgepilot --data-file=$dataFile -m pytest -q @selection
     if ($LASTEXITCODE -ne 0) { throw 'Python tests failed.' }
     & $python -m coverage json --data-file=$dataFile -o $jsonFile
     if ($LASTEXITCODE -ne 0) { throw 'Coverage JSON export failed.' }
