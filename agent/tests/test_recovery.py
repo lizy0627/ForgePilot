@@ -101,6 +101,32 @@ def test_writer_without_changeset_waits_for_confirmation_then_rolls_back(tmp_pat
         store.close()
 
 
+@pytest.mark.parametrize("missing", ["event", "artifact_relation"])
+def test_read_only_preview_can_recover_verifiable_legacy_records(tmp_path, missing):
+    store, runner, graph, backend, _, calls = writer_case(tmp_path, with_changes=True)
+    try:
+        if missing == "event":
+            store._db.execute("DELETE FROM graph_events WHERE node_id='spec' AND event_type='node_finished'")
+        else:
+            store._db.execute("DELETE FROM artifact_relations WHERE child_artifact_id=?", (PLAN_ID,))
+        before = store._db.total_changes
+        recovery = runner.prepare_recovery(TASK_ID, graph, read_only=True)
+        assert store._db.total_changes == before
+        assert not recovery.blocked_reason
+        assert recovery.actions[0]["action"] == "adopt_changes"
+        resumed = runner.confirm_recovery(TASK_ID, graph, token=recovery.token, expected_revision=recovery.revision)
+        assert resumed.nodes[1].status is NodeStatus.SUCCEEDED
+        assert runner.confirm_recovery(TASK_ID, graph, token=recovery.token, expected_revision=recovery.revision) == resumed
+        if missing == "event":
+            assert sum(event.event_type == "node_reconciled" for event in runner.events(TASK_ID)) == 1
+        else:
+            assert store._db.execute("SELECT COUNT(*) FROM artifact_relations WHERE child_artifact_id=?",
+                                     (PLAN_ID,)).fetchone()[0] == 1
+        assert calls == [1] and backend.restore_count == 0
+    finally:
+        store.close()
+
+
 def test_changeset_written_before_result_is_adopted_without_reapplying(tmp_path):
     store, runner, graph, backend, record, calls = writer_case(tmp_path, with_changes=True)
     try:

@@ -507,48 +507,52 @@ class GraphStore:
         """
         try:
             with self.events_store._transaction():
-                db = self.events_store._db
-                run = db.execute("SELECT * FROM task_graph_runs WHERE task_id=?", (task_id,)).fetchone()
-                if run is None:
-                    raise ForgePilotError("unknown_graph", "Graph run does not exist")
-                revision = max(run["current_revision"], db.execute(
-                    "SELECT COALESCE(MAX(revision),0) FROM graph_events WHERE task_id=?", (task_id,)
-                ).fetchone()[0])
-                sequence = db.execute("SELECT COALESCE(MAX(sequence),0) FROM graph_events WHERE task_id=?",
-                                      (task_id,)).fetchone()[0]
-                changed = False
-                for node in db.execute("SELECT * FROM graph_node_states WHERE task_id=? ORDER BY node_id",
-                                       (task_id,)).fetchall():
-                    if node["status"] == "succeeded":
-                        result = db.execute("""SELECT * FROM graph_node_results
-                            WHERE task_id=? AND node_id=? AND attempt=?""",
-                            (task_id, node["node_id"], node["attempt"])).fetchone()
-                        attempt = db.execute("""SELECT status FROM task_node_attempts
-                            WHERE task_id=? AND node_id=? AND attempt=?""",
-                            (task_id, node["node_id"], node["attempt"])).fetchone()
-                        if (not result or not attempt or result["status"] != "succeeded"
-                                or attempt[0] != "succeeded" or result["result_json"] != node["result_json"]):
-                            raise ForgePilotError("recovery_integrity", "Successful node records disagree")
-                    last = db.execute("""SELECT state,attempt FROM graph_events
-                        WHERE task_id=? AND node_id=? ORDER BY sequence DESC LIMIT 1""",
-                        (task_id, node["node_id"])).fetchone()
-                    if ((last and last[0] == node["status"] and last[1] == node["attempt"])
-                            or (not last and node["status"] == "pending" and node["attempt"] == 0)):
-                        continue
-                    if not repair:
-                        raise ForgePilotError("recovery_integrity", "Node event history requires reconciliation")
-                    revision += 1
-                    sequence += 1
-                    changed = True
-                    db.execute("""INSERT INTO graph_events(task_id,sequence,revision,event_type,
-                        node_id,attempt,state,payload_json,created_at) VALUES(?,?,?,'node_reconciled',?,?,?,?,?)""",
-                        (task_id, sequence, revision, node["node_id"], node["attempt"], node["status"],
-                         self._json({"reason": "durable_projection", "to": node["status"]}), _now()))
-                if changed:
-                    db.execute("UPDATE task_graph_runs SET current_revision=?,updated_at=? WHERE task_id=?",
-                               (revision, _now(), task_id))
+                self._reconcile_node_events(task_id, repair=repair)
         except sqlite3.Error:
             raise ForgePilotError("graph_storage", "Recovery event reconciliation failed") from None
+
+    def _reconcile_node_events(self, task_id, *, repair):
+        db = self.events_store._db
+        run = db.execute("SELECT * FROM task_graph_runs WHERE task_id=?", (task_id,)).fetchone()
+        if run is None:
+            raise ForgePilotError("unknown_graph", "Graph run does not exist")
+        revision = max(run["current_revision"], db.execute(
+            "SELECT COALESCE(MAX(revision),0) FROM graph_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0])
+        sequence = db.execute("SELECT COALESCE(MAX(sequence),0) FROM graph_events WHERE task_id=?",
+                              (task_id,)).fetchone()[0]
+        changed = False
+        for node in db.execute("SELECT * FROM graph_node_states WHERE task_id=? ORDER BY node_id",
+                               (task_id,)).fetchall():
+            if node["status"] == "succeeded":
+                result = db.execute("""SELECT * FROM graph_node_results
+                    WHERE task_id=? AND node_id=? AND attempt=?""",
+                    (task_id, node["node_id"], node["attempt"])).fetchone()
+                attempt = db.execute("""SELECT status FROM task_node_attempts
+                    WHERE task_id=? AND node_id=? AND attempt=?""",
+                    (task_id, node["node_id"], node["attempt"])).fetchone()
+                if (not result or not attempt or result["status"] != "succeeded"
+                        or attempt[0] != "succeeded" or result["result_json"] != node["result_json"]):
+                    raise ForgePilotError("recovery_integrity", "Successful node records disagree")
+            if not repair:
+                continue
+            last = db.execute("""SELECT state,attempt FROM graph_events
+                WHERE task_id=? AND node_id=? ORDER BY sequence DESC LIMIT 1""",
+                (task_id, node["node_id"])).fetchone()
+            if ((last and last[0] == node["status"] and last[1] == node["attempt"])
+                    or (not last and node["status"] == "pending" and node["attempt"] == 0)):
+                continue
+            revision += 1
+            sequence += 1
+            changed = True
+            db.execute("""INSERT INTO graph_events(task_id,sequence,revision,event_type,
+                node_id,attempt,state,payload_json,created_at) VALUES(?,?,?,'node_reconciled',?,?,?,?,?)""",
+                (task_id, sequence, revision, node["node_id"], node["attempt"], node["status"],
+                 self._json({"reason": "durable_projection", "to": node["status"]}), _now()))
+        if changed:
+            db.execute("UPDATE task_graph_runs SET current_revision=?,updated_at=? WHERE task_id=?",
+                       (revision, _now(), task_id))
+        return revision
 
     def save_recovery_plan(self, task_id: str, *, expected_revision: int, plan: dict) -> None:
         try:
@@ -580,7 +584,8 @@ class GraphStore:
                 if (not run or run["current_revision"] != expected_revision or not run["recovery_required"]
                         or saved.get("token") != token or run["status"] in {"succeeded", "cancelled", "failed"}):
                     raise ForgePilotError("graph_conflict", "Recovery confirmation is stale")
-                revision = expected_revision
+                # Append any provable legacy events before publishing new node states.
+                revision = self._reconcile_node_events(task_id, repair=True)
                 sequence = db.execute("SELECT COALESCE(MAX(sequence),0) FROM graph_events WHERE task_id=?",
                                       (task_id,)).fetchone()[0]
                 for change in changes:

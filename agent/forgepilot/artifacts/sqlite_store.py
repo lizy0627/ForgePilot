@@ -414,9 +414,7 @@ class SqliteArtifactStore:
                     for artifact in artifacts for parent_id in artifact.parent_artifact_ids
                     if (parent_id, artifact.artifact_id) not in existing
                 ]
-                if missing:
-                    if not repair:
-                        raise ArtifactIntegrityError("Artifact parent relationships require reconciliation")
+                if repair and missing:
                     self.events._db.executemany("""INSERT INTO artifact_relations(
                         parent_artifact_id,child_artifact_id,relation,created_at) VALUES(?,?,?,?)""", missing)
                 return artifacts
