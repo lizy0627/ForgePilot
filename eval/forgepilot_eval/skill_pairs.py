@@ -132,7 +132,7 @@ async def analyze(case, store, repository, row):
         store.workspace_backend.register(WorkspaceSnapshot(task_id, task_id, spec.repository.base_ref,
                                                           inventory(repository.root)), record)
         store.missions.admit_mission(task_id, record, {"request": spec.objective}, selected_skills=selected)
-        graph_run = await service._run_worker(task_id, service.runner.run, task_id, graph)
+        graph_run = await service.run(task_id, request, locked_task_spec=spec)
         usage = store.skills.mission_usage(task_id)
         row["stage_receipts"] = usage["injections"]
         row["analyst_input_sha256"] = provider.analyst_inputs

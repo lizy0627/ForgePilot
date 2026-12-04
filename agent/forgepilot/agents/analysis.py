@@ -278,7 +278,8 @@ class AnalysisService:
             raise ForgePilotError("graph_conflict", "Analysis is already running")
         frozen = self._stored_graph(task_id)
         agents = AgentRegistry.for_analysis(frozen, include_generalist=self.single_agent)
-        graph = self._graph(agents, request, locked_task_spec=locked_task_spec)
+        skills = stored_graph_skills(self.events, task_id, frozen) if frozen is not None else ()
+        graph = self._graph(agents, request, locked_task_spec=locked_task_spec, skills=skills)
         if frozen is not None:
             graph = verify_workflow_graph(frozen, graph, "Persisted analysis definition changed")
         self._loop = loop
