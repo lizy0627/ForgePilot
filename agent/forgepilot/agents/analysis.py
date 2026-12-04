@@ -365,9 +365,11 @@ class AnalysisService:
                           decision_summary=node_failure_reason(error), metrics=metrics)
 
     def check_replay_budget(self, task_id, node, previous_attempt):
-        if (previous_attempt and node.handler in STAGES
-                and (task_id, node.node_id) not in self._budgets):
-            raise ForgePilotError("llm_budget", "Restarted analysis requires a new task budget")
+        if previous_attempt and node.handler in STAGES:
+            budget = self._budgets.get((task_id, node.node_id))
+            if budget is None:
+                raise ForgePilotError("llm_budget", "Restarted analysis requires a new task budget")
+            budget.check_model_call()
 
     def _budget_for(self, context, definition):
         key = (context.task_id, context.node.node_id)

@@ -158,15 +158,19 @@ class ModelBudget:
         if any(type(v) is not int or v < 0 for v in (input_tokens, output_tokens)):
             raise ValueError("Invalid budget reservation")
         with self._lock:
-            self.remaining_seconds()
-            if self.model_calls >= self.max_model_calls:
-                raise ForgePilotError("llm_budget", "Agent model call budget exhausted")
+            self.check_model_call()
             self.model_calls += 1
             self.input_tokens += input_tokens
             self.output_tokens += output_tokens
             return input_tokens, output_tokens
 
     reserve_request = reserve
+
+    def check_model_call(self) -> None:
+        """Check whether one more provider dispatch is possible without reserving it."""
+        self.remaining_seconds()
+        if self.model_calls >= self.max_model_calls:
+            raise ForgePilotError("llm_budget", "Agent model call budget exhausted")
 
     def settle(self, reservation, usage) -> bool:
         with self._lock:

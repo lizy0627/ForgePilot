@@ -517,7 +517,7 @@ class ImplementationService:
         if node.handler in STAGES:
             self._analysis_for(task_id).check_replay_budget(task_id, node, previous_attempt)
         elif node.handler in {"implementer.v1", "generalist.v1", "repair.v1"}:
-            self._writer_budget(task_id, node, previous_attempt)
+            self._writer_budget(task_id, node, previous_attempt).check_model_call()
 
     async def _agent(self, context):
         definition = self.agents.get(context.node.agent_id or self.definition.agent_id)

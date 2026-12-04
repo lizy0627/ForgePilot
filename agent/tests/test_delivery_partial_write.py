@@ -1,5 +1,6 @@
 """A failed model turn cannot replay a completed worktree write through the workbench."""
 from pathlib import Path
+from time import monotonic
 
 import httpx
 import pytest
@@ -20,11 +21,14 @@ async def join_worker(missions, task_id):
 
 
 @pytest.mark.asyncio
-async def test_partial_write_requires_confirmed_rollback_before_another_model_turn(tmp_path, git_exe):
+@pytest.mark.parametrize("max_calls", [2, 3])
+async def test_partial_write_requires_confirmed_rollback_before_another_model_turn(
+        tmp_path, git_exe, max_calls, monkeypatch):
     case = await make_loop_case(tmp_path, git_exe, implement=[patch()])
     gateway = analysis_gateway(case, AnalysisProvider(case))
     app = create_app(lambda _: None, store=case.events, mission_factory=lambda events:
-        DeliveryWorkflow(events, case.manager, gateway, validator=case.validator))
+        DeliveryWorkflow(events, case.manager, gateway, validator=case.validator,
+            limits=case.service.limits.model_copy(update={"max_model_calls": max_calls})))
     try:
         async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
@@ -78,11 +82,26 @@ async def test_partial_write_requires_confirmed_rollback_before_another_model_tu
             plan = preview.json()["recovery"]
             checkpoint = case.service.runner.checkpoints.latest(task_id)
             assert checkpoint.checkpoint_type == "plan_approved"
+            if max_calls == 2:
+                assert writer["result"]["metrics"]["model_calls"] == max_calls
+                assert plan["blocked_reason"] == "model_budget_unavailable"
+                assert plan["blocked_node_id"] == "implementer" and not plan["requires_confirmation"]
+                assert not plan["actions"] and not plan["token"]
+                assert source.read_bytes() == FIXED.encode() and write_calls() == expected_calls
+                return
             assert plan["blocked_reason"] is None
             assert plan["actions"] == [{"node_id": "implementer", "action": "rollback_writer",
                                         "checkpoint_id": checkpoint.checkpoint_id}]
             assert source.read_bytes() == FIXED.encode()
             assert write_calls() == expected_calls
+
+            # Confirmation rechecks the deadline before restoring files.
+            with monkeypatch.context() as clock:
+                clock.setattr("forgepilot.models.accounting.monotonic", lambda: monotonic() + 3601)
+                expired = await client.post(path + "/resume", json={
+                    "expected_revision": plan["revision"], "recovery_token": plan["token"]})
+                assert expired.is_client_error and expired.json()["error"]["code"] == "recovery_changed"
+                assert source.read_bytes() == FIXED.encode() and write_calls() == expected_calls
 
             confirmed = await client.post(path + "/resume", json={
                 "expected_revision": plan["revision"], "recovery_token": plan["token"]})

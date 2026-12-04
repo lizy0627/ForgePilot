@@ -444,7 +444,7 @@ class RecoveryManager:
                         raise
                     plan = RecoveryPlan(task_id, snapshot.revision, "", checkpoint_id, (), tuple(checks),
                         blocked_reason="model_budget_unavailable", requires_confirmation=False,
-                        blocked_node_id=state.node_id, blocked_detail=node_failure_reason(exc))
+                        blocked_node_id=state.node_id, blocked_detail=node_failure_reason(exc, action="节点"))
                     return plan, record, current
         if missing_initial_checkpoint:
             raise ForgePilotError("checkpoint_required", "Worktree has no verified safe checkpoint")

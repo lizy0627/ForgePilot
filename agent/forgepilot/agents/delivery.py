@@ -443,8 +443,11 @@ class DeliveryWorkflow(ImplementationService):
                 "repair_round": round_number}
 
     def _check_replay_budget(self, task_id, node, previous_attempt):
-        if node.handler == "reviewer.v1" and previous_attempt and (task_id, node.node_id) not in self._budgets:
-            raise ForgePilotError("llm_budget", "Restart cannot replenish Reviewer budget")
+        if node.handler == "reviewer.v1" and previous_attempt:
+            budget = self._budgets.get((task_id, node.node_id))
+            if budget is None:
+                raise ForgePilotError("llm_budget", "Restart cannot replenish Reviewer budget")
+            budget.check_model_call()
         super()._check_replay_budget(task_id, node, previous_attempt)
 
     def _review_handler(self, context):
