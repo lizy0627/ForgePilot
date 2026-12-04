@@ -10,6 +10,7 @@ import pytest
 
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.agents.implementation import ImplementationService
+from forgepilot.agents.prompts import SYSTEM_PROMPTS, get_prompt
 from forgepilot.artifacts.canonical import content_sha256
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_events import append_mission_event
@@ -34,6 +35,29 @@ V1_ANALYSIS_HASHES = {
     "impact-test-analyst.v1": "5ce96bc51dfd45d7b6c79477db46aedbedf706c415c6689e5ef3727c095e8c41",
 }
 
+# Pin complete UTF-8 system messages, including the shared boundary and stage suffix.
+# The retained v1 copy is from 51fcc9d. Earlier v1 graphs can share its Agent hash.
+ORCHESTRATOR_STAGE_HASHES = {
+    "orchestrator-prompt.v1": {
+        "draft_task_spec": "9b6c96442c325a87ecb4a09e089fd5ec2bcdf9f6c9720725cf85e3e027e320b6",
+        "generate_plan": "c9f08bdeb892c61d03e5f1d284b12f457e1585016eec93172a9a9f3720f2cfc1",
+    },
+    "orchestrator-prompt.v2": {
+        "draft_task_spec": "60ac12b5d2fc971bdc190107bf0f7614f716eb3be68b22d5c6134b195576c20e",
+        "generate_plan": "fd7810ef7886b09574033297ceeba2bfa7e05a42e1f12c97553bf80585373404",
+    },
+}
+
+
+def test_registered_orchestrator_versions_preserve_stage_prompts():
+    assert {
+        version: {
+            stage: sha256(get_prompt("orchestrator.v1", stage, prompt_version=version).encode("utf-8")).hexdigest()
+            for stage in ("draft_task_spec", "generate_plan")
+        }
+        for version in SYSTEM_PROMPTS if version.startswith("orchestrator-prompt.")
+    } == ORCHESTRATOR_STAGE_HASHES
+
 
 def with_v1_analysis(graph):
     definition = graph.to_dict()
@@ -44,7 +68,7 @@ def with_v1_analysis(graph):
 
 
 @pytest.mark.asyncio
-async def test_frozen_v1_analysis_executes_the_original_prompts_and_join(tmp_path, git_exe):
+async def test_frozen_v1_analysis_executes_the_51fcc9d_prompts_and_join(tmp_path, git_exe):
     root = repository(tmp_path, git_exe, {"Counter.cpp": b"int Counter::increment() {\nreturn ++n; }\n"})
     provider = AnalysisProvider(root)
     gateway = ModelGateway(configuration(), secret_resolver=lambda _: "offline",
@@ -65,10 +89,10 @@ async def test_frozen_v1_analysis_executes_the_original_prompts_and_join(tmp_pat
         # SHA-256 of the exact stage-specific system messages at 51fcc9d.
         assert {stage: sha256(messages[0]["content"].encode()).hexdigest()
                 for stage, messages, _ in provider.seen} == {
-            "draft": "9b6c96442c325a87ecb4a09e089fd5ec2bcdf9f6c9720725cf85e3e027e320b6",
+            "draft": ORCHESTRATOR_STAGE_HASHES["orchestrator-prompt.v1"]["draft_task_spec"],
             "root": "9f4666612ea8025358e479806a6db89d211e3aab2e3bd924abee0356499a002e",
             "impact": "1f337d9dab20c34085692b77e2e320050a731971959993b05a49b096f4d98583",
-            "plan": "c9f08bdeb892c61d03e5f1d284b12f457e1585016eec93172a9a9f3720f2cfc1",
+            "plan": ORCHESTRATOR_STAGE_HASHES["orchestrator-prompt.v1"]["generate_plan"],
         }
         plan_messages = next(messages for stage, messages, _ in provider.seen if stage == "plan")
         payload = json.loads(next(m["content"] for m in plan_messages if m["role"] == "user"))
