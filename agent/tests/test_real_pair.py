@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from forgepilot_eval.real_adapter import LockedMissionArm
-from forgepilot_eval.real_pair import run_fake_pairs
+from forgepilot_eval.real_pair import pair_conditions, run_fake_pairs
 from forgepilot_eval.manifest import verify_real_lock
 from forgepilot_eval.runner import benchmark_model_configuration, parser
 
@@ -73,7 +73,19 @@ async def test_five_locked_pairs_keep_failed_fake_samples_and_equal_conditions(t
             evidence = output / pair["task_id"] / topology / "evidence"
             assert arm["evidence_directory"] == str(evidence)
             assert arm["mission_directory"] == arm["result"]["artifact_directory"] == str(evidence / "mission")
-            assert (evidence / "conditions.json").is_file()
+            conditions = json.loads((evidence / "conditions.json").read_text())
+            assert conditions["routing_sha256"] == "90dfd36428a44cc6521ecfe5be30210d454a024313179f32cee3255da26579d4"
+            assert [p["max_output_tokens"] for p in conditions["model_profiles"]] == [4096, 4096]
+
+    task = next(iter(tasks.values()))
+    gateway = gateway_factory(task, "single")
+    explicit = {"benchmark-main": None, "benchmark-review": 128}
+    custom = pair_conditions(task, gateway, isolation, profile_output_limits=explicit)
+    assert {p["profile_id"]: p["max_output_tokens"] for p in custom["model_profiles"]} == explicit
+    assert custom["routing_sha256"] == "fb1a09edb83068786acc07a9c2676d1e9ea43f103eeb7c2e072fbb24335226f1"
+    for invalid in ({"benchmark-review": 128}, {**explicit, "benchmark-review": False}):
+        with pytest.raises(ValueError, match="every profile"):
+            pair_conditions(task, gateway, isolation, profile_output_limits=invalid)
 
 
 @pytest.mark.asyncio

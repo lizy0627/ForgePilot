@@ -117,7 +117,7 @@ async def service_for(root, tmp_path, *, provider=None, workspace_backend=None):
     repository = await Repository.open(str(root), rg_executable="rg", git_executable="git")
     provider = provider or AnalysisProvider(root)
     configuration = ModelConfiguration(profiles=(ModelProfile(profile_id="fake", base_url="https://offline.test/v1",
-        api_key_ref="env:FORGEPILOT_API_KEY", model="fake-model", family="fake", max_output_tokens=1024),),
+        api_key_ref="env:FORGEPILOT_API_KEY", model="fake-model", family="fake"),),
         routes=(ModelRoute(route_id="orchestration", primary="fake"), ModelRoute(route_id="analysis", primary="fake")),
         enforce_review_family_separation=False)
     gateway = ModelGateway(configuration, secret_resolver=lambda _: "fake-only-key", provider_factory=lambda *_: provider)

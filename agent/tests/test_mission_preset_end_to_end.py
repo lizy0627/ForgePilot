@@ -52,7 +52,7 @@ async def test_reviewed_selected_source_and_presets_share_one_baseline(tmp_path,
     providers = {**case.providers, "analysis": AnalysisProvider(case)}
     config = ModelConfiguration(profiles=(*base.profiles, ModelProfile(profile_id="analysis",
         base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY", model="fake-analysis",
-        family="analyst", max_output_tokens=2048)), routes=(*base.routes,
+        family="analyst")), routes=(*base.routes,
         ModelRoute(route_id="analysis", primary="analysis"), ModelRoute(route_id="orchestration", primary="analysis")))
     gateway = ModelGateway(config, secret_resolver=lambda _: "offline-only",
         provider_factory=lambda profile, _: providers[profile.profile_id])

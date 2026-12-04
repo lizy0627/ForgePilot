@@ -1,6 +1,5 @@
 """Offline tests at the actual campaign CLI / paid entry boundary."""
 import json
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -71,8 +70,10 @@ def fixture_inputs(campaign):
     inputs = make_fixture(campaign)
     summary = json.loads((campaign / "summary.json").read_bytes())
     config = mock_model_configuration()
-    summary["model_configuration_sha256"] = hashlib.sha256(config.model_dump_json().encode()).hexdigest()
-    summary["models"] = [{"profile": p.profile_id, "model": p.model, "family": p.family} for p in config.profiles]
+    # Frozen digest from the original campaign's ModelConfiguration.model_dump_json().
+    summary["model_configuration_sha256"] = "78c991f8207b0a54f29f8e0e35f0383b0a04d37b22205eb0bf807a82a3484ccf"
+    summary["models"] = [{"profile": p.profile_id, "model": p.model, "family": p.family}
+                         for p in config.configuration.profiles]
     acceptance.save(campaign / "summary.json", summary)
     return inputs
 
@@ -89,8 +90,9 @@ def offline_configuration(monkeypatch, campaign, *, revision="2" * 64):
     monkeypatch.setattr(acceptance, "configuration_revision", lambda path: revision)
 
 
-async def single_sample_call(config, key, ledger, label):
-    async with acceptance.gateway(config, key, ledger, label, verify_usage=True) as models:
+async def single_sample_call(settings, key, ledger, label):
+    async with acceptance.gateway(settings.configuration, key, ledger, label,
+                                  output_limits=dict.fromkeys(settings.output_limits), verify_usage=True) as models:
         response = await models.for_route("chat").chat([{"role": "user", "content": label}])
         assert response.message.content == "OK"
     attempt, = ledger.wire_attempts(label)

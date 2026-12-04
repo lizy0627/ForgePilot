@@ -1,6 +1,29 @@
-"""Verify the post-fix preflight report against independent HTTP ledger observations."""
+"""Frozen paid-campaign settings and verification of independent wire observations."""
+from dataclasses import dataclass
+from hashlib import sha256
 import json
 from math import isfinite
+
+from pydantic_core import to_json
+
+from forgepilot.models.profiles import ModelConfiguration, legacy_configuration_payload, parse_model_configuration
+
+
+@dataclass(frozen=True)
+class CampaignModels:
+    configuration: ModelConfiguration
+    output_limits: dict[str, int | None]
+
+    @classmethod
+    def from_json(cls, raw):
+        configuration, legacy_fields = parse_model_configuration(raw)
+        # The paid v1 protocol assigned 12000 only to an absent field.
+        return cls(configuration, {p.profile_id: legacy_fields.get(p.profile_id, 12_000)
+                                   for p in configuration.profiles})
+
+    def configuration_sha256(self):
+        # The original ledger hashed model_dump_json(), including field order.
+        return sha256(to_json(legacy_configuration_payload(self.configuration, self.output_limits))).hexdigest()
 
 
 def total_output_parameter(model):

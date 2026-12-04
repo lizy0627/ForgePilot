@@ -18,7 +18,7 @@ from forgepilot.agents.registry import AgentRegistry
 from forgepilot.artifacts.canonical import content_sha256
 from forgepilot.changes import ChangeSet
 from forgepilot.models.gateway import ModelGateway
-from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
+from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute, legacy_configuration_payload
 from forgepilot.orchestration.graph import validate_graph
 from forgepilot.orchestration.models import NodeStatus
 from forgepilot.orchestration.workspace import StrictFakeWorkspaceBackend, WorkspaceSnapshot
@@ -36,6 +36,7 @@ from .reviewed_qt_skill import publish_qt_skill
 ANALYST_STAGES = ("root_cause_analysis", "impact_test_analysis")
 WRITE_TOOL_LIMIT = 8
 ARM_TIMEOUT = 600
+SCRIPT_OUTPUT_LIMITS = {"script": 2048}
 
 
 def locked_spec(case):
@@ -57,8 +58,8 @@ def locked_spec(case):
 
 def offline_config():
     return ModelConfiguration(profiles=(ModelProfile(profile_id="script", model="fixed-qt-analysts-v1",
-        family="offline", base_url="http://127.0.0.1:1/v1", api_key_ref="env:UNUSED_OFFLINE",
-        max_output_tokens=2048),), routes=tuple(ModelRoute(route_id=route, primary="script")
+        family="offline", base_url="http://127.0.0.1:1/v1", api_key_ref="env:UNUSED_OFFLINE"),),
+        routes=tuple(ModelRoute(route_id=route, primary="script")
         for route in ("analysis", "orchestration")), enforce_review_family_separation=False)
 
 
@@ -237,7 +238,8 @@ async def run_campaign(cases, validator, output, repetitions=3, jobs=1):
         relevant_agents = ("root-cause-analyst.v1", "impact-test-analyst.v1", "orchestrator.v1")
         registry = AgentRegistry()
         common = {
-            "model": offline_config().model_dump(mode="json"), "topology": "locked-analysis-multi+scripted-writer",
+            "model": legacy_configuration_payload(offline_config(), SCRIPT_OUTPUT_LIMITS),
+            "topology": "locked-analysis-multi+scripted-writer",
             "checkpoint_backend": "StrictFakeWorkspaceBackend (read-only analysis)",
             "budget": {"paid_tokens": 0, "arm_timeout_seconds": ARM_TIMEOUT, "writer_tools": WRITE_TOOL_LIMIT,
                        "repair_rounds": 0, "analysis": {k: registry.get(k).limits.model_dump() for k in relevant_agents}},

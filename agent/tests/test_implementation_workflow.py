@@ -163,7 +163,7 @@ async def make_case(tmp_path, committed_repo, git_exe, responses=(), *, provider
     provider = provider or ImplementationProvider(responses)
     configuration = ModelConfiguration(
         profiles=(ModelProfile(profile_id="fake", base_url="https://offline.test/v1",
-            api_key_ref="env:FORGEPILOT_API_KEY", model="fake-implementation", family="fake", max_output_tokens=1024),),
+            api_key_ref="env:FORGEPILOT_API_KEY", model="fake-implementation", family="fake"),),
         routes=(ModelRoute(route_id="implementation", primary="fake"),),
         enforce_review_family_separation=False)
     gateway = ModelGateway(configuration, secret_resolver=lambda _: "fake-only-key",

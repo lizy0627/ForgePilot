@@ -18,6 +18,7 @@ from ..artifacts.validation import create_artifact, validate_review_coverage
 from ..errors import ForgePilotError, node_failure_reason
 from ..models.accounting import ModelBudget
 from ..models.errors import category_of
+from ..models.profiles import legacy_configuration_payload
 from ..orchestration.models import (EdgeCondition, EdgeDefinition, FailureKind, GraphDefinition, NodeMetrics,
                                     NodeDefinition, NodeResult, NodeStatus, NodeType, _plain_json)
 from ..repair import MAX_REPAIR_ROUNDS
@@ -70,7 +71,9 @@ class DeliveryWorkflow(ImplementationService):
 
     def _execution_graph(self, tools):
         version = 2
-        settings = {"model_configuration_hash": content_sha256(self.gateway.router.configuration)}
+        # Existing approvals bind the canonical v1 representation (including null limits).
+        settings = {"model_configuration_hash": content_sha256(legacy_configuration_payload(
+            self.gateway.router.configuration, self.gateway.output_limits))}
         if getattr(self, "mission_source_baseline", None) is not None:
             version = 3
             settings["source_baseline_hash"] = content_sha256(self.mission_source_baseline)

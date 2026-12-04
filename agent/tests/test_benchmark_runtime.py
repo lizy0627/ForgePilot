@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
@@ -13,9 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from forgepilot_eval.manifest import load_tasks, verify_real_lock
 from forgepilot_eval.campaign_budget import BudgetPlan, SharedTokenBudget
 from forgepilot_eval.runner import (Benchmark, BudgetedModel, TokenBudget, main,
-    approve, benchmark_model_configuration, comparison_lock, empty_row,
+    approve, benchmark_model_configuration, benchmark_profile_limits, comparison_lock, empty_row,
     model_routing_lock, parser, verify_ab_pair)
 from forgepilot.security import Redactor
+from forgepilot.llm import OpenAICompatibleClient
 from test_build import build_config
 
 
@@ -44,9 +46,8 @@ class _PaidStub:
         self.usages = iter(usages)
         self.calls = 0
         self.redactor = Redactor()
-        self.max_output_tokens = None
 
-    async def chat(self, messages, tools=None):
+    async def chat(self, messages, tools=None, *, max_output_tokens):
         self.calls += 1
         usage = next(self.usages)
         if isinstance(usage, BaseException):
@@ -55,6 +56,25 @@ class _PaidStub:
 
     async def aclose(self):
         pass
+
+
+@pytest.mark.asyncio
+async def test_benchmark_wire_ceiling_and_remaining_campaign_budget():
+    limits = []
+    def respond(request):
+        limits.append(json.loads(request.content)["max_tokens"])
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": "ok"}}], "usage": {"total_tokens": 2500}})
+
+    async with OpenAICompatibleClient("https://fixture.invalid/v1", "offline", "test",
+                                      transport=httpx.MockTransport(respond)) as client:
+        model = BudgetedModel(client, TokenBudget(5000), 10000)
+        await model.chat([])
+        await model.chat([])
+        with pytest.raises(ValueError, match="exhausted"):
+            await model.chat([])
+    assert limits == [4096, 2500]
+    assert model.campaign.spent == model.run.spent == 5000
 
 
 @pytest.mark.asyncio
@@ -176,7 +196,14 @@ def test_real_comparison_lock_binds_locked_tasks_and_source_without_credentials(
     assert "https://fixture.invalid/v1" not in serialized
 
 
-def test_formal_model_routing_is_identical_for_both_arms_and_keeps_review_independent(monkeypatch):
+@pytest.mark.parametrize("run_limit,routing_hash,profile_hash", [
+    (20000, "94a98ecc039caa54e3a378ff09c7081d3bfb850011a496eaf689233c561f39fe",
+     "c23816cc5367b112f7574949a13fcbcec24267f89999e238c3dc30b4774569c0"),
+    (512, "bd70c90de4c5d0aee5d52dd8ce7cc1884b94316f4fd2c34c1c32764c3bb9aa4e",
+     "c6f061363407e7eb1933ba4151bf3ea0071bec5c154106fc00f89d17686edd2c"),
+])
+def test_formal_model_routing_is_identical_for_both_arms_and_keeps_review_independent(
+        monkeypatch, run_limit, routing_hash, profile_hash):
     monkeypatch.setenv("FORGEPILOT_BASE_URL", "https://fixture.invalid/v1")
     monkeypatch.setenv("FORGEPILOT_API_KEY", "sk-fixture-secret-never-serialized")
     monkeypatch.setenv("FORGEPILOT_REVIEW_MODEL", "review-model")
@@ -184,8 +211,10 @@ def test_formal_model_routing_is_identical_for_both_arms_and_keeps_review_indepe
     monkeypatch.setenv("FORGEPILOT_REVIEW_MODEL_FAMILY", "review-family")
     args = parser().parse_args(["--mode", "real", "--dataset", "real",
                                 "--max-total-tokens", "100000"])
+    args.max_tokens_per_run = run_limit
     configuration = benchmark_model_configuration(args, "main-model")
-    routes = model_routing_lock(configuration)
+    assert "max_output_tokens" not in configuration.model_dump_json()
+    routes = model_routing_lock(configuration, output_limits=benchmark_profile_limits(configuration, run_limit))
     assert {item["route_id"] for item in routes["routes"]} == {
         "task", "orchestration", "analysis", "implementation", "review", "repair"}
     assert routes["profiles"][0]["model"] == "main-model"
@@ -198,7 +227,8 @@ def test_formal_model_routing_is_identical_for_both_arms_and_keeps_review_indepe
     multi = comparison_lock(tasks, {}, args, environment, "main-model")
     assert single == multi
     assert single["configuration"]["model_routing"] == routes
-    assert len(single["configuration"]["model_routing_sha256"]) == 64
+    assert single["configuration"]["model_routing_sha256"] == routing_hash
+    assert single["configuration"]["model_profile_sha256"] == profile_hash
     serialized = json.dumps(single)
     assert "sk-fixture-secret" not in serialized
     assert "https://fixture.invalid/v1" not in serialized

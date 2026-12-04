@@ -143,7 +143,7 @@ class MissionToolsCase:
         self.provider = ToolsProvider()
         configuration = ModelConfiguration(profiles=tuple(ModelProfile(profile_id=name,
             base_url="http://127.0.0.1:1/v1", model=f"offline-{name}", family=name,
-            api_key_ref="env:FORGEPILOT_API_KEY", max_output_tokens=1024) for name in ("writer", "reviewer")),
+            api_key_ref="env:FORGEPILOT_API_KEY") for name in ("writer", "reviewer")),
             routes=tuple(ModelRoute(route_id=name, primary="reviewer" if name == "review" else "writer")
                 for name in ("task", "chat", "summary", "orchestration", "analysis", "implementation", "review", "repair")))
         self.gateway = ModelGateway(configuration, secret_resolver=lambda _: "offline-fixture-key",

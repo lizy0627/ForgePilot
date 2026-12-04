@@ -29,7 +29,7 @@ import httpx
 from acceptance_budget import BudgetTransport, RequestBudget
 from acceptance_reconciliation import runtime_identity
 from acceptance_recovery import capture_stop, materialize_recovery, open_continuation, provider_contract_failure
-from acceptance_revalidation import verify_revalidation
+from acceptance_revalidation import CampaignModels, verify_revalidation
 from forgepilot.api import create_app
 from forgepilot.desktop_configuration import (
     ConfigurationLock, configuration_revision, load_configuration, load_embedding_key, load_saved_key,
@@ -38,7 +38,7 @@ from forgepilot.errors import ForgePilotError
 from forgepilot.mission_factory import MissionDependencies, build_mission_workflow
 from forgepilot.models.accounting import Accounting, ModelBudget
 from forgepilot.models.gateway import ModelGateway
-from forgepilot.models.profiles import ModelConfiguration, ModelRoute, SecretResolver
+from forgepilot.models.profiles import ModelRoute, SecretResolver
 from forgepilot.presets import BuildConfig
 from forgepilot.process import executable
 from forgepilot.rag.embedding import OpenAICompatibleEmbeddingProvider
@@ -102,25 +102,14 @@ def saved_configuration():
     args = data["server_args"]
     if "--model-config" not in args:
         raise ValueError("Acceptance requires existing complete trusted Mission model routes")
-    configuration = ModelConfiguration.from_json(Path(args[args.index("--model-config") + 1]).read_bytes(),
-                                                 preserve_output_limits=True)
+    settings = CampaignModels.from_json(Path(args[args.index("--model-config") + 1]).read_bytes())
     # Enforce existing role/family checks before a paid request.
     from forgepilot.agents.registry import AgentRegistry
-    AgentRegistry(router=configuration.router())
-    return path, configuration
+    AgentRegistry(router=settings.configuration.router())
+    return path, settings
 
 
-def profile_limits(configuration):
-    return {p.profile_id: p.max_output_tokens for p in configuration.profiles}
-
-
-def gateway(configuration, key, ledger, label, *, probe_output_limit=None, verify_usage=False):
-    if probe_output_limit is not None or not ledger.enforce_limit:
-        # The probe specifies its frozen limit. Samples use the provider default
-        # even when the archived configuration used for identity contains a limit.
-        configuration = configuration.model_copy(update={"profiles": tuple(
-            profile.model_copy(update={"max_output_tokens": probe_output_limit})
-            for profile in configuration.profiles)})
+def gateway(configuration, key, ledger, label, *, output_limits, verify_usage=False):
     def transport(profile):
         host = urlsplit(profile.base_url).hostname or ""
         from acceptance_revalidation import total_output_parameter
@@ -133,19 +122,22 @@ def gateway(configuration, key, ledger, label, *, probe_output_limit=None, verif
             raise ForgePilotError("llm_budget", "Acceptance has no verified total-output bound for this provider/model")
         return BudgetTransport(ledger, lambda: label, total_output_parameter=parameter, verify_usage=verify_usage,
                                expected_model=profile.model, api_root=profile.base_url, request_kind="chat",
-                               output_ceiling=profile.max_output_tokens)
+                               output_ceiling=output_limits[profile.profile_id])
     return ModelGateway(configuration, secret_resolver=SecretResolver(environment={**os.environ, "FORGEPILOT_API_KEY": key}),
-                        transport_factory=transport,
+                        output_limits=output_limits, transport_factory=transport,
                         accounting=Accounting(max_records=4096))
 
 
-async def run_revalidation(config_path, configuration, key, ledger, *, label, identity):
+async def run_revalidation(config_path, settings, key, ledger, *, label, identity):
     from acceptance_revalidation import verify_probe
 
+    configuration = settings.configuration
     configured = label == "revalidation-configured"
     if label not in {"revalidation", "revalidation-configured"} or any(
             r["label"] == label for r in ledger.snapshot()["requests"]):
         raise ValueError("Revalidation requires its unused campaign label")
+    limits = settings.output_limits if configured else {
+        name: min(1024, limit or 1024) for name, limit in settings.output_limits.items()}
     started = monotonic()
     checks = []
     result = {"run": label, "status": "failed", "identity": identity, "checks": checks,
@@ -172,9 +164,7 @@ async def run_revalidation(config_path, configuration, key, ledger, *, label, id
                 raise ForgePilotError("acceptance_config_drift", "Launcher changed during credential capture")
             planned.append(("embedding", None, "C++ boundary check"))
         for name, profile, prompt in planned:
-            output_limit = None
-            if profile:
-                output_limit = profile.max_output_tokens if configured else min(1024, profile.max_output_tokens or 1024)
+            output_limit = limits[profile.profile_id] if profile else None
             check = {"name": name, "kind": "chat" if profile else "embedding", "status": "failed",
                      "model": profile.model if profile else fields["embedding_model"],
                      "profile": profile.profile_id if profile else None,
@@ -183,7 +173,7 @@ async def run_revalidation(config_path, configuration, key, ledger, *, label, id
             if profile:
                 route = ModelRoute(route_id="connection-check", primary=profile.profile_id)
                 config = configuration.model_copy(update={"routes": (route,), "enforce_review_family_separation": False})
-                async with gateway(config, key, ledger, label, probe_output_limit=output_limit, verify_usage=True) as models:
+                async with gateway(config, key, ledger, label, output_limits=limits, verify_usage=True) as models:
                     client = models.for_route(route.route_id, budget=ModelBudget(max_model_calls=1))
                     reply = await client.chat([{"role": "user", "content": prompt}])
                     content = (reply.message.content or "").strip()
@@ -224,7 +214,7 @@ async def run_revalidation(config_path, configuration, key, ledger, *, label, id
         try:
             verify_revalidation(result, attempts, [{"profile": p.profile_id, "model": p.model}
                                                     for p in configuration.profiles],
-                                configured_limits=profile_limits(configuration) if configured else None)
+                                configured_limits=settings.output_limits if configured else None)
         except ValueError:
             result.update(status="failed", first_failure_reason="revalidation_evidence",
                           final_stop_reason="revalidation_evidence")
@@ -289,7 +279,7 @@ def sample_failure_reasons(result, wire_attempts=()):
     return first or (errors[0] if errors else stop), stop
 
 
-async def run_sample(task, repeat, configuration, key, ledger, output, *, identity, retest_of=None):
+async def run_sample(task, repeat, settings, key, ledger, output, *, identity, retest_of=None):
     if task not in TASKS or type(repeat) is not int or not 1 <= repeat <= 3:
         raise ValueError("Sample must match a fixed task and round")
     slot = f"{task['id']}-r{repeat}"
@@ -323,7 +313,7 @@ async def run_sample(task, repeat, configuration, key, ledger, output, *, identi
     result["run"] = label
     started = monotonic()
     try:
-        await _run_sample_workflow(task, configuration, key, ledger, evidence, result)
+        await _run_sample_workflow(task, settings, key, ledger, evidence, result)
     except asyncio.CancelledError:
         result.update(status="cancelled", reason="cancelled")
         raise
@@ -344,14 +334,17 @@ async def run_sample(task, repeat, configuration, key, ledger, output, *, identi
     return result
 
 
-async def _run_sample_workflow(task, configuration, key, ledger, evidence, result):
+async def _run_sample_workflow(task, settings, key, ledger, evidence, result):
     root, source, oracle, head, git = fixture(task)
     result.update(fixture_root=str(root), source_head=head)
     before = {p.relative_to(source).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in source.rglob("*") if p.is_file() and ".git" not in p.parts}
     result["source_files_sha256"] = before
     result["source_status_before"] = git("status", "--porcelain")
-    models = gateway(configuration, key, ledger, result["run"], verify_usage=True)
+    configuration = settings.configuration
+    # Post-recovery samples use provider defaults. Bounded campaigns keep their frozen limits.
+    limits = settings.output_limits if ledger.enforce_limit else dict.fromkeys(settings.output_limits)
+    models = gateway(configuration, key, ledger, result["run"], output_limits=limits, verify_usage=True)
     store = SqliteEventStore(root / "mission.sqlite3", artifact_root=root / "a", redactor=models.redactor)
     workflows = []
     build = BuildConfig(cmake=executable(None, "cmake"), ctest=executable(None, "ctest"),
@@ -529,7 +522,7 @@ async def execute(output, *, revalidate_only=False, retest=None):
             raise ValueError("Unexpected linked campaign writer lock")
         with writer:
             previous, progress = open_continuation(
-                output, ledger, identity, configured_limits=lambda: profile_limits(saved_configuration()[1]))
+                output, ledger, identity, configured_limits=lambda: saved_configuration()[1].output_limits)
             failed_slot = previous["failed_slot"]
             if retest is not None and retest != failed_slot:
                 raise ValueError("Retest must identify the original failed slot")
@@ -543,8 +536,9 @@ async def execute(output, *, revalidate_only=False, retest=None):
 
 
 async def _execute_available(output, ledger, previous, progress, runtime, *, failed_slot, revalidate_only, retest):
-    config_path, configuration = saved_configuration()
-    identity = {"model_configuration_sha256": hashlib.sha256(configuration.model_dump_json().encode()).hexdigest(),
+    config_path, settings = saved_configuration()
+    configuration = settings.configuration
+    identity = {"model_configuration_sha256": settings.configuration_sha256(),
                 "launcher_revision": configuration_revision(config_path)}
     models = [{"profile": p.profile_id, "model": p.model, "family": p.family} for p in configuration.profiles]
     if any(previous.get(name) != value for name, value in identity.items()) or previous["models"] != models:
@@ -575,13 +569,13 @@ async def _execute_available(output, ledger, previous, progress, runtime, *, fai
         label = previous.get("revalidation_label", "revalidation")
         directory = output / label
         directory.mkdir()
-        result = await run_revalidation(config_path, configuration, key, ledger, label=label, identity=identity)
+        result = await run_revalidation(config_path, settings, key, ledger, label=label, identity=identity)
         if result["status"] == "passed":
             old_preflight = json.loads((output / "preflight.json").read_bytes())
             try:
                 verify_revalidation(result, ledger.wire_attempts(label), previous["models"],
                                     require_embedding=old_preflight.get("embedding") == "passed",
-                                    configured_limits=profile_limits(configuration) if label == "revalidation-configured" else None)
+                                    configured_limits=settings.output_limits if label == "revalidation-configured" else None)
             except ValueError:
                 result.update(status="failed", first_failure_reason="invalid_revalidation_evidence",
                               final_stop_reason="invalid_revalidation_evidence")
@@ -599,7 +593,7 @@ async def _execute_available(output, ledger, previous, progress, runtime, *, fai
         task = next(t for t in TASKS if failed_slot.rsplit("-r", 1)[0] == t["id"])
         repeat = int(failed_slot.rsplit("-r", 1)[1])
         retest_identity = {**identity, "original_result_sha256": previous["original_result_sha256"]}
-        result = await run_sample(task, repeat, configuration, key, ledger, output,
+        result = await run_sample(task, repeat, settings, key, ledger, output,
                                   identity=retest_identity, retest_of=original["run"])
         summary["retest"] = result
         stop = provider_contract_failure(result)
@@ -615,7 +609,7 @@ async def _execute_available(output, ledger, previous, progress, runtime, *, fai
             if (output / label).exists():
                 raise ValueError("An incomplete run directory requires inspection; never overwrite paid evidence")
             print("RUN", task["id"], repeat, flush=True)
-            result = await run_sample(task, repeat, configuration, key, ledger, output, identity=identity)
+            result = await run_sample(task, repeat, settings, key, ledger, output, identity=identity)
             runs.append(result)
             stop = provider_contract_failure(result)
             if stop:

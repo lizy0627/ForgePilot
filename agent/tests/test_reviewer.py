@@ -67,8 +67,7 @@ class Provider:
 
 def gateway_for(provider, *, repair_family="writer", same_family=False, enforce=True):
     profiles = tuple(ModelProfile(profile_id=name, base_url="https://offline.test/v1",
-        api_key_ref="env:FORGEPILOT_API_KEY", model="fake-" + name, family=family,
-        max_output_tokens=1024) for name, family in (
+        api_key_ref="env:FORGEPILOT_API_KEY", model="fake-" + name, family=family) for name, family in (
             ("writer", "writer"), ("reviewer", "writer" if same_family else "reviewer"),
             ("repairer", repair_family)))
     configuration = ModelConfiguration(profiles=profiles, routes=(

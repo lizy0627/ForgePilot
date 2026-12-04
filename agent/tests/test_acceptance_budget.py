@@ -187,11 +187,11 @@ async def test_gateway_fallback_attempts_and_accounting_use_the_same_ledger(tmp_
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"},
             "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9}})
     config = ModelConfiguration(profiles=tuple(ModelProfile(profile_id=name, model=name, family=name,
-        base_url="https://example.invalid/v1", api_key_ref="env:FIXTURE_KEY", max_output_tokens=32)
+        base_url="https://example.invalid/v1", api_key_ref="env:FIXTURE_KEY")
         for name in ("primary", "fallback")), routes=(ModelRoute(route_id="chat", primary="primary", fallback="fallback"),),
         enforce_review_family_separation=False)
     try:
-        async with ModelGateway(config, secret_resolver=lambda _: "offline-key",
+        async with ModelGateway(config, output_limits={"primary": 32, "fallback": 32}, secret_resolver=lambda _: "offline-key",
                 transport_factory=lambda _: BudgetTransport(ledger, lambda: "fallback", httpx.MockTransport(respond))) as gateway:
             reply = await gateway.for_route("chat").chat([{"role": "user", "content": "offline"}])
             assert reply.message.content == "OK"

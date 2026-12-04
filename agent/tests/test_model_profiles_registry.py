@@ -12,7 +12,7 @@ from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRo
 def profile(name="primary", family="family-a", **changes):
     values = dict(profile_id=name, provider="openai-compatible", base_url="https://model.test/v1",
                   api_key_ref="env:FORGEPILOT_API_KEY", model="configured-model", family=family,
-                  timeout_seconds=30, max_output_tokens=4096, temperature=0.2)
+                  timeout_seconds=30, temperature=0.2)
     values.update(changes)
     return ModelProfile(**values)
 
@@ -31,8 +31,8 @@ def test_profile_roundtrip_and_role_route_override(tmp_path):
     path = tmp_path / "models.json"
     path.write_text(config.model_dump_json(), encoding="utf-8")
     loaded = ModelConfiguration.load(path)
-    assert all(p.max_output_tokens is None for p in loaded.profiles)
-    assert ModelConfiguration.load(path, preserve_output_limits=True) == config
+    assert loaded == config
+    assert "max_output_tokens" not in config.model_dump_json()
     assert loaded.router().resolve("analysis", "root_cause_analyst").primary.profile_id == "primary"
     assert loaded.router().resolve("analysis", "impact_test_analyst").primary.profile_id == "fallback"
     with pytest.raises(ForgePilotError, match="No model route"):
@@ -47,7 +47,7 @@ def test_profile_roundtrip_and_role_route_override(tmp_path):
     {"base_url": "file:///secrets"}, {"base_url": "https://model.test/#raw-secret"},
     {"provider": "python-plugin"}, {"temperature": float("nan")},
     {"temperature": 2.1}, {"timeout_seconds": 0}, {"timeout_seconds": 601},
-    {"timeout_seconds": True}, {"max_output_tokens": 0}, {"max_output_tokens": True},
+    {"timeout_seconds": True}, {"max_output_tokens": 4096},
     {"model": "bad\nmodel"}, {"family": ""}, {"supports_tool_calling": "true"},
 ])
 def test_profile_rejects_credentials_and_invalid_settings(changes):
@@ -56,20 +56,24 @@ def test_profile_rejects_credentials_and_invalid_settings(changes):
     assert "raw-secret" not in str(caught.value)
 
 
-@pytest.mark.parametrize("legacy", [4096, 8192, None])
+@pytest.mark.parametrize("legacy", [{}, {"max_output_tokens": None}, {"max_output_tokens": 4096}])
 def test_loading_legacy_profiles_removes_output_ceiling_without_changing_file(tmp_path, legacy):
-    item = profile().model_dump()
-    if legacy is None:
-        del item["max_output_tokens"]
-    else:
-        item["max_output_tokens"] = legacy
+    item = profile().model_dump() | legacy
     data = json.dumps({"profiles": [item], "routes": [{"route_id": "chat", "primary": "primary"}]}).encode()
     path = tmp_path / "models.json"
     path.write_bytes(data)
-    assert ModelConfiguration.load(path).profile("primary").max_output_tokens is None
-    assert ModelConfiguration.load(path, preserve_output_limits=True).profile("primary").max_output_tokens == (
-        legacy if legacy is not None else 12_000)
+    loaded = ModelConfiguration.load(path)
+    assert loaded.profile("primary") == profile()
+    assert "max_output_tokens" not in loaded.model_dump_json()
     assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("invalid", [0, -1, True, 1.5, "4096"])
+def test_old_output_limit_still_requires_positive_integer_or_null(invalid):
+    item = profile().model_dump() | {"max_output_tokens": invalid}
+    raw = json.dumps({"profiles": [item], "routes": [{"route_id": "chat", "primary": "primary"}]})
+    with pytest.raises(ForgePilotError, match="llm_config"):
+        ModelConfiguration.from_json(raw)
 
 
 def test_config_loader_safe_errors_duplicate_ids_and_unknown_profiles():

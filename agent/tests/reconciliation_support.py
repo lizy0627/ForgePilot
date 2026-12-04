@@ -6,15 +6,17 @@ from pathlib import Path
 
 
 def mock_model_configuration():
+    from acceptance_revalidation import CampaignModels
     from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
 
     profiles = tuple(ModelProfile(
         profile_id=name, model=model, family=name, api_key_ref="env:FORGEPILOT_API_KEY",
-        base_url="https://ark.cn-beijing.volces.com/api/v3", max_output_tokens=32,
+        base_url="https://ark.cn-beijing.volces.com/api/v3",
     ) for name, model in (("ark", "doubao-seed-2-1-lite-fixture"), ("ds", "deepseek-v4-1-fixture")))
-    return ModelConfiguration(profiles=profiles, routes=(
+    configuration = ModelConfiguration(profiles=profiles, routes=(
         ModelRoute(route_id="chat", primary="ark", fallback="ds"), ModelRoute(route_id="summary", primary="ds"),
     ))
+    return CampaignModels(configuration, {p.profile_id: 32 for p in profiles})
 
 
 def mock_revalidation_network(monkeypatch):

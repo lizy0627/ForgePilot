@@ -11,9 +11,11 @@ import json
 from pathlib import Path
 
 from forgepilot.artifacts.canonical import content_sha256
+from forgepilot.models.profiles import legacy_configuration_payload
 
 from .manifest import DATA_ROOT, asset, verify_real_lock
 from .real_adapter import assert_paired_arms, prepare_locked_arm, run_offline_locked_arm, validate_fair_gateway_routes
+from .runner import benchmark_profile_limits
 
 
 def _digest(value):
@@ -27,7 +29,7 @@ def _save(path, value):
 
 
 def pair_conditions(task, gateway, isolation, *, max_tokens_per_run=20000,
-                    task_timeout=900, llm_timeout=60):
+                    task_timeout=900, llm_timeout=60, profile_output_limits=None):
     """Capture all inputs that must stay equal while topology changes."""
     primary = validate_fair_gateway_routes(gateway.router.configuration)
     if not 1 <= max_tokens_per_run <= 1_000_000 or not 0 < task_timeout <= 7200:
@@ -35,10 +37,13 @@ def pair_conditions(task, gateway, isolation, *, max_tokens_per_run=20000,
     if not 0 < llm_timeout <= 600:
         raise ValueError("Invalid shared model timeout")
     routing = gateway.router.configuration
+    # This harness only runs scripted providers. Record the benchmark's
+    # nominal per-request ceiling for the historical paired-evidence format.
+    output_limits = benchmark_profile_limits(routing, max_tokens_per_run, profile_output_limits)
     profiles = sorted(({
         "profile_id": p.profile_id, "model": p.model, "family": p.family,
         "endpoint_sha256": hashlib.sha256(p.base_url.encode()).hexdigest(),
-        "max_output_tokens": p.max_output_tokens,
+        "max_output_tokens": output_limits[p.profile_id],
         "timeout_seconds": p.timeout_seconds,
     } for p in routing.profiles), key=lambda p: p["profile_id"])
     tools = {name: {"path": str(getattr(isolation, name)),
@@ -51,7 +56,7 @@ def pair_conditions(task, gateway, isolation, *, max_tokens_per_run=20000,
         "validation_sha256": content_sha256(task.task_spec.validation_commands),
         "oracle_sha256": hashlib.sha256(oracle.read_bytes()).hexdigest(),
         "model_profiles": profiles, "primary_profile_id": primary,
-        "routing_sha256": content_sha256(routing.model_dump(mode="json")),
+        "routing_sha256": content_sha256(legacy_configuration_payload(routing, output_limits)),
         "tools": tools, "max_tokens_per_run": max_tokens_per_run,
         "task_timeout": task_timeout, "llm_timeout": llm_timeout,
         "approval": "locked_manifest_exact_named_tests_then_plan_review",
@@ -61,7 +66,7 @@ def pair_conditions(task, gateway, isolation, *, max_tokens_per_run=20000,
 
 async def run_fake_pairs(output, *, gateway_factory, isolation, git="git", rg="rg",
                          max_tokens_per_run=20000, task_timeout=900, llm_timeout=60,
-                         prepare=prepare_locked_arm, execute=run_offline_locked_arm):
+                         profile_output_limits=None, prepare=prepare_locked_arm, execute=run_offline_locked_arm):
     """Run every locked task in both arms and persist even failed/partial pairs.
 
     ``prepare`` and ``execute`` are injectable for deterministic harness tests;
@@ -118,7 +123,7 @@ async def run_fake_pairs(output, *, gateway_factory, isolation, git="git", rg="r
                         raise ValueError("Paired rehearsal requires a marked fake provider")
                     conditions = pair_conditions(task, gateway, isolation,
                         max_tokens_per_run=max_tokens_per_run, task_timeout=task_timeout,
-                        llm_timeout=llm_timeout)
+                        llm_timeout=llm_timeout, profile_output_limits=profile_output_limits)
                     digest = _digest(conditions)
                     arm_hash = digest
                     if condition_hash is not None and digest != condition_hash:

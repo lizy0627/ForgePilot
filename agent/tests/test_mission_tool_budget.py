@@ -76,8 +76,7 @@ async def test_streaming_requests_use_explicit_provider_limit_without_decrementi
         return httpx.Response(200, content=data.encode(), headers={"Content-Type": "text/event-stream"})
     budget = ModelBudget(max_output_tokens=1)
     config = configuration()
-    profile = config.profiles[0].model_copy(update={"max_output_tokens": 12_000})
-    async with ModelGateway(config.model_copy(update={"profiles": (profile,)}), secret_resolver=lambda _: "offline-key",
+    async with ModelGateway(config, output_limits={"offline": 12_000}, secret_resolver=lambda _: "offline-key",
             transport_factory=lambda _: httpx.MockTransport(handler)) as gateway:
         client = gateway.for_route("analysis", budget=budget)
         for _ in range(2):

@@ -13,13 +13,13 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 from acceptance_budget import BudgetTransport, RequestBudget
-from acceptance_revalidation import total_output_parameter
+from acceptance_revalidation import CampaignModels, total_output_parameter
 from forgepilot.agents.registry import AgentRegistry
 from forgepilot.desktop_configuration import default_config_path, read_config, read_configured_key
 from forgepilot.errors import ForgePilotError
 from forgepilot.mcp_tools.config import TAVILY_ENDPOINT
 from forgepilot.models.gateway import ModelGateway
-from forgepilot.models.profiles import ModelConfiguration, SecretResolver
+from forgepilot.models.profiles import SecretResolver
 from live_mission_functional import _save, run_mission
 
 
@@ -83,7 +83,7 @@ def prepare(args):
     if not 0 < args.model_tokens < 2**63 or not 0 < args.mcp_requests < 2**63 or args.max_output_tokens < 1:
         raise ValueError("Model and MCP limits must be positive")
     raw = args.model_config.read_bytes()
-    configuration = ModelConfiguration.from_json(raw, preserve_output_limits=True)
+    configuration = CampaignModels.from_json(raw).configuration
     configuration.router().resolve("chat")
     AgentRegistry(router=configuration.router())
     for profile in configuration.profiles:
@@ -121,16 +121,16 @@ def make_gateway(manifest, ledger, label, *, wire_factory=httpx.AsyncHTTPTranspo
     raw = Path(manifest["model_config"]).read_bytes()
     if sha256(raw).hexdigest() != manifest["model_config_sha256"]:
         raise ValueError("Model configuration changed since preparation")
-    config = ModelConfiguration.from_json(raw, preserve_output_limits=True)
+    models = CampaignModels.from_json(raw)
+    config = models.configuration
     cap = manifest["max_output_tokens"]
-    config = config.model_copy(update={"profiles": tuple(p.model_copy(update={
-        "max_output_tokens": min(p.max_output_tokens or cap, cap)}) for p in config.profiles)})
+    limits = {name: min(limit or cap, cap) for name, limit in models.output_limits.items()}
 
     def transport(profile):
         return ModelTransport(ledger, lambda: label,
             inner=wire_factory(proxy=manifest["proxy"], trust_env=False, retries=0),
             total_output_parameter=total_output_parameter(profile.model), verify_usage=True, expected_model=profile.model,
-            api_root=profile.base_url, request_kind="chat", output_ceiling=profile.max_output_tokens)
+            api_root=profile.base_url, request_kind="chat", output_ceiling=limits[profile.profile_id])
 
     environment = dict(os.environ)
     launcher = Path(manifest["launcher_config"])
@@ -141,7 +141,8 @@ def make_gateway(manifest, ledger, label, *, wire_factory=httpx.AsyncHTTPTranspo
         if any(httpx.URL(p.base_url) != endpoint for p in using_launcher_key):
             raise ValueError("Saved credential belongs to a different model endpoint")
         environment["FORGEPILOT_API_KEY"] = read_configured_key(launcher, saved)
-    return ModelGateway(config, transport_factory=transport, secret_resolver=SecretResolver(environment=environment))
+    return ModelGateway(config, output_limits=limits, transport_factory=transport,
+                        secret_resolver=SecretResolver(environment=environment))
 
 
 async def run(args):

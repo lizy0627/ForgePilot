@@ -109,11 +109,11 @@ async def test_frozen_v1_analysis_executes_the_51fcc9d_prompts_and_join(tmp_path
 def graph_workflow_factory(tmp_path):
     sessions = ExitStack()
 
-    def make(workflow_type, *, single_agent=False, frozen_selection=None):
+    def make(workflow_type, *, single_agent=False, frozen_selection=None, output_limits=None):
         events = SqliteEventStore(tmp_path / "frozen.sqlite3", artifact_root=tmp_path / "artifacts")
         sessions.callback(events.close)
         manager = WorkspaceManager(tmp_path / "workspace")
-        gateway = ModelGateway(configuration(), secret_resolver=lambda _: "offline")
+        gateway = ModelGateway(configuration(), secret_resolver=lambda _: "offline", output_limits=output_limits)
         kwargs = {"validator": SimpleNamespace(workspace=manager)} if workflow_type is DeliveryWorkflow else {}
         service = workflow_type(events, manager, gateway, single_agent=single_agent, **kwargs)
         if frozen_selection is not None:
@@ -124,6 +124,25 @@ def graph_workflow_factory(tmp_path):
 
     with sessions:
         yield make
+
+
+def test_reopening_paid_approval_verifies_each_historical_profile_limit(graph_workflow_factory):
+    limits = {"writer": 4096, "reviewer": None}
+    original = graph_workflow_factory(DeliveryWorkflow, output_limits=limits)
+    graph = original.graph()
+    legacy = configuration().model_dump(mode="json")
+    for profile in legacy["profiles"]:
+        profile["max_output_tokens"] = limits[profile["profile_id"]]
+    assert graph.node("execution_approval").settings["model_configuration_hash"] == content_sha256(legacy)
+    original.runner.store.create_run("frozen", validate_graph(graph))
+    original.events.close()
+
+    reopened = graph_workflow_factory(DeliveryWorkflow, output_limits=limits)
+    assert reopened.load_frozen_graph("frozen").definition_hash == graph.definition_hash
+    reopened.events.close()
+    changed = graph_workflow_factory(DeliveryWorkflow, output_limits={**limits, "writer": 8192})
+    with pytest.raises(ForgePilotError, match="Frozen delivery graph changed"):
+        changed.load_frozen_graph("frozen")
 
 
 def test_mixed_analysis_versions_cannot_resume_as_a_frozen_graph(graph_workflow_factory):

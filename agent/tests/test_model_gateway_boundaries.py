@@ -22,10 +22,10 @@ KEY = "offline-model-key-never-log"
 
 def configuration(*, fallback=False, route="chat"):
     profiles = [ModelProfile(profile_id="primary", base_url="https://fake.invalid/v1",
-        api_key_ref="env:FORGEPILOT_API_KEY", model="test-model", family="one", max_output_tokens=16)]
+        api_key_ref="env:FORGEPILOT_API_KEY", model="test-model", family="one")]
     if fallback:
         profiles.append(ModelProfile(profile_id="fallback", base_url="https://fake.invalid/v1",
-            api_key_ref="env:FORGEPILOT_API_KEY", model="second-model", family="two", max_output_tokens=16))
+            api_key_ref="env:FORGEPILOT_API_KEY", model="second-model", family="two"))
     return ModelConfiguration(profiles=profiles, routes=[ModelRoute(route_id=route, primary="primary",
         fallback="fallback" if fallback else None)])
 

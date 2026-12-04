@@ -28,7 +28,7 @@ async def test_corrected_retest_exports_validated_patch_without_replacing_failur
         profiles=tuple(ModelProfile(
             profile_id=name, base_url="https://ark.cn-beijing.volces.com/api/v3", api_key_ref="env:FORGEPILOT_API_KEY",
             model=("doubao-seed-2-1-" if name == "review" else "deepseek-v4-1-") + name,
-            family="reviewer" if name == "review" else "writer", max_output_tokens=2048,
+            family="reviewer" if name == "review" else "writer",
         ) for name in ("analysis", "implement", "repair", "review")),
         routes=tuple(ModelRoute(route_id=route, primary=profile) for route, profile in (
             ("task", "implement"), ("chat", "implement"), ("summary", "implement"), ("orchestration", "analysis"),
@@ -95,7 +95,8 @@ async def test_corrected_retest_exports_validated_patch_without_replacing_failur
 
     monkeypatch.setattr(harness, "BudgetTransport", offline_transport)
     monkeypatch.setattr(harness, "PAID_CAMPAIGN", tmp_path)
-    monkeypatch.setattr(harness, "saved_configuration", lambda: (tmp_path / "fixture-config", config))
+    settings = harness.CampaignModels(config, {p.profile_id: 2048 for p in config.profiles})
+    monkeypatch.setattr(harness, "saved_configuration", lambda: (tmp_path / "fixture-config", settings))
     monkeypatch.setattr(harness, "load_saved_key", lambda path: "fixture-key")
     monkeypatch.setattr(harness, "configuration_revision", lambda path: "2" * 64)
 
@@ -108,7 +109,7 @@ async def test_corrected_retest_exports_validated_patch_without_replacing_failur
     summary = json.loads((tmp_path / "summary.json").read_bytes())
     summary["runs"][0]["errors"] = ["llm_budget"]
     harness.save(tmp_path / slot / "result.json", summary["runs"][0])
-    summary.update(model_configuration_sha256=hashlib.sha256(config.model_dump_json().encode()).hexdigest(),
+    summary.update(model_configuration_sha256=settings.configuration_sha256(),
                    models=[{"profile": p.profile_id, "model": p.model, "family": p.family} for p in config.profiles])
     harness.save(tmp_path / "summary.json", summary)
     frozen = [tmp_path / n for n in ("summary.json", "preflight.json", "plan.json", "budget-hold-audit.json")]

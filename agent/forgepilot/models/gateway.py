@@ -6,11 +6,13 @@ fallback never selects or changes a tool registry, principal, or capability set.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from copy import deepcopy
 import json
 import re
 from threading import Lock
 from time import monotonic
+from types import MappingProxyType
 from typing import Callable
 from uuid import uuid4
 
@@ -136,9 +138,17 @@ class _StreamReply:
 
 class ModelGateway:
     def __init__(self, configuration: ModelConfiguration, *, secret_resolver=None,
-                 provider_factory=None, transport_factory=None, accounting=None):
+                 provider_factory=None, transport_factory=None, accounting=None,
+                 output_limits: Mapping[str, int | None] | None = None):
         self.configuration = ModelConfiguration.model_validate(configuration)
         self.router = self.configuration.router()
+        # Paid callers must account for every profile, including fallbacks.
+        limits = {} if output_limits is None else dict(output_limits)
+        if output_limits is not None and (limits.keys() != {p.profile_id for p in self.configuration.profiles}
+                or any(n is not None and (type(n) is not int or n < 1) for n in limits.values())
+                or provider_factory is not None):
+            raise ForgePilotError("llm_config", "Explicit output limits require a limit for each built-in provider")
+        self.output_limits = MappingProxyType(limits)
         resolver = secret_resolver or SecretResolver()
         try:
             self._keys = {p.profile_id: resolver(p.api_key_ref) for p in self.configuration.profiles}
@@ -185,7 +195,7 @@ class ModelGateway:
                     provider = self._provider_factory(profile, key)
                 else:
                     provider = OpenAICompatibleClient(profile.base_url, key, profile.model,
-                        timeout=profile.timeout_seconds, max_output_tokens=profile.max_output_tokens,
+                        timeout=profile.timeout_seconds, max_output_tokens=self.output_limits.get(profile.profile_id),
                         temperature=profile.temperature, stream_include_usage=True,
                         transport=self._transport_factory(profile) if self._transport_factory else None)
                 self._providers[profile.profile_id] = provider

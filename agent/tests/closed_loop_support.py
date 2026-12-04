@@ -260,7 +260,7 @@ add_test(NAME protected_behavior COMMAND hidden)
                  "review": review_provider or FakeProvider(reviews if reviews is not None else [review_response()])}
     configuration = ModelConfiguration(profiles=tuple(ModelProfile(profile_id=key,
         base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY", model=f"fake-{key}",
-        family="independent" if key == "review" else "writer", max_output_tokens=2048)
+        family="independent" if key == "review" else "writer")
         for key in providers), routes=(ModelRoute(route_id="implementation", primary="implement"),
             ModelRoute(route_id="repair", primary="repair"), ModelRoute(route_id="review", primary="review")))
     gateway = ModelGateway(configuration, secret_resolver=lambda _: "offline-only",

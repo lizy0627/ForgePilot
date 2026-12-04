@@ -47,6 +47,55 @@ def setup_campaign(tmp_path, model_tokens=2048, mcp_requests=1):
 
 
 @pytest.mark.asyncio
+async def test_legacy_paid_limits_hash_and_wire_ledger(tmp_path, monkeypatch):
+    import run_product_acceptance as acceptance
+
+    args = setup_campaign(tmp_path, model_tokens=100_000)
+    data = json.loads(args.model_config.read_bytes())
+    for profile, fields in zip(data["profiles"], ({}, {"max_output_tokens": None}, {"max_output_tokens": 4096}), strict=True):
+        profile.pop("max_output_tokens", None)
+        profile.update(fields)
+    args.model_config.write_text(json.dumps(data), encoding="utf-8")
+    args.max_output_tokens = 16000
+    args.campaign = tmp_path / "legacy-campaign"
+    driver.prepare(args)
+    manifest = json.loads((args.campaign / "campaign.json").read_bytes())
+    assert manifest["model_config_sha256"] == sha256(args.model_config.read_bytes()).hexdigest()
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    launcher_id = sha256(str(acceptance.ROOT).lower().encode()).hexdigest()[:16].upper()
+    launcher = tmp_path / "ForgePilot/launcher" / launcher_id / "config.json"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(json.dumps({"server_args": ["--model-config", str(args.model_config)]}))
+    _, settings = acceptance.saved_configuration()
+    assert settings.output_limits == {"desktop-task": 12000, "desktop-chat": None, "desktop-review": 4096}
+    assert settings.configuration_sha256() == "4cb9d025484d41041fffdc80017168036d8b8b6075147a7c56836580ca155946"
+
+    sent = []
+    def reply(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"},
+                                                      "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}})
+
+    monkeypatch.setenv("FORGEPILOT_API_KEY", "fake-key")
+    ledger_path = args.campaign / "usage.sqlite"
+    for index, route in enumerate(("task", "chat", "review")):
+        ledger = RequestBudget(ledger_path, args.model_tokens, reopen=True)
+        try:
+            async with driver.make_gateway(manifest, ledger, route, wire_factory=lambda **_: httpx.MockTransport(reply)) as gateway:
+                await gateway.for_route(route).chat([{"role": "user", "content": "OK?"}])
+            parameter = "max_completion_tokens" if route == "review" else "max_tokens"
+            expected = [12000, 16000, 4096][index]
+            assert sent[-1][parameter] == expected
+            attempt, = ledger.wire_attempts(route)
+            assert (attempt["output_parameter"], attempt["output_limit"]) == (parameter, expected)
+            assert ledger.snapshot()["charged_or_reserved"] == 6 * (index + 1)
+        finally:
+            ledger.close()
+
+
+@pytest.mark.asyncio
 async def test_reopen_charges_probe_network_error_and_pending_model(tmp_path):
     args = setup_campaign(tmp_path)
     raw_request = httpx.Request("POST", driver.TAVILY_ENDPOINT, json={"method": "tools/list"})
@@ -200,7 +249,7 @@ async def test_live_bug_driver_with_synthetic_model(tmp_path, git_exe):
     base = case.gateway.configuration
     config = ModelConfiguration(profiles=(*base.profiles, ModelProfile(profile_id="analysis",
         base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY",
-        model="fixture", family="writer", max_output_tokens=2048)), routes=(*base.routes,
+        model="fixture", family="writer")), routes=(*base.routes,
         ModelRoute(route_id="analysis", primary="analysis"), ModelRoute(route_id="orchestration", primary="analysis")))
     gateway = ModelGateway(config, secret_resolver=lambda _: "only-this-acceptance-secret",
                            provider_factory=lambda p, _: providers[p.profile_id])

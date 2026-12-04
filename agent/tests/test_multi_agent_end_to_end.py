@@ -28,7 +28,7 @@ async def test_http_dual_analyst_join_approval_real_build_repair_review_delivery
     config = ModelConfiguration(profiles=(*base.profiles, ModelProfile(
         profile_id="analysis", base_url="http://127.0.0.1:1/v1",
         api_key_ref="env:FORGEPILOT_API_KEY", model="fake-analysis",
-        family="analyst", max_output_tokens=2048)), routes=(*base.routes,
+        family="analyst")), routes=(*base.routes,
         ModelRoute(route_id="analysis", primary="analysis"),
         ModelRoute(route_id="orchestration", primary="analysis")))
     gateway = ModelGateway(config, secret_resolver=lambda _: "offline-only",

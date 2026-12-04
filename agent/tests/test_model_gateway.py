@@ -22,10 +22,10 @@ READ = ToolSpec(name="repository_read_range", description="Read", input_schema={
     "required": ["path"], "additionalProperties": False})
 
 
-def config(*, timeout=1.0, fallback=True, max_output_tokens=32):
+def config(*, timeout=1.0, fallback=True):
     profiles = tuple(ModelProfile(profile_id=name, base_url="https://offline.test/v1",
         api_key_ref="env:FORGEPILOT_API_KEY", model=f"model-{name}", family=name,
-        timeout_seconds=timeout, max_output_tokens=max_output_tokens, temperature=0.2)
+        timeout_seconds=timeout, temperature=0.2)
         for name in ("primary", "backup"))
     return ModelConfiguration(profiles=profiles, routes=(ModelRoute(route_id="analysis",
         primary="primary", fallback="backup" if fallback else None),))
@@ -40,6 +40,28 @@ def completion(content="ok", calls=None, usage=None, finish=None):
 def gateway_for(handler, **kwargs):
     return ModelGateway(config(**kwargs), secret_resolver=lambda _: KEY,
                         transport_factory=lambda _: httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize("limits", [{"primary": 4096}, {"primary": 4096, "backup": True}])
+def test_explicit_limits_must_cover_primary_and_fallback(limits):
+    with pytest.raises(ForgePilotError, match="llm_config"):
+        ModelGateway(config(), output_limits=limits, secret_resolver=lambda _: KEY)
+
+
+@pytest.mark.asyncio
+async def test_paid_fallback_uses_its_own_frozen_output_limit():
+    limits = {"primary": 256, "backup": 4096}
+    wire = []
+
+    def respond(request):
+        wire.append(json.loads(request.content)["max_tokens"])
+        return httpx.Response(503) if len(wire) == 1 else httpx.Response(200, json=completion())
+
+    async with ModelGateway(config(), output_limits=limits, secret_resolver=lambda _: KEY,
+                            transport_factory=lambda _: httpx.MockTransport(respond)) as gateway:
+        limits["backup"] = 12_000
+        assert (await gateway.for_route("analysis").chat([])).message.content == "ok"
+    assert wire == [256, 4096]
 
 
 @pytest.mark.asyncio
@@ -108,7 +130,8 @@ async def test_network_retry_fallback_schema_repair_four_attempts_accounted():
         assert all(s not in serialized for s in (KEY, "private context", "hidden thought", "api_key_ref", "base_url"))
         assert budget.model_calls == 4
     assert [p["model"] for p in seen] == ["model-primary", "model-primary", "model-backup", "model-backup"]
-    assert all(p["max_tokens"] == 32 and p["temperature"] == 0.2 for p in seen)
+    assert all("max_tokens" not in p and "max_completion_tokens" not in p and p["temperature"] == 0.2
+               for p in seen)
 
 
 @pytest.mark.asyncio

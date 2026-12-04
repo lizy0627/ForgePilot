@@ -34,7 +34,8 @@ def test_model_config_argument_and_environment(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_explicit_config_replaces_legacy_flags_and_uses_reference_only(tmp_path, monkeypatch):
+@pytest.mark.parametrize("route,stream", [("task", False), ("chat", True), ("summary", False)])
+async def test_explicit_config_replaces_legacy_flags_and_uses_reference_only(tmp_path, monkeypatch, route, stream):
     monkeypatch.delenv("FORGEPILOT_API_KEY", raising=False)
     key = "offline-profile-key"
     monkeypatch.setenv("TEST_GATEWAY_KEY", key)
@@ -43,19 +44,29 @@ async def test_explicit_config_replaces_legacy_flags_and_uses_reference_only(tmp
 
     def respond(request):
         assert request.headers["Authorization"] == f"Bearer {key}"
+        assert request.extensions["timeout"]["read"] == 2.0
         requests.append(json.loads(request.content))
+        if stream:
+            from test_model_gateway import sse
+            return httpx.Response(200, content=sse({"content": "ok"}) + sse(finish="stop") + b"data: [DONE]\n\n",
+                                  headers={"Content-Type": "text/event-stream"})
         return httpx.Response(200, json={"choices": [{
             "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop",
         }], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}})
 
     args = parser().parse_args(["--model-config", str(path), "--model", "ignored-model"])
-    async with model_gateway_from_args(args, transport=httpx.MockTransport(respond)) as gateway:
-        client = gateway.for_route("chat")
+    async with model_gateway_from_args(args, task_only=route == "task", transport=httpx.MockTransport(respond)) as gateway:
+        client = gateway.for_route(route)
         assert client.model == "configured-model"
-        assert (await client.chat([{"role": "user", "content": "hello"}])).message.content == "ok"
+        messages = [{"role": "user", "content": "hello"}]
+        if stream:
+            assert [event async for event in client.stream_chat(messages)]
+        else:
+            assert (await client.chat(messages)).message.content == "ok"
         assert key not in gateway.redactor.text(key)
     assert len(requests) == 1
     assert requests[0]["model"] == "configured-model"
+    assert requests[0]["stream"] is stream
     assert "max_tokens" not in requests[0] and "max_completion_tokens" not in requests[0]
     assert requests[0]["temperature"] == 0.25
     assert key not in path.read_text(encoding="utf-8")

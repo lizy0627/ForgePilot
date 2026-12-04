@@ -19,7 +19,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from .errors import ForgePilotError
 from .models.contracts import ContentDelta, StreamFinished, ToolSpec
 from .models.gateway import ModelGateway
-from .models.profiles import ModelConfiguration, ModelProfile, SecretResolver
+from .models.profiles import (
+    MAX_CONFIGURATION_BYTES, ModelConfiguration, ModelProfile, SecretResolver, parse_model_configuration,
+)
 from .models.tool_call_parser import parse_arguments
 from .security import Redactor
 from .settings import checked_model_id, resolve_models, resolve_task_model
@@ -440,6 +442,21 @@ def _options(args):
     return result
 
 
+def _is_generated_model_config(path, config, fields, args):
+    match = re.fullmatch(r"models-(v2-)?[a-f0-9]{32}\.json", path.name)
+    if path.parent != config.parent or not match:
+        return False
+    try:
+        with path.open("rb") as stream:
+            saved, legacy_limits = parse_model_configuration(stream.read(MAX_CONFIGURATION_BYTES + 1))
+        # Only v2 filenames were generated with the field absent. In older files
+        # even a deleted field was a manual edit, with its own paid-entry ceiling.
+        generated_limits = {} if match.group(1) else {p.profile_id: None for p in saved.profiles}
+        return legacy_limits == generated_limits and saved == model_configuration(fields, args)
+    except (OSError, ForgePilotError, ConfigurationError):
+        return False
+
+
 def _fields_from_config(data, config):
     fields = RuntimeFields().model_dump()
     fields.update({name: data[name] for name in ("base_url", "port", *MODEL_FIELDS)
@@ -458,14 +475,7 @@ def _fields_from_config(data, config):
         reference = options.get("--model-config")
         if reference:
             path = application_root() / reference
-            generated = False
-            if path.parent == config.parent and re.fullmatch(r"models-[a-f0-9]{32}\.json", path.name):
-                try:
-                    generated = (ModelConfiguration.load(path, preserve_output_limits=True)
-                                 == model_configuration(fields, args))
-                except (ForgePilotError, ConfigurationError):
-                    pass  # An unreadable or hand-edited file remains under its owner's control.
-            if not generated:
+            if not _is_generated_model_config(path, config, fields, args):
                 fields["external_model_config"] = reference
     return fields
 
@@ -668,7 +678,7 @@ def _write_new_file(path: Path, payload: bytes) -> None:
 
 def _new_models(config, fields, server_args):
     models = model_configuration(fields, server_args)
-    path = config.parent / ("models-" + uuid4().hex + ".json")
+    path = config.parent / ("models-v2-" + uuid4().hex + ".json")
     _write_new_file(path, (models.model_dump_json(indent=2) + "\n").encode("utf-8"))
     return path
 

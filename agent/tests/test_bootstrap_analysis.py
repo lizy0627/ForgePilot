@@ -94,7 +94,7 @@ async def mission_host(tmp_path, git_exe):
     provider = BootstrapProvider()
     configuration = ModelConfiguration(
         profiles=(ModelProfile(profile_id="offline", base_url="http://127.0.0.1:1/v1",
-            api_key_ref="env:FORGEPILOT_API_KEY", model="bootstrap-fake", family="fake", max_output_tokens=2048),),
+            api_key_ref="env:FORGEPILOT_API_KEY", model="bootstrap-fake", family="fake"),),
         routes=tuple(ModelRoute(route_id=stage, primary="offline") for stage in
                      ("analysis", "orchestration", "implementation", "review", "repair")),
         enforce_review_family_separation=False)

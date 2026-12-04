@@ -33,6 +33,21 @@ from .metrics import write_reports
 from .offline import OfflineModel
 
 
+def benchmark_output_limit(remaining_tokens):
+    return min(4096, remaining_tokens)
+
+
+def benchmark_profile_limits(configuration, max_tokens_per_run, explicit=None):
+    """Per-profile settings recorded in historical evidence and paired rehearsals."""
+    profile_ids = {p.profile_id for p in configuration.profiles}
+    if explicit is None:
+        return dict.fromkeys(profile_ids, benchmark_output_limit(max_tokens_per_run))
+    if set(explicit) != profile_ids or any(
+            cap is not None and (type(cap) is not int or cap < 1) for cap in explicit.values()):
+        raise ValueError("Benchmark output limits must specify a positive integer or null for every profile")
+    return dict(explicit)
+
+
 class TokenBudget:
     """Fail closed when provider usage is absent; charge every completed request."""
     def __init__(self, limit):
@@ -74,9 +89,8 @@ class BudgetedModel:
             raise ValueError("Real benchmark token budget exhausted before request")
         # Provider-reported input is only known after a reply. Output is bounded
         # prospectively; a single request can still exceed the aggregate cap.
-        self.client.max_output_tokens = min(4096, remaining)
         try:
-            reply = await self.client.chat(messages, tools)
+            reply = await self.client.chat(messages, tools, max_output_tokens=benchmark_output_limit(remaining))
         except BaseException:
             # A timed-out or interrupted provider request may still be billable.
             # Its usage is unknowable, so no later paid request is allowed.
@@ -139,9 +153,7 @@ def benchmark_model_configuration(args, model):
     if model == review_model:
         raise ValueError("Formal A/B Reviewer must use a different verified model family")
     common = dict(base_url=endpoint, api_key_ref="env:FORGEPILOT_API_KEY",
-                  timeout_seconds=args.llm_timeout,
-                  max_output_tokens=min(4096, args.max_tokens_per_run),
-                  temperature=0.1)
+                  timeout_seconds=args.llm_timeout, temperature=0.1)
     return ModelConfiguration(profiles=(
         ModelProfile(profile_id="benchmark-main", model=model, family=task_family, **common),
         ModelProfile(profile_id="benchmark-review", model=review_model, family=review_family, **common),
@@ -151,7 +163,7 @@ def benchmark_model_configuration(args, model):
         enforce_review_family_separation=True)
 
 
-def model_routing_lock(configuration):
+def model_routing_lock(configuration, *, output_limits):
     if configuration is None:
         return None
     profiles = [{"profile_id": profile.profile_id, "model": profile.model,
@@ -159,7 +171,7 @@ def model_routing_lock(configuration):
                  "endpoint_sha256": hashlib.sha256(profile.base_url.encode()).hexdigest(),
                  "credential_ref": profile.api_key_ref,
                  "temperature": profile.temperature,
-                 "max_output_tokens": profile.max_output_tokens,
+                 "max_output_tokens": output_limits[profile.profile_id],
                  "timeout_seconds": profile.timeout_seconds,
                  "supports_tool_calling": profile.supports_tool_calling}
                 for profile in sorted(configuration.profiles, key=lambda item: item.profile_id)]
@@ -171,7 +183,8 @@ def model_routing_lock(configuration):
             "enforce_review_family_separation": configuration.enforce_review_family_separation}
 
 
-def comparison_lock(tasks, sources, args, environment, model, *, model_configuration=None):
+def comparison_lock(tasks, sources, args, environment, model, *, model_configuration=None,
+                    profile_output_limits=None):
     """Topology is intentionally excluded so unequal A/B conditions are detectable."""
     endpoint = os.environ.get("FORGEPILOT_BASE_URL") if args.mode == "real" else None
     project_root = DATA_ROOT.parent
@@ -185,14 +198,17 @@ def comparison_lock(tasks, sources, args, environment, model, *, model_configura
     # uses this same primary profile before producing comparable real evidence.
     model_configuration = (model_configuration if model_configuration is not None else
                            benchmark_model_configuration(args, model))
-    routing = model_routing_lock(model_configuration)
+    output_limits = (benchmark_profile_limits(model_configuration, args.max_tokens_per_run, profile_output_limits)
+                     if model_configuration else {})
+    routing = model_routing_lock(model_configuration, output_limits=output_limits)
     main = model_configuration.router().resolve("task", "generalist").primary if model_configuration else None
     primary_profile = {"provider": "openai-compatible", "model": model,
                        "endpoint_sha256": hashlib.sha256(endpoint.encode()).hexdigest() if endpoint else None,
                        "credential_ref": "env:FORGEPILOT_API_KEY" if args.mode == "real" else None,
                        "timeout_seconds": main.timeout_seconds if main else args.llm_timeout,
                        "temperature": main.temperature if main else "provider_default",
-                       "max_output_tokens": main.max_output_tokens if main else min(4096, args.max_tokens_per_run)}
+                       "max_output_tokens": (output_limits[main.profile_id] if main else
+                                             benchmark_output_limit(args.max_tokens_per_run))}
     toolchain = {"tools": environment["tools"], "versions": environment["versions"],
                  "generator": args.generator, "qt_kit": args.qt_kit}
     payload = {"schema": 1, "dataset": args.dataset, "tasks": [t.model_dump(mode="json") for t in tasks],

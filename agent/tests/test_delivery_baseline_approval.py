@@ -45,7 +45,7 @@ async def baseline_case(tmp_path, validator_case, monkeypatch):
     provider = ImplementationProvider([completed("awaiting_human")])
     configuration = ModelConfiguration(profiles=(ModelProfile(profile_id="fake",
         base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY",
-        model="fake-baseline", family="fake", max_output_tokens=1024),),
+        model="fake-baseline", family="fake"),),
         routes=tuple(ModelRoute(route_id=role, primary="fake")
                      for role in ("implementation", "repair", "review")),
         enforce_review_family_separation=False)

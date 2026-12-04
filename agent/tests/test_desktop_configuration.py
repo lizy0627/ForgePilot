@@ -63,6 +63,8 @@ async def test_gui_saved_models_generate_every_mission_role_and_separate_reviewe
     monkeypatch.setenv("FORGEPILOT_API_KEY", core.load_saved_key(config))
     models_file = stored["server_args"][stored["server_args"].index("--model-config") + 1]
     assert KEY not in Path(models_file).read_text(encoding="utf-8")
+    profiles = json.loads(Path(models_file).read_bytes())["profiles"]
+    assert all("max_output_tokens" not in profile for profile in profiles)
     gateway = model_gateway_from_args(SimpleNamespace(**{**stored, "timeout": 120, "model_config": models_file}))
     try:
         routes = gateway.router.configuration.router()
@@ -76,6 +78,49 @@ async def test_gui_saved_models_generate_every_mission_role_and_separate_reviewe
     finally:
         await gateway.aclose()
     assert KEY not in json.dumps(made)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("legacy_limits", "managed"), [
+    ([None] * 4, True), ([], False), ([None] * 3, False), ([None, 4096, None, None], False),
+], ids=["generated", "all-missing", "one-missing", "positive-limit"])
+async def test_legacy_generated_name_retains_ownership_on_load_and_save(tmp_path, legacy_limits, managed):
+    config = tmp_path / "config.json"
+    models = tmp_path / ("models-" + "a" * 32 + ".json")
+    values = fields()
+    payload = core.model_configuration(values, []).model_dump(mode="json")
+    for index, item in enumerate(payload["profiles"]):
+        item.pop("max_output_tokens", None)
+        if index < len(legacy_limits):
+            item["max_output_tokens"] = legacy_limits[index]
+    contents = json.dumps(payload).encode()
+    models.write_bytes(contents)
+    config.write_text(json.dumps({**values, "server_args": ["--model-config", str(models)]}), encoding="utf-8")
+    previous = config.read_bytes()
+    loaded = await core.handle_request(config, {"action": "load"})
+    assert loaded["fields"]["external_model_config"] == ("" if managed else str(models))
+    assert config.read_bytes() == previous and models.read_bytes() == contents
+    saved = await core.handle_request(config, {"action": "save", "api_key": KEY,
+        "fields": {**loaded["fields"], "chat_model": "new-chat"}, "config_revision": loaded["config_revision"]})
+    assert saved["ok"] and models.read_bytes() == contents
+    path = Path(server_parser().parse_args(core.read_config(config)["server_args"]).model_config)
+    assert (path != models) == managed
+    assert saved["fields"]["chat_model"] == ("new-chat" if managed else values["chat_model"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [None, 4096])
+async def test_new_generated_file_with_added_limit_becomes_external(tmp_path, limit):
+    config = tmp_path / "config.json"
+    assert (await save(config))["fields"]["external_model_config"] == ""
+    models = Path(server_parser().parse_args(core.read_config(config)["server_args"]).model_config)
+    payload = json.loads(models.read_bytes())
+    payload["profiles"][0]["max_output_tokens"] = limit
+    contents = json.dumps(payload).encode()
+    models.write_bytes(contents)
+    loaded = await core.handle_request(config, {"action": "load"})
+    assert loaded["fields"]["external_model_config"] == str(models)
+    assert models.read_bytes() == contents
 
 
 @pytest.mark.asyncio
@@ -254,6 +299,7 @@ async def test_capability_checks_use_independent_synthetic_requests(tmp_path, to
     assert len(requests) == 3
     assert [request["stream"] for request in requests] == [False, True, False]
     assert ["tools" in request for request in requests] == [False, False, True]
+    assert all(not {"max_tokens", "max_completion_tokens"}.intersection(request) for request in requests)
     assert all(len(request["messages"]) == 1 for request in requests)
     assert not config.exists()
 
@@ -263,7 +309,7 @@ async def test_stream_probe_respects_profile_capabilities_and_rejects_partial_an
     config = tmp_path / "config.json"
     models = tmp_path / "profiles.json"
     profile = {"family": "local", "model": "shared", "base_url": "http://unused.invalid/v1",
-               "api_key_ref": "env:FORGEPILOT_API_KEY"}
+               "api_key_ref": "env:FORGEPILOT_API_KEY", "max_output_tokens": 4096}
     models.write_text(json.dumps({"profiles": [{**profile, "profile_id": "streaming"},
         {**profile, "profile_id": "plain", "supports_streaming": False}], "routes": [
             {"route_id": "chat", "primary": "streaming"}, {"route_id": "task", "primary": "plain"},
@@ -286,13 +332,15 @@ async def test_stream_probe_respects_profile_capabilities_and_rejects_partial_an
     assert plain["purposes"] == ["task"] and plain["code"] == "llm_config"
     assert "source" not in plain and "model" not in plain
     assert len(requests) == 1 and requests[0]["stream"]
+    assert "max_tokens" not in requests[0] and "max_completion_tokens" not in requests[0]
 
 
 @pytest.mark.asyncio
 async def test_saved_check_uses_each_roles_resolved_fallback(tmp_path):
     config = tmp_path / "config.json"
     models = tmp_path / "manual.json"
-    profile = {"family": "local", "model": "same-name", "api_key_ref": "env:FORGEPILOT_API_KEY"}
+    profile = {"family": "local", "model": "same-name", "api_key_ref": "env:FORGEPILOT_API_KEY",
+               "max_output_tokens": 4096}
     models.write_text(json.dumps({
         "profiles": [{**profile, "profile_id": name, "base_url": f"http://{name}.invalid/v1",
                       "model": "fallback-model" if name == "backup" else "same-name"}
@@ -308,6 +356,7 @@ async def test_saved_check_uses_each_roles_resolved_fallback(tmp_path):
     calls = []
     def respond(request):
         calls.append(request.url.host)
+        assert not {"max_tokens", "max_completion_tokens"}.intersection(json.loads(request.content))
         if request.url.host == "backup.invalid":
             return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"},
                                                           "finish_reason": "stop"}]})

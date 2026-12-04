@@ -69,7 +69,7 @@ def calculator_models(files=None, repair=()):
                  "review": FakeProvider([reply(json.dumps(review_content), usage=review.usage)])}
     config = ModelConfiguration(profiles=tuple(ModelProfile(profile_id=name,
         base_url="http://127.0.0.1:1/v1", api_key_ref="env:FORGEPILOT_API_KEY", model="fake-" + name,
-        family="independent" if name == "review" else "writer", max_output_tokens=4096) for name in providers),
+        family="independent" if name == "review" else "writer") for name in providers),
         routes=tuple(ModelRoute(route_id=name, primary="analysis" if name == "orchestration" else name)
                      for name in ("analysis", "orchestration", "implementation", "repair", "review")))
     gateway = ModelGateway(config, secret_resolver=lambda _: "offline-only",

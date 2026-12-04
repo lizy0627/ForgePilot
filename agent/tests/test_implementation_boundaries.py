@@ -242,7 +242,7 @@ async def test_composed_analysis_approval_and_implementation_finish_at_checkpoin
 
     configuration = ModelConfiguration(
         profiles=(ModelProfile(profile_id="fake", base_url="https://offline.test/v1",
-            api_key_ref="env:FORGEPILOT_API_KEY", model="fake-combined", family="fake", max_output_tokens=1024),),
+            api_key_ref="env:FORGEPILOT_API_KEY", model="fake-combined", family="fake"),),
         routes=tuple(ModelRoute(route_id=route, primary="fake") for route in ("orchestration", "analysis", "implementation")),
         enforce_review_family_separation=False)
     gateway = ModelGateway(configuration, secret_resolver=lambda _: "fake-only-key", provider_factory=lambda *_: CombinedProvider())

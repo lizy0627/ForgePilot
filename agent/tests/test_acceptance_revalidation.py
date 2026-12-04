@@ -14,10 +14,10 @@ from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRo
 
 
 @pytest.fixture
-def setup_probes(tmp_path, monkeypatch):
+def setup_probes(tmp_path, monkeypatch, request):
     profiles = tuple(ModelProfile(profile_id=p, model=m, family=p,
                                   base_url="https://ark.cn-beijing.volces.com/api/v3",
-                                  max_output_tokens=32, api_key_ref="env:FORGEPILOT_API_KEY")
+                                  api_key_ref="env:FORGEPILOT_API_KEY")
                      for p, m in (("first", "doubao-seed-2-1-test"), ("second", "deepseek-v4-1-test")))
     conf = ModelConfiguration(profiles=profiles, routes=(
         ModelRoute(route_id="chat", primary="second", fallback="first"),
@@ -47,17 +47,14 @@ def setup_probes(tmp_path, monkeypatch):
     monkeypatch.setattr(harness, "load_embedding_key", lambda _: "synthetic-key")
     monkeypatch.setattr(harness, "BudgetTransport", lambda *args, **kw: BudgetTransport(
         *args, **kw, inner=httpx.MockTransport(reply)))
-    ledger = RequestBudget(tmp_path / "budget.sqlite3")
+    ledger = RequestBudget(tmp_path / "budget.sqlite3", enforce_limit=getattr(request, "param", True))
     old = tmp_path / "preflight.json"
     old.write_bytes(b'{"chat":"passed","summary":"passed","embedding":"passed"}')
     identity = {"runtime_identity": {"sdk": "fixture"}, "launcher_revision": "fixture"}
 
     async def run(*, label="revalidation", limits=None):
-        configuration = conf
-        if limits is not None:
-            configuration = conf.model_copy(update={"profiles": tuple(
-                p.model_copy(update={"max_output_tokens": limits[p.profile_id]}) for p in profiles)})
-        data = await harness.run_revalidation(tmp_path / "mock-config", configuration, "synthetic-key",
+        settings = harness.CampaignModels(conf, limits if limits is not None else {p.profile_id: 32 for p in profiles})
+        data = await harness.run_revalidation(tmp_path / "mock-config", settings, "synthetic-key",
                                               ledger, label=label, identity=identity)
         assert old.read_bytes() == b'{"chat":"passed","summary":"passed","embedding":"passed"}'
         assert data["identity"] == identity
@@ -131,6 +128,18 @@ async def test_configured_preflight_uses_and_verifies_each_profiles_exact_output
     changed["checks"][2]["output_limit"] = changed["wire_attempts"][2]["output_limit"] = 4096
     with pytest.raises(ValueError):
         verify_revalidation(changed, changed["wire_attempts"], models, configured_limits=limits)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup_probes", [False], indirect=True)
+async def test_configured_preflight_cannot_authorize_sample_from_provider_default(setup_probes):
+    run, ledger, incoming, _, _ = setup_probes
+    result = await run(label="revalidation-configured", limits={"first": 4096, "second": None})
+    assert result["status"] == "failed" and result["final_stop_reason"] == "probe_usage_invalid"
+    assert len(incoming) == 2 and incoming[0]["max_completion_tokens"] == 4096
+    assert "max_tokens" not in incoming[1] and "max_completion_tokens" not in incoming[1]
+    assert [a["output_limit"] for a in ledger.wire_attempts("revalidation-configured")] == [4096, None]
+    assert ledger.snapshot()["charged_or_reserved"] == result["reported_tokens"] == 18
 
 
 @pytest.mark.asyncio

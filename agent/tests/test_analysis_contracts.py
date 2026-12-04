@@ -73,7 +73,7 @@ def plan_payload():
 def fake_gateway(handler):
     profile = ModelProfile(profile_id="fake", base_url="https://offline.test/v1",
                            api_key_ref="env:FORGEPILOT_API_KEY", model="offline-model",
-                           family="offline", max_output_tokens=2048)
+                           family="offline")
     config = ModelConfiguration(profiles=(profile,), routes=(
         ModelRoute(route_id="analysis", primary="fake"),
         ModelRoute(route_id="orchestration", primary="fake"),
