@@ -80,6 +80,7 @@ async def test_cross_file_changeset_has_real_diff_hashes_and_mapping(tree, owner
     assert content.files[0].plan_step_ids == ("STEP-1",)
     assert content.files[0].acceptance_criteria_ids == ("AC-1",)
     assert content.files[2].test_change == "new_test"
+    assert (tree / "tests/test_new.py").read_bytes() == b"def test_result():\n    assert 3 + 1 == 4\n"
     assert not content.requires_additional_approval
 
 
@@ -178,8 +179,9 @@ async def test_file_limit_prevents_second_new_snapshot(tree):
 
 @pytest.mark.asyncio
 async def test_existing_tests_need_separate_approval_even_when_readonly_flag_false(tree):
-    policy = ArtifactTestPolicy(existing_tests_read_only=False, modifiable_existing_test_patterns=("tests/test_existing.py",))
-    tools = controller(tree, files=("tests/test_existing.py",), test_policy=policy)
+    policy = ArtifactTestPolicy(existing_tests_read_only=False, allow_new_tests=False,
+                                modifiable_existing_test_patterns=("tests/test_existing.py",))
+    tools = controller(tree, files=("tests/test_existing.py",), test_policy=policy, adds_tests=False)
     original = (tree / "tests/test_existing.py").read_text()
     result = await tools.registry.execute("repository_apply_patch", patch("tests/test_existing.py", original, original + "\n# added explanation\n"))
     assert not result.success and "test_approval_required" in result.error
@@ -188,8 +190,10 @@ async def test_existing_tests_need_separate_approval_even_when_readonly_flag_fal
 
 @pytest.mark.asyncio
 async def test_exact_separate_test_approval_still_blocks_assertion_weakening(tree):
-    policy = ArtifactTestPolicy(modifiable_existing_test_patterns=("tests/test_existing.py",))
-    tools = controller(tree, files=("tests/test_existing.py",), test_policy=policy, approved_test_paths=("tests/test_existing.py",))
+    policy = ArtifactTestPolicy(existing_tests_read_only=False, allow_new_tests=False,
+                                modifiable_existing_test_patterns=("tests/test_existing.py",))
+    tools = controller(tree, files=("tests/test_existing.py",), test_policy=policy, adds_tests=False,
+                       approved_test_paths=("tests/test_existing.py",))
     original = (tree / "tests/test_existing.py").read_text()
     allowed = original + "\n# explain fixture\n"
     assert (await tools.registry.execute("repository_apply_patch", patch("tests/test_existing.py", original, allowed))).success

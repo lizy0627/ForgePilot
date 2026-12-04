@@ -40,12 +40,13 @@ def frames(text):
 
 
 class AnalysisProvider:
-    def __init__(self, case, *, public_only=False, draft_types=(), plan_owners=()):
+    def __init__(self, case, *, public_only=False, draft_types=(), plan_owners=(), test_declarations=()):
         self.case = case
         self.public_only = public_only
         self.draft_types = iter(draft_types)
         self.draft_inputs = []
         self.plan_owners = iter(plan_owners)
+        self.test_declarations = iter(test_declarations)
         self.plan_messages = []
 
     async def chat(self, messages, tools=None):
@@ -74,6 +75,10 @@ class AnalysisProvider:
                 })
             if self.public_only:
                 result["steps"][0]["verification"] = ["build", "ctest"]
+            declaration = next(self.test_declarations, None)
+            if declaration is not None:
+                files, adds_tests = declaration
+                result["steps"][0].update(expected_files=files, adds_tests=adds_tests)
         else:
             result = {"items": [{"evidence_id": "EV-1", "claim": "Negative input is returned unchanged",
                 "reason": "The value function returns its input", "confidence": 0.9,
@@ -100,7 +105,7 @@ def analysis_gateway(case, analyst):
 @pytest.mark.asyncio
 async def test_http_public_mission_without_oracle_reaches_truthful_delivery(tmp_path, git_exe):
     case = await make_loop_case(tmp_path, git_exe)
-    gateway = analysis_gateway(case, AnalysisProvider(case, public_only=True))
+    gateway = analysis_gateway(case, AnalysisProvider(case, public_only=True, plan_owners=["implementer.v1"]))
     response = review_response()
     public_review = json.loads(response.message.content)
     public_review["test_review"] = "Public CTest passed; Protected Oracle was not run"
@@ -130,11 +135,15 @@ async def test_http_public_mission_without_oracle_reaches_truthful_delivery(tmp_
                 assert completed["status"] == "succeeded", (await client.get(path + "/graph")).json()
                 validation = (await client.get(path + "/validation")).json()["latest"]["content"]
                 assert validation["status"] == "passed"
+                assert {item["kind"] for item in validation["commands"]} >= {"build", "test"}
                 assert validation["hidden_oracle"] == "not_run"
                 assert "not configured and not run" in validation["summary"]
                 assert "Protected Oracle (not run)" in validation["pipeline_stages"]
                 assert not any(item["kind"] == "protected_test" for item in validation["commands"])
                 artifacts = (await client.get(path + "/artifacts")).json()["items"]
+                plan = next(item["content"] for item in artifacts if item["artifact_type"] == "ExecutionPlan")
+                verify = plan["steps"][1]
+                assert (verify["owner"], verify["expected_files"], verify["adds_tests"]) == ("validator", [], False)
                 delivery = next(item["content"] for item in artifacts if item["artifact_type"] == "DeliveryBundle")
                 assert "Protected Oracle not run" in delivery["build_test_summary"]
                 preview = await client.post(path + "/delivery", json={
@@ -255,6 +264,57 @@ async def test_http_write_step_owner_before_approval(tmp_path, git_exe, owners, 
             else:
                 assert mission["status"] == "failed"
                 assert mission["review"] is None and plans == []
+    finally:
+        await gateway.aclose()
+        await case.gateway.aclose()
+
+
+NEW_TEST_PATH = "tests/test_new.py"
+VALID_TEST = ([NEW_TEST_PATH], True)
+UNDECLARED_TEST = ([NEW_TEST_PATH], False)
+MISSING_PATH = ([], True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declarations", [
+    [VALID_TEST],
+    [UNDECLARED_TEST, VALID_TEST], [MISSING_PATH, VALID_TEST],
+    [UNDECLARED_TEST, UNDECLARED_TEST], [MISSING_PATH, MISSING_PATH],
+], ids=["valid", "undeclared-corrected", "empty-corrected", "undeclared-repeated", "empty-repeated"])
+async def test_http_new_test_plan(tmp_path, git_exe, declarations):
+    case = await make_loop_case(tmp_path, git_exe)
+    analyst = AnalysisProvider(case, test_declarations=declarations)
+    gateway = analysis_gateway(case, analyst)
+    app = create_app(lambda _: None, store=case.events, mission_factory=lambda events:
+        DeliveryWorkflow(events, case.manager, gateway, validator=case.validator))
+    try:
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            created = await client.post("/api/v2/missions", json={
+                "repository_path": str(case.root), "request": "Fix negative input behavior", "task_type": "bug_fix"})
+            assert created.status_code == 202, created.text
+            path = "/api/v2/missions/" + created.json()["task_id"]
+            mission = await poll(client, path, {"awaiting_human", "failed", "retryable"})
+            assert len(analyst.plan_messages) == len(declarations)
+            if len(declarations) == 2:
+                correction = next(m["content"] for m in reversed(analyst.plan_messages[1]) if m["role"] == "user")
+                files, adds_tests = declarations[0]
+                for detail in ("STEP-1", f"adds_tests={str(adds_tests).lower()}", "expected_files",
+                               files[0] if files else "[]"):
+                    assert detail in correction
+            artifacts = (await client.get(path + "/artifacts")).json()["items"]
+            plans = [item["content"] for item in artifacts if item["artifact_type"] == "ExecutionPlan"]
+            if declarations[-1] == VALID_TEST:
+                assert mission["status"] == "awaiting_human" and mission["review"]
+                assert len(plans) == 1
+                step = plans[0]["steps"][0]
+                assert (step["expected_files"], step["adds_tests"]) == VALID_TEST
+            else:
+                assert mission["status"] == "failed"
+                assert mission["review"] is None and plans == []
+                graph = (await client.get(path + "/graph")).json()
+                generate = next(n for n in graph["nodes"] if n["node_id"] == "generate_plan")
+                assert generate["result"]["failure_kind"] == "model_contract_violation"
     finally:
         await gateway.aclose()
         await case.gateway.aclose()

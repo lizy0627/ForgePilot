@@ -191,6 +191,10 @@ def validate_execution_plan(spec: TaskSpec, plan: ExecutionPlan | dict) -> Execu
                       else "declares adds_tests=true")
             raise ArtifactRelationshipError(
                 f"{step.step_id} {change} with owner {step.owner!r}. Assign the write step to implementer.")
+        if step.adds_tests and not step.expected_files:
+            raise ArtifactRelationshipError(
+                f"{step.step_id} declares adds_tests=true with expected_files=[]. "
+                "List the files this step will write in expected_files.")
     for criterion in spec.acceptance_criteria:
         if not any(criterion.id in step.acceptance_criteria_ids
                    and criterion.verification in step.verification for step in checked.steps):

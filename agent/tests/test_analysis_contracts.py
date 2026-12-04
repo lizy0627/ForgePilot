@@ -232,6 +232,23 @@ def test_plan_owner_uses_file_and_test_declarations():
         validate_execution_plan(spec, plan)
 
 
+def test_step_adding_tests_requires_expected_files():
+    plan = plan_payload()
+    plan["steps"][0]["expected_files"] = []
+    # This v1 plan was accepted before the generation contract was tightened.
+    frozen_hash = "34c044b83d798b040dbb9f7bcdf5c20334875a76643d4c9dcd5550e0f4571366"
+    frozen = validate_artifact({
+        "artifact_id": "a0000000-0000-4000-a000-000000000003", "artifact_type": "ExecutionPlan",
+        "schema_version": "1.0", "task_id": TASK_ID, "producer": "orchestrator.v1",
+        "producer_node": "generate_plan", "created_at": "2026-12-04T00:00:00Z",
+        "parent_artifact_ids": [SPEC_ID], "content_sha256": frozen_hash, "content": plan,
+    })
+    assert content_sha256(frozen.content) == frozen_hash
+    with pytest.raises(ArtifactRelationshipError) as error:
+        validate_execution_plan(validate_task_spec(task_payload()), frozen.content)
+    assert all(field in str(error.value) for field in ("STEP-1", "adds_tests=true", "expected_files"))
+
+
 def test_plan_coverage_requires_matching_verification_not_only_ids():
     spec = validate_task_spec(task_payload())
     assert validate_execution_plan(spec, plan_payload()).steps[0].adds_tests

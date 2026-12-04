@@ -468,6 +468,7 @@ class AnalysisService:
                 "depends_on (array), expected_files (array of concrete repository-relative files "
                 "to edit), action, verification (array), risk, adds_tests (boolean), and "
                 "acceptance_criteria_ids (array). Assign steps that edit files or add tests to implementer. "
+                "List each new test file in expected_files and set adds_tests=true on its step. "
                 "A verification-only step may use validator with empty expected_files and adds_tests=false. "
                 "A single step is sufficient for a small fix. "
                 "Cover every criterion with its exact verification method; the required pairs are "
@@ -739,6 +740,7 @@ class AnalysisService:
             raise ValueError("Plan adds tests forbidden by TaskSpec")
         if len(files) > spec.allowed_scope.max_changed_files:
             raise ValueError("Plan exceeds file budget")
+        new_test_paths = set()
         for path in files:
             normalized = self.repository.normalize_plan_path(path)
             if normalized != path:
@@ -750,8 +752,16 @@ class AnalysisService:
                 exists = self.repository.is_file(path, allow_missing=True)
                 if exists and spec.test_policy.existing_tests_read_only:
                     raise ValueError("Existing tests require separate explicit approval")
-                if not exists and not spec.test_policy.allow_new_tests:
-                    raise ValueError("TaskSpec does not permit new tests")
+                if not exists:
+                    if not spec.test_policy.allow_new_tests:
+                        raise ValueError("TaskSpec does not permit new tests")
+                    new_test_paths.add(path)
+        for step in plan.steps:
+            new_tests = sorted(new_test_paths.intersection(step.expected_files))
+            if new_tests and not step.adds_tests:
+                raise ArtifactRelationshipError(
+                    f"{step.step_id} declares adds_tests=false but expected_files includes new test files "
+                    f"{new_tests}. Set adds_tests=true on this step to create them.")
 
     @staticmethod
     def _validate_test_policy(spec, *, allow_locked_test_scope=False):
