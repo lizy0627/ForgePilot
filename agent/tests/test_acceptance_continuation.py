@@ -140,8 +140,13 @@ def test_configured_preflight_replaces_only_verified_reasoning_limit_stop(tmp_pa
         assert "revalidation" not in second and "stop_reason" not in second
         assert second["runs"] == first["runs"] and second["budget"] == first["budget"]
         finish_probe(second, second_path, limit=16000, truncated=False)
-        restored, restored_path = open_continuation(tmp_path, ledger, new_runtime,
-                                                    configured_limits=lambda: {"profile": 16000})
+
+        def configured_limits(frozen):
+            assert frozen["launcher_revision"] == first["launcher_revision"]
+            assert frozen["model_configuration_sha256"] == first["model_configuration_sha256"]
+            return {"profile": 16000}
+
+        restored, restored_path = open_continuation(tmp_path, ledger, new_runtime, configured_limits=configured_limits)
         assert restored == second and restored_path == second_path and first_path.read_bytes() == first_bytes
         with pytest.raises(ValueError):
             open_continuation(tmp_path, ledger, new_runtime, configured_limits={"profile": 10000})

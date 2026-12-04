@@ -96,7 +96,7 @@ async def test_corrected_retest_exports_validated_patch_without_replacing_failur
     monkeypatch.setattr(harness, "BudgetTransport", offline_transport)
     monkeypatch.setattr(harness, "PAID_CAMPAIGN", tmp_path)
     settings = harness.CampaignModels(config, {p.profile_id: 2048 for p in config.profiles})
-    monkeypatch.setattr(harness, "saved_configuration", lambda: (tmp_path / "fixture-config", settings))
+    monkeypatch.setattr(harness, "saved_configuration", lambda frozen: (tmp_path / "fixture-config", settings))
     monkeypatch.setattr(harness, "load_saved_key", lambda path: "fixture-key")
     monkeypatch.setattr(harness, "configuration_revision", lambda path: "2" * 64)
 

@@ -103,8 +103,14 @@ def _review_fields(data, task_model):
     return extras
 
 
+def model_config_argument(data):
+    """Return the last explicit model configuration argument of a saved launcher."""
+    return _options(data.get("server_args", [])).get("--model-config")
+
+
 def _saved_model_config(data):
-    return _options(data.get("server_args", [])).get("--model-config", os.environ.get("FORGEPILOT_MODEL_CONFIG"))
+    reference = model_config_argument(data)
+    return os.environ.get("FORGEPILOT_MODEL_CONFIG") if reference is None else reference
 
 
 def _extra_key_names(configuration):

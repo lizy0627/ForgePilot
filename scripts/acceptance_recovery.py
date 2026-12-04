@@ -225,7 +225,7 @@ def _check_runs(directory, ledger, base, original_rows, previous, identity, fail
             if bounded or record.get("status") != "failed":
                 limits = {}
                 if label == "revalidation-configured":
-                    values = configured_limits() if callable(configured_limits) else configured_limits
+                    values = configured_limits(identity) if callable(configured_limits) else configured_limits
                     limits["configured_limits"] = values
                 verify_revalidation(record, attempts, base["models"],
                                     require_embedding=old_preflight.get("embedding") == "passed", **limits)

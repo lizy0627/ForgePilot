@@ -86,7 +86,7 @@ def original_files(campaign):
 
 def offline_configuration(monkeypatch, campaign, *, revision="2" * 64):
     fake = mock_model_configuration()
-    monkeypatch.setattr(acceptance, "saved_configuration", lambda: (campaign / "fixture-config", fake))
+    monkeypatch.setattr(acceptance, "saved_configuration", lambda frozen: (campaign / "fixture-config", fake))
     monkeypatch.setattr(acceptance, "configuration_revision", lambda path: revision)
 
 

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,8 @@ from acceptance_recovery import capture_stop, materialize_recovery, open_continu
 from acceptance_revalidation import CampaignModels, verify_revalidation
 from forgepilot.api import create_app
 from forgepilot.desktop_configuration import (
-    ConfigurationLock, configuration_revision, load_configuration, load_embedding_key, load_saved_key,
+    ConfigurationLock, configuration_revision, default_config_path, load_configuration, load_embedding_key,
+    load_saved_key, model_config_argument,
 )
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_factory import MissionDependencies, build_mission_workflow
@@ -95,14 +97,28 @@ def plan(*, historical=False):
             "failure_policy": "retain every failed attempt; corrected reruns require separate evidence; denominator stays 12"}
 
 
-def saved_configuration():
-    identity = hashlib.sha256(str(ROOT).lower().encode()).hexdigest()[:16].upper()
-    path = Path(os.environ["LOCALAPPDATA"]) / "ForgePilot/launcher" / identity / "config.json"
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    args = data["server_args"]
-    if "--model-config" not in args:
+def saved_configuration(identity=None):
+    path = default_config_path(ROOT)
+    if identity is not None:
+        revision = identity["launcher_revision"]
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+            raise ValueError("Invalid frozen launcher revision")
+        if configuration_revision(path) != revision:
+            # Preserve the old LOCALAPPDATA layout so the original harness and
+            # credential references can use this same immutable snapshot.
+            directory = path.parent
+            path = directory / ("frozen-" + revision) / "ForgePilot" / "launcher" / directory.name / "config.json"
+            if not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
+                raise ValueError("Missing or unsafe frozen launcher configuration")
+            if configuration_revision(path) != revision:
+                raise ValueError("Frozen launcher configuration or credential identity changed")
+    reference = model_config_argument(json.loads(path.read_bytes()))
+    if not reference:
         raise ValueError("Acceptance requires existing complete trusted Mission model routes")
-    settings = CampaignModels.from_json(Path(args[args.index("--model-config") + 1]).read_bytes())
+    settings = CampaignModels.from_json((ROOT / reference).read_bytes())
+    if identity is not None and (configuration_revision(path) != revision
+                                 or settings.configuration_sha256() != identity["model_configuration_sha256"]):
+        raise ValueError("Frozen acceptance model configuration or credential identity changed")
     # Enforce existing role/family checks before a paid request.
     from forgepilot.agents.registry import AgentRegistry
     AgentRegistry(router=settings.configuration.router())
@@ -522,7 +538,7 @@ async def execute(output, *, revalidate_only=False, retest=None):
             raise ValueError("Unexpected linked campaign writer lock")
         with writer:
             previous, progress = open_continuation(
-                output, ledger, identity, configured_limits=lambda: saved_configuration()[1].output_limits)
+                output, ledger, identity, configured_limits=lambda frozen: saved_configuration(frozen)[1].output_limits)
             failed_slot = previous["failed_slot"]
             if retest is not None and retest != failed_slot:
                 raise ValueError("Retest must identify the original failed slot")
@@ -536,7 +552,7 @@ async def execute(output, *, revalidate_only=False, retest=None):
 
 
 async def _execute_available(output, ledger, previous, progress, runtime, *, failed_slot, revalidate_only, retest):
-    config_path, settings = saved_configuration()
+    config_path, settings = saved_configuration(previous)
     configuration = settings.configuration
     identity = {"model_configuration_sha256": settings.configuration_sha256(),
                 "launcher_revision": configuration_revision(config_path)}

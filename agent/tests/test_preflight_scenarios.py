@@ -95,6 +95,44 @@ async def test_legacy_paid_limits_hash_and_wire_ledger(tmp_path, monkeypatch):
             ledger.close()
 
 
+def test_paid_reader_recovers_frozen_launcher_and_rejects_drift(tmp_path, monkeypatch):
+    import run_product_acceptance as acceptance
+
+    args = setup_campaign(tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr(acceptance, "ROOT", tmp_path)
+    path = acceptance.default_config_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    original = json.dumps({"server_args": ["--model-config", "unused.json", "--model-config=model.json"]}).encode()
+    path.write_bytes(original)
+    (path.parent / "api-key.dpapi").write_bytes(b"fixture ciphertext")
+    _, settings = acceptance.saved_configuration()
+    revision = acceptance.configuration_revision(path)
+    identity = {"model_configuration_sha256": settings.configuration_sha256(), "launcher_revision": revision}
+    assert acceptance.saved_configuration(identity) == (path, settings)
+
+    archive = path.parent / ("frozen-" + revision) / path.relative_to(tmp_path / "local")
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(original)
+    cipher = archive.parent / "api-key.dpapi"
+    cipher.write_bytes(b"fixture ciphertext")
+    path.write_text(json.dumps({"server_args": ["--model-config", "daily.json"]}))
+    (path.parent / "api-key.dpapi").write_bytes(b"new ciphertext")
+    assert acceptance.saved_configuration(identity) == (archive, settings)
+    cipher.write_bytes(b"changed ciphertext")
+    with pytest.raises(ValueError, match="credential identity"):
+        acceptance.saved_configuration(identity)
+    cipher.write_bytes(b"fixture ciphertext")
+    raw = json.loads(args.model_config.read_bytes())
+    raw["profiles"][0]["max_output_tokens"] = 1024
+    args.model_config.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="model configuration"):
+        acceptance.saved_configuration(identity)
+    archive.unlink()
+    with pytest.raises(ValueError, match="Missing"):
+        acceptance.saved_configuration(identity)
+
+
 @pytest.mark.asyncio
 async def test_reopen_charges_probe_network_error_and_pending_model(tmp_path):
     args = setup_campaign(tmp_path)
