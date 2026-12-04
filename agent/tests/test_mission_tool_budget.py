@@ -74,7 +74,7 @@ async def test_streaming_requests_use_explicit_provider_limit_without_decrementi
         usage = {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12}}
         data = "".join("data: " + json.dumps(value) + "\n\n" for value in (delta, finish, usage)) + "data: [DONE]\n\n"
         return httpx.Response(200, content=data.encode(), headers={"Content-Type": "text/event-stream"})
-    budget = ModelBudget(max_output_tokens=1)
+    budget = ModelBudget()
     config = configuration()
     async with ModelGateway(config, output_limits={"offline": 12_000}, secret_resolver=lambda _: "offline-key",
             transport_factory=lambda _: httpx.MockTransport(handler)) as gateway:
@@ -83,13 +83,13 @@ async def test_streaming_requests_use_explicit_provider_limit_without_decrementi
             assert [event async for event in client.stream_chat([])]
         assert [body["max_tokens"] for body in seen] == [12_000, 12_000]
         assert budget.output_tokens == 14
-        fresh = gateway.for_route("analysis", budget=ModelBudget(max_output_tokens=12_000))
+        fresh = gateway.for_route("analysis", budget=ModelBudget())
         assert [event async for event in fresh.stream_chat([])]
         assert seen[-1]["max_tokens"] == 12_000
 
 
 @pytest.mark.asyncio
-async def test_concurrent_requests_exceed_old_token_limits_and_share_the_call_limit():
+async def test_concurrent_requests_track_token_usage_and_share_the_call_limit():
     seen = []
     entered, release = asyncio.Event(), asyncio.Event()
     async def handler(request):
@@ -100,7 +100,7 @@ async def test_concurrent_requests_exceed_old_token_limits_and_share_the_call_li
             entered.set()
             await release.wait()
         return httpx.Response(200, json=completion(output=output))
-    budget = ModelBudget(max_model_calls=3, max_output_tokens=1)
+    budget = ModelBudget(max_model_calls=3)
     async with ModelGateway(configuration(), secret_resolver=lambda _: "offline-key",
             transport_factory=lambda _: httpx.MockTransport(handler)) as gateway:
         client = gateway.for_route("analysis", budget=budget)
@@ -117,7 +117,7 @@ async def test_concurrent_requests_exceed_old_token_limits_and_share_the_call_li
             await running
         assert all("max_tokens" not in body for body in seen)
         assert budget.output_tokens == 10_000 and budget.model_calls == 3
-        await gateway.for_route("analysis", budget=ModelBudget(max_output_tokens=12_000)).chat([])
+        await gateway.for_route("analysis", budget=ModelBudget()).chat([])
         assert len(seen) == 4 and "max_tokens" not in seen[-1]
 
 
@@ -127,7 +127,7 @@ async def test_missing_usage_is_estimated_for_each_request_and_allows_continuati
     def handler(request):
         seen.append(request)
         return httpx.Response(200, json=completion(usage=False))
-    budget = ModelBudget(max_output_tokens=12_000)
+    budget = ModelBudget()
     async with ModelGateway(configuration(), secret_resolver=lambda _: "offline-key",
             transport_factory=lambda _: httpx.MockTransport(handler)) as gateway:
         client = gateway.for_route("analysis", budget=budget)
@@ -146,7 +146,7 @@ async def test_unknown_provider_keeps_its_existing_chat_signature_across_calls()
             return reply(usage={"prompt_tokens": 100, "completion_tokens": 30, "total_tokens": 130})
         async def aclose(self):
             pass
-    budget = ModelBudget(max_output_tokens=12_000)
+    budget = ModelBudget()
     async with ModelGateway(configuration(), secret_resolver=lambda _: "offline-key",
             provider_factory=lambda *_: Provider()) as gateway:
         client = gateway.for_route("analysis", budget=budget)
@@ -155,15 +155,7 @@ async def test_unknown_provider_keeps_its_existing_chat_signature_across_calls()
         assert len(requests) == budget.model_calls == 2 and budget.output_tokens == 60
 
 
-@pytest.mark.asyncio
-async def test_agent_budget_can_use_legacy_token_fields_above_its_definition():
-    seen = []
-    definition = AgentRegistry().get("root-cause-analyst.v1")
-    budget = ModelBudget(**(definition.limits.model_dump() | {"max_input_tokens": 10**9, "max_output_tokens": 10**9}))
-    def handler(request):
-        seen.append(json.loads(request.content))
-        return httpx.Response(200, json=completion())
-    async with ModelGateway(configuration(), secret_resolver=lambda _: "offline-key",
-            transport_factory=lambda _: httpx.MockTransport(handler)) as gateway:
-        await gateway.for_agent(definition, budget=budget).chat([])
-        assert len(seen) == budget.model_calls == 1 and budget.output_tokens == 30
+@pytest.mark.parametrize("removed", ["max_input_tokens", "max_output_tokens"])
+def test_runtime_budget_rejects_removed_token_limits(removed):
+    with pytest.raises(TypeError, match=removed):
+        ModelBudget(**{removed: 1})

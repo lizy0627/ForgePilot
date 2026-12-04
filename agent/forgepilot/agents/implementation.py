@@ -27,6 +27,7 @@ from ..mission_observability import model_call, tool_call, validate_tool
 from ..mission_tools import MissionToolDependencies
 from ..models.accounting import ModelBudget
 from ..orchestration.analysis_review import AnalysisReviewStore, scope_content
+from ..orchestration.frozen_graph import read_frozen_graph
 from ..orchestration.graph import validate_graph
 from ..orchestration.models import GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus, NodeType, FailureKind
 from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
@@ -39,10 +40,11 @@ from ..repository import Repository
 from ..workspace_manager import WorkspaceManager
 from .analysis_tools import validate_evidence
 from .implementation_tools import ImplementationTools
+from .legacy_definitions import read_legacy_limits
 from .prompts import get_prompt
 from .project_context import is_bootstrap
-from .registry import AgentRegistry
-from .workflow_graphs import analysis_with_approval, execution_approval
+from .registry import AgentRegistry, legacy_definition
+from .workflow_graphs import analysis_with_approval, execution_approval, verify_workflow_graph
 
 
 class ScopeExpansion(ArtifactModel):
@@ -99,7 +101,7 @@ class ImplementationService:
         self.runner = GraphRunner(self.graph_storage, HandlerRegistry({
             "execution_approval": self._gate, "implementer.v1": self._handler,
         }), workspace_backend=workspace_manager, coordinator=coordinator_for_storage(events),
-            resolve_approved_inputs=self._approved_inputs, check_replay_budget=self._check_replay_budget)
+            resolve_approved_inputs=self._approved_inputs, check_replay_budget=self.check_replay_budget)
         if single_agent:
             self.runner.handlers.register("generalist.v1", self._handler)
         # Optional composition is declared before graph creation, never appended
@@ -151,7 +153,7 @@ class ImplementationService:
                     kwargs = {**kwargs, "intelligence": tools.intelligence, "retrieval": tools.retrieval}
                 self._analysis_services[task_id] = AnalysisService(
                     self.events, repository, self.gateway, single_agent=self.single_agent,
-                    graph_storage=self.graph_storage, task_id=task_id, **kwargs)
+                    graph_storage=self.graph_storage, task_id=task_id, load_review_graph=self.load_frozen_graph, **kwargs)
             return self._analysis_services[task_id]
 
     def _analysis_handler(self, context):
@@ -160,7 +162,7 @@ class ImplementationService:
     def load_frozen_graph(self, task_id):
         """Rebuild the stored definition and verify it against the current workflow."""
         run = self.events.missions.get_graph_run(task_id)
-        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+        graph = read_frozen_graph(run)
         if graph.graph_id == "controlled-implementation.v1":
             expected = self.graph(task_id)
         elif graph.graph_id in {"task-analysis-implementation.v1", "task-analysis-implementation-locked.v1"}:
@@ -173,9 +175,7 @@ class ImplementationService:
                 locked_task_spec=locked)
         else:
             raise ForgePilotError("graph_definition", "Task was not created as an implementation graph")
-        if graph.definition_hash != expected.definition_hash:
-            raise ForgePilotError("graph_definition", "Persisted implementation definition or limits changed")
-        return expected
+        return verify_workflow_graph(graph, expected, "Persisted implementation definition or limits changed")
 
     def freeze_analysis_request(self, task_id, request, *, inspect_workspace=False):
         """Detect initialization once, after workspace creation and selected baseline application.
@@ -201,7 +201,7 @@ class ImplementationService:
                 if all(is_starter_path(path) for path in snapshot.file_hashes) else None)
             return request.model_copy(update={"project_context": project_context})
         from ..orchestration.models import _plain_json
-        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+        graph = read_frozen_graph(run)
         draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
         frozen = AnalysisRequest.model_validate(_plain_json(draft.settings["request"])) if draft else None
         return request.model_copy(update={"project_context": frozen.project_context if frozen else None})
@@ -223,7 +223,7 @@ class ImplementationService:
         """
         request = self.freeze_analysis_request(task_id, request, inspect_workspace=True)
         graph = self.build_analysis_graph(task_id, request, locked_task_spec=locked_task_spec)
-        self._create_run(task_id, graph, ())
+        graph = self._create_run(task_id, graph, ())
         return await self._run_worker(task_id, self.runner.run, task_id, graph)
 
     def _create_run(self, task_id, graph, ids):
@@ -240,13 +240,15 @@ class ImplementationService:
                 current = self.runner.store.create_run(task_id, validate_graph(graph),
                     inputs=tuple((item, self.events.artifacts.get(item).content_sha256) for item in ids),
                     policy_hash=self.runner.policy.definition_hash)
+            run = self.events.missions.get_graph_run(task_id)
+            graph = verify_workflow_graph(read_frozen_graph(run), graph, "Existing task has a different graph definition")
             if current.definition_hash != graph.definition_hash:
                 raise ForgePilotError("graph_definition", "Existing task has a different graph definition")
-            run = self.events.missions.get_graph_run(task_id)
             if run["workspace_id"] is None:
                 self.events.missions.save_workspace(**record)
                 self.events.missions.update_graph_run(task_id, previous_revision=current.revision,
                                                      workspace_id=record["workspace_id"])
+            return graph
 
     def _package(self, task_id, artifact_ids):
         artifacts = tuple(self.events.artifacts.get(item) for item in artifact_ids)
@@ -322,7 +324,7 @@ class ImplementationService:
             raise ForgePilotError("artifact_scope", "Duplicate implementation inputs")
         self._package(task_id, ids)
         graph = self.graph(task_id)
-        self._create_run(task_id, graph, ids)
+        graph = self._create_run(task_id, graph, ids)
         # GraphRunner rejects a different graph, input set or budget on repeat.
         return await self._run_worker(task_id, self.runner.run, task_id, graph, input_artifact_ids=ids)
 
@@ -358,6 +360,7 @@ class ImplementationService:
     def approve_existing_tests(self, review, *, approved_by="user", audit_event=None):
         """Independent host approval of the exact test paths listed in TaskSpec."""
         with self.events.missions.consistent_view():
+            self.load_frozen_graph(review.task_id)
             self.check_review(review)
             spec = self.events.artifacts.get(review.task_spec_artifact_id)
             paths = spec.content.test_policy.modifiable_existing_test_patterns
@@ -372,9 +375,10 @@ class ImplementationService:
     async def approve(self, review, *, approved_by="user"):
         def approve_and_run():
             with self.events.missions.consistent_view():
+                graph = self.load_frozen_graph(review.task_id)
                 self.check_review(review)
                 self._save_approval(review, approved_by, "execution")
-            return self.runner.approve_human(review.task_id, self.load_frozen_graph(review.task_id), "execution_approval",
+            return self.runner.approve_human(review.task_id, graph, "execution_approval",
                                              expected_revision=review.revision)
         return await self._run_worker(review.task_id, approve_and_run)
 
@@ -500,8 +504,12 @@ class ImplementationService:
 
     def _writer_budget(self, task_id, node, previous_attempt):
         from ..orchestration.models import _plain_json
-        limits = self.agents.validate_limits(node.agent_id or self.definition.agent_id,
-            _plain_json(node.settings["limits"]) if "limits" in node.settings else self.limits)
+        limits = self.limits
+        if "limits" in node.settings:
+            limits = _plain_json(node.settings["limits"])
+            if legacy_definition(node.agent_id, node.agent_definition_hash) is not None:
+                limits = read_legacy_limits(limits)
+        limits = self.agents.validate_limits(node.agent_id or self.definition.agent_id, limits)
         key = (task_id, node.node_id)
         paused_usage = self.scope_expansions.approved_budget(*key, previous_attempt) if previous_attempt else None
         if paused_usage is not None:
@@ -512,7 +520,7 @@ class ImplementationService:
             raise ForgePilotError("llm_budget", "Restart cannot replenish an unknown implementation budget")
         return ModelBudget.from_limits(limits)
 
-    def _check_replay_budget(self, task_id, node, previous_attempt):
+    def check_replay_budget(self, task_id, node, previous_attempt):
         from .analysis import STAGES
         if node.handler in STAGES:
             self._analysis_for(task_id).check_replay_budget(task_id, node, previous_attempt)

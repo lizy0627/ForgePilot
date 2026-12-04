@@ -111,7 +111,7 @@ async def test_network_retry_fallback_schema_repair_four_attempts_accounted():
         return httpx.Response(200, json=completion('not json' if len(seen) == 3 else '{"ok":true}',
             usage={"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7,
                    "private_context": KEY, "reasoning": "hidden thought"}))
-    budget = ModelBudget(max_model_calls=4, max_input_tokens=10000, max_output_tokens=200)
+    budget = ModelBudget(max_model_calls=4)
     async with gateway_for(handler) as gateway:
         client = gateway.for_route("analysis", role="root_cause_analyst", budget=budget,
                                    prompt_version="analyst-prompt.v1")
@@ -207,7 +207,7 @@ async def test_unknown_tool_and_missing_invalid_arguments(name, arguments, attem
 
 
 @pytest.mark.asyncio
-async def test_call_budget_stops_retry_while_legacy_token_fields_allow_recovery():
+async def test_retry_and_fallback_consume_attempts_from_the_call_budget():
     seen = []
     def handler(request):
         seen.append(request)
@@ -217,7 +217,7 @@ async def test_call_budget_stops_retry_while_legacy_token_fields_allow_recovery(
         with pytest.raises(ForgePilotError, match="llm_budget"):
             await gateway.for_route("analysis", budget=budget).chat([])
         assert budget.model_calls == len(seen) == 1
-        budget = ModelBudget(max_input_tokens=1, max_output_tokens=1)
+        budget = ModelBudget(max_model_calls=3)
         with pytest.raises(ForgePilotError, match="llm_network"):
             await gateway.for_route("analysis", budget=budget).chat([])
         assert budget.model_calls == 3 and len(seen) == 4 and budget.input_tokens > 1

@@ -544,8 +544,7 @@ async def test_tool_budget_is_charged_before_dispatch(cpp_repo, tmp_path):
     provider = AnalysisProvider(cpp_repo, tool_loop=True)
     service, _, events, gateway = await service_for(cpp_repo, tmp_path, provider=provider)
     task_id = str(uuid4())
-    service._budgets[(task_id, "root_cause_analysis")] = ModelBudget(max_model_calls=4,
-        max_tool_calls=0, max_input_tokens=40000, max_output_tokens=12000)
+    service._budgets[(task_id, "root_cause_analysis")] = ModelBudget(max_model_calls=4, max_tool_calls=0)
     try:
         result = await service.run(task_id, request())
         assert result.status == NodeStatus.FAILED

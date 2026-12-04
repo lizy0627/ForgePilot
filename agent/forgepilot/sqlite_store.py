@@ -235,14 +235,15 @@ class SqliteEventStore(ConversationStore, MemoryStore):
         higher-level migration or user-directed decision supplies known metadata.
         """
         # Local imports keep the persistence bootstrap independent of runner imports.
+        from .orchestration.frozen_graph import read_frozen_graph
         from .orchestration.graph import validate_graph
-        from .orchestration.models import GraphDefinition, SHA256
+        from .orchestration.models import SHA256
         from .orchestration.recovery import RecoveryManager, RecoveryPlan
         from .orchestration.execution import coordinator_for_storage
 
         with self._lock:
             runs = self._db.execute(
-                """SELECT task_id,current_revision,definition_hash,definition_json,policy_hash
+                """SELECT task_id,current_revision,graph_id,graph_version,definition_hash,definition_json,policy_hash
                    FROM task_graph_runs WHERE recovery_required=1 AND status NOT IN
                    ('succeeded','failed','cancelled','skipped','completed') ORDER BY task_id"""
             ).fetchall()
@@ -254,12 +255,11 @@ class SqliteEventStore(ConversationStore, MemoryStore):
                 blocked_reason = "legacy_graph_policy_missing"
             else:
                 try:
-                    definition = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+                    definition = read_frozen_graph(run)
                     validate_graph(definition)
-                    if (definition.definition_hash != run["definition_hash"]
-                            or not SHA256.fullmatch(run["policy_hash"])):
+                    if not SHA256.fullmatch(run["policy_hash"]):
                         blocked_reason = "recovery_integrity"
-                except (ValueError, TypeError, KeyError, AttributeError):
+                except (ForgePilotError, ValueError, TypeError):
                     blocked_reason = "recovery_integrity"
             if blocked_reason:
                 plan = RecoveryPlan(run["task_id"], run["current_revision"], "", None,

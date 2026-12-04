@@ -109,17 +109,12 @@ class Accounting:
 
 class ModelBudget:
     """Track token use and enforce shared call counts and the node deadline."""
-    def __init__(self, *, max_model_calls=8, max_input_tokens=None,
-                 max_output_tokens=None, max_tool_calls=40, timeout_seconds=900):
+    def __init__(self, *, max_model_calls=8, max_tool_calls=40, timeout_seconds=900):
         if (type(max_model_calls) is not int or max_model_calls < 1
                 or type(max_tool_calls) is not int or max_tool_calls < 0
-                or any(v is not None and (type(v) is not int or v < 1)
-                       for v in (max_input_tokens, max_output_tokens))
                 or type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= 3600):
             raise ValueError("Invalid model budget")
         self.max_model_calls, self.max_tool_calls = max_model_calls, max_tool_calls
-        # Retain historical definition fields for callers reading old snapshots.
-        self.max_input_tokens, self.max_output_tokens = max_input_tokens, max_output_tokens
         self.model_calls = self.input_tokens = self.output_tokens = self.tool_calls = 0
         self.timeout_seconds = timeout_seconds
         self.deadline = monotonic() + timeout_seconds
@@ -163,8 +158,6 @@ class ModelBudget:
             self.input_tokens += input_tokens
             self.output_tokens += output_tokens
             return input_tokens, output_tokens
-
-    reserve_request = reserve
 
     def check_model_call(self) -> None:
         """Check whether one more provider dispatch is possible without reserving it."""

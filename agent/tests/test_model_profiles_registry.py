@@ -17,8 +17,8 @@ def profile(name="primary", family="family-a", **changes):
     return ModelProfile(**values)
 
 
-def registry_json(*definitions):
-    return json.dumps({"schema_version": "1.0", "agents": [
+def registry_json(*definitions, version="2.0"):
+    return json.dumps({"schema_version": version, "agents": [
         value.model_dump(mode="json") if hasattr(value, "model_dump") else value for value in definitions
     ]})
 
@@ -146,6 +146,40 @@ def test_registry_loads_versioned_manifest_and_validates_prompt_role(tmp_path):
     registry = AgentRegistry.from_json(registry_json(invalid),
         prompt_versions={"implementer-prompt.v2": "implementer"})
     assert registry.get("implementer.v1").prompt_version == "implementer-prompt.v2"
+
+
+@pytest.mark.parametrize("retired", [
+    {}, {"max_output_tokens": None}, {"max_input_tokens": 8000, "max_output_tokens": 128},
+])
+def test_loading_v1_agent_manifest_preserves_active_limits_and_source(tmp_path, retired):
+    definition = BUILTIN_AGENT_DEFINITIONS[3].model_dump(mode="json")
+    definition["limits"]["max_model_calls"] = 2
+    old = {**definition, "schema_version": "1.0", "limits": {**definition["limits"], **retired}}
+    path = tmp_path / "agents.json"
+    raw = registry_json(old, version="1.0").encode()
+    path.write_bytes(raw)
+    assert AgentRegistry.load(path).get("implementer.v1").model_dump(mode="json") == definition
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("fields", [
+    {"max_input_tokens": False}, {"max_output_tokens": 0}, {"max_input_tokens": "4096"},
+    {"max_tool_calls": 257}, {"extra": "field"},
+])
+def test_old_manifest_validates_all_limits_before_conversion(fields):
+    definition = BUILTIN_AGENT_DEFINITIONS[3].model_dump(mode="json")
+    definition["schema_version"] = "1.0"
+    definition["limits"].update(fields)
+    with pytest.raises(ForgePilotError, match="agent_config"):
+        AgentRegistry.from_json(registry_json(definition, version="1.0"))
+
+
+@pytest.mark.parametrize("manifest,definition_version", [("1.0", "2.0"), ("2.0", "1.0")])
+def test_registry_rejects_mixed_manifest_versions(manifest, definition_version):
+    definition = BUILTIN_AGENT_DEFINITIONS[3].model_dump(mode="json")
+    definition["schema_version"] = definition_version
+    with pytest.raises(ForgePilotError, match="agent_config"):
+        AgentRegistry.from_json(registry_json(definition, version=manifest))
 
 
 @pytest.mark.parametrize("changes", [

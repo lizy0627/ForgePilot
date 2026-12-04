@@ -1,5 +1,9 @@
 """Shared pieces of the frozen implementation and delivery graphs."""
+from ..artifacts.canonical import content_sha256
+from ..errors import ForgePilotError
 from ..orchestration.models import GraphDefinition, NodeDefinition, NodeType
+from .legacy_definitions import legacy_builtin_limits, read_legacy_limits
+from .registry import legacy_definition
 
 
 LEGACY_DELIVERY_GRAPH_IDS = frozenset({
@@ -27,3 +31,32 @@ def analysis_with_approval(analysis: GraphDefinition, gate: NodeDefinition) -> t
         *(node for node in analysis.nodes if node.node_id != gate.node_id),
         gate.with_dependencies(analysis_gate.dependencies),
     )
+
+
+def verify_workflow_graph(frozen: GraphDefinition, expected: GraphDefinition, message: str) -> GraphDefinition:
+    """Match a complete workflow in one schema generation. Keep its original execution identity."""
+    if frozen == expected and frozen.definition_hash == expected.definition_hash:
+        return frozen
+    # A v1 workflow stored full identities for *all* Agent nodes. Mixed schema
+    # or prompt generations cannot inherit the permissions of an approved graph.
+    projected = frozen.to_dict()
+    for node in projected["nodes"]:
+        if node["node_type"] != NodeType.AGENT.value:
+            continue
+        definition = legacy_definition(node["agent_id"], node["agent_definition_hash"])
+        if definition is None:
+            raise ForgePilotError("graph_definition", message)
+        node["agent_definition_hash"] = definition.definition_hash
+        settings = node["settings"]
+        if "limits" in settings:
+            # Only the implementer accepted host-selected limits. Every repair
+            # round froze the exact built-in limits, including the retired keys.
+            if node["handler"] == "repair.v1" and settings["limits"] != legacy_builtin_limits(definition).model_dump():
+                raise ForgePilotError("graph_definition", message)
+            try:
+                settings["limits"] = read_legacy_limits(settings["limits"]).model_dump(mode="json")
+            except (TypeError, ValueError):
+                raise ForgePilotError("graph_definition", message) from None
+    if content_sha256(projected) != content_sha256(expected.to_dict()):
+        raise ForgePilotError("graph_definition", message)
+    return frozen

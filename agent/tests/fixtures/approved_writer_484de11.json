@@ -1,0 +1,15 @@
+{
+  "review": {
+    "task_id": "c976faa4-7f3b-4c1c-a8af-b3acfce3bd97",
+    "revision": 5,
+    "task_spec_artifact_id": "671b2aef-1022-446b-aa35-4bb714811551",
+    "task_spec_hash": "5dcb8a55855739ac84c3eeb58646b622b5c81cc5dc0414117669a2ed31e4e8f6",
+    "plan_artifact_id": "dd5253ac-c651-4e66-aec5-b4251632f784",
+    "plan_hash": "0052dba4e825307e929186291976908ea62d8d4adb1af0f7be70febc8767b130",
+    "scope_hash": "619f8b2ff8e918cd357eaea90448a26bb3751edc1407954f7b128d5ed12c60d7",
+    "review_hash": "dd25e5ceea7b3426736005b446a59c9baadb9ba71d75b72e9348efec035799a1"
+  },
+  "graph_hash": "214fc1f2c5ad78f702a35a43e4ccdf9d79f2b50c660363094eca75519016f6ae",
+  "checkpoint_id": "checkpoint-fff17afb6dc50b44af436ce0af7a381c1f92e5d7ee477215f68f2ddd14431872",
+  "idempotency_key": "112f595cc254a31dc6186db3b931fee40ffbadd360392e1223299a4dc26a3ce8"
+}

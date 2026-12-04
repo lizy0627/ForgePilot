@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ..artifacts.canonical import unique_json_pairs
 from ..errors import ForgePilotError
 from ..windows_secrets import unprotect_secrets
 
@@ -69,15 +70,6 @@ class ModelRoute(BaseModel):
         if self.primary == self.fallback:
             raise ValueError("Fallback must name a different model profile")
         return self
-
-
-def _unique_json_pairs(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError("Duplicate JSON field")
-        value[key] = item
-    return value
 
 
 class ModelConfiguration(BaseModel):
@@ -163,7 +155,7 @@ def parse_model_configuration(raw: str | bytes) -> tuple[ModelConfiguration, dic
     try:
         if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > MAX_CONFIGURATION_BYTES:
             raise ValueError("Configuration too large")
-        data = json.loads(raw, object_pairs_hook=_unique_json_pairs)
+        data = json.loads(raw, object_pairs_hook=unique_json_pairs)
         limits = {}
         if isinstance(data, dict) and isinstance(data.get("profiles"), list):
             for profile in data["profiles"]:

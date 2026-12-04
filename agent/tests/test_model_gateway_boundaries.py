@@ -68,7 +68,7 @@ async def test_shared_budget_reservation_blocks_concurrent_overspend():
             started.set()
             await release.wait()
             return reply(usage={"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5})
-    budget = ModelBudget(max_model_calls=1, max_input_tokens=10000, max_output_tokens=32)
+    budget = ModelBudget(max_model_calls=1)
     async with ModelGateway(configuration(), secret_resolver=lambda _: KEY,
                             provider_factory=lambda *_: Provider()) as gateway:
         client = gateway.for_route("chat", budget=budget)

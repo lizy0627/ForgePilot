@@ -19,6 +19,7 @@ from ..errors import ForgePilotError, node_failure_reason
 from ..models.accounting import ModelBudget
 from ..models.errors import category_of
 from ..models.profiles import legacy_configuration_payload
+from ..orchestration.frozen_graph import read_frozen_graph
 from ..orchestration.models import (EdgeCondition, EdgeDefinition, FailureKind, GraphDefinition, NodeMetrics,
                                     NodeDefinition, NodeResult, NodeStatus, NodeType, _plain_json)
 from ..repair import MAX_REPAIR_ROUNDS
@@ -27,6 +28,7 @@ from .implementation import ImplementationService
 from .workflow_graphs import (
     LEGACY_DELIVERY_GRAPH_IDS, LOCKED_ANALYSIS_DELIVERY_IDS, MULTI_AGENT_DELIVERY_IDS,
     ORDINARY_ANALYSIS_DELIVERY_IDS, SINGLE_AGENT_DELIVERY_IDS, analysis_with_approval, execution_approval,
+    verify_workflow_graph,
 )
 
 
@@ -132,7 +134,7 @@ class DeliveryWorkflow(ImplementationService):
     def load_frozen_graph(self, task_id):
         """Verify the frozen graph hash and the configuration of its analysis and execution nodes."""
         run = self.events.missions.get_graph_run(task_id)
-        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+        graph = read_frozen_graph(run)
         if graph.graph_id in LEGACY_DELIVERY_GRAPH_IDS:
             raise ForgePilotError("graph_definition",
                 "This task uses the previous delivery graph; recreate the mission and approve its execution plan "
@@ -150,10 +152,7 @@ class DeliveryWorkflow(ImplementationService):
                 allow_locked_test_scope=bool(draft.settings.get("allow_locked_test_scope", False)))
         else:
             raise ForgePilotError("graph_definition", "Task is not a validated delivery graph")
-        persisted_hash = run["definition_hash"]
-        if expected.definition_hash != persisted_hash or graph.definition_hash != persisted_hash:
-            raise ForgePilotError("graph_definition", "Frozen delivery graph changed")
-        return expected
+        return verify_workflow_graph(graph, expected, "Frozen delivery graph changed")
 
     def _package(self, task_id, artifact_ids):
         # The Graph carries reports between deterministic nodes; only explicit
@@ -445,13 +444,13 @@ class DeliveryWorkflow(ImplementationService):
                 "remaining_repair_rounds": MAX_REPAIR_ROUNDS - round_number + 1,
                 "repair_round": round_number}
 
-    def _check_replay_budget(self, task_id, node, previous_attempt):
+    def check_replay_budget(self, task_id, node, previous_attempt):
         if node.handler == "reviewer.v1" and previous_attempt:
             budget = self._budgets.get((task_id, node.node_id))
             if budget is None:
                 raise ForgePilotError("llm_budget", "Restart cannot replenish Reviewer budget")
             budget.check_model_call()
-        super()._check_replay_budget(task_id, node, previous_attempt)
+        super().check_replay_budget(task_id, node, previous_attempt)
 
     def _review_handler(self, context):
         spec, plan, evidence = self._package(context.task_id, context.input_artifact_ids)
@@ -465,7 +464,7 @@ class DeliveryWorkflow(ImplementationService):
         try:
             key = context.task_id, context.node.node_id
             if key not in self._budgets:
-                self._check_replay_budget(context.task_id, context.node, context.attempt - 1)
+                self.check_replay_budget(context.task_id, context.node, context.attempt - 1)
                 self._budgets[key] = ModelBudget.from_limits(self.reviewer.definition.limits)
             report = self._await(self._review_agent(context, spec, changes, validation, evidence,
                 self._budgets[key], require_oracle=self._requires_oracle(context.task_id, spec, plan)))

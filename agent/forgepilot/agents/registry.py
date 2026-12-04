@@ -7,17 +7,15 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from ..artifacts.canonical import unique_json_pairs
 from ..errors import ForgePilotError
-from .definitions import AgentDefinition, AgentLimits
+from .definitions import AGENT_SCHEMA_VERSION, AgentDefinition, AgentLimits
+from .legacy_definitions import AgentDefinition as LegacyDefinition, legacy_builtin_hash
 from .prompts import AGENT_PROMPT_VERSIONS
 
 
-def _limits(model=8, tools=40, input_tokens=64_000, output_tokens=12_000, timeout=900):
-    # Keep the historical token metadata in built-in definition hashes for existing missions.
-    return AgentLimits(
-        max_model_calls=model, max_tool_calls=tools, max_input_tokens=input_tokens,
-        max_output_tokens=output_tokens, timeout_seconds=timeout,
-    )
+def _limits(model=8, tools=40, timeout=900):
+    return AgentLimits(max_model_calls=model, max_tool_calls=tools, timeout_seconds=timeout)
 
 
 _V1_DEFINITIONS = (
@@ -27,7 +25,7 @@ _V1_DEFINITIONS = (
         prompt_version="orchestrator-prompt.v1", model_route="orchestration",
         input_artifacts=("TaskSpec", "EvidenceBundle"), output_artifacts=("TaskSpec", "ExecutionPlan", "DeliveryBundle"),
         capabilities=("repository.read", "repository.search", "repository.rag"),
-        limits=_limits(model=3, input_tokens=80_000),
+        limits=_limits(model=3),
     ),
     AgentDefinition(
         agent_id="root-cause-analyst.v1", display_name="Root Cause Analyst", role="root_cause_analyst",
@@ -35,7 +33,7 @@ _V1_DEFINITIONS = (
         prompt_version="root-cause-analyst-prompt.v1", model_route="analysis",
         input_artifacts=("TaskSpec",), output_artifacts=("EvidenceBundle",),
         capabilities=("repository.read", "repository.search", "repository.symbols", "repository.references", "repository.rag", "mcp.read"),
-        limits=_limits(model=6, tools=50, input_tokens=80_000),
+        limits=_limits(model=6, tools=50),
     ),
     AgentDefinition(
         agent_id="impact-test-analyst.v1", display_name="Impact and Test Analyst", role="impact_test_analyst",
@@ -43,7 +41,7 @@ _V1_DEFINITIONS = (
         prompt_version="impact-test-analyst-prompt.v1", model_route="analysis",
         input_artifacts=("TaskSpec",), output_artifacts=("EvidenceBundle",),
         capabilities=("repository.read", "repository.search", "repository.symbols", "repository.references", "repository.rag", "mcp.read"),
-        limits=_limits(model=6, tools=50, input_tokens=80_000),
+        limits=_limits(model=6, tools=50),
     ),
     AgentDefinition(
         agent_id="implementer.v1", display_name="Implementer", role="implementer",
@@ -89,8 +87,24 @@ GENERALIST_DEFINITION = AgentDefinition(
     capabilities=("repository.read", "repository.search", "repository.symbols",
                   "repository.references", "repository.rag", "repository.patch",
                   "validation.read", "mcp.read"),
-    limits=_limits(model=8, tools=50, input_tokens=64_000, output_tokens=12_000),
+    limits=_limits(model=8, tools=50),
 )
+
+
+_LEGACY_DEFINITIONS = {
+    (agent.agent_id, legacy_builtin_hash(agent)): agent
+    for agent in (*BUILTIN_AGENT_DEFINITIONS, *V1_ANALYSIS_DEFINITIONS, GENERALIST_DEFINITION)
+}
+_ANALYST_ROLES = {"root_cause_analyst", "impact_test_analyst"}
+PARALLEL_ANALYST_IDENTITIES = frozenset(
+    key for key, agent in _LEGACY_DEFINITIONS.items() if agent.role in _ANALYST_ROLES
+) | frozenset(
+    (agent.agent_id, agent.definition_hash) for agent in BUILTIN_AGENT_DEFINITIONS if agent.role in _ANALYST_ROLES
+)
+
+
+def legacy_definition(agent_id: str | None, definition_hash: str | None) -> AgentDefinition | None:
+    return _LEGACY_DEFINITIONS.get((agent_id, definition_hash))
 
 
 class AgentRegistry:
@@ -133,24 +147,28 @@ class AgentRegistry:
         # These three prompts shipped together. The caller still rebuilds and
         # checks every node and the complete graph hash against durable storage.
         if graph is not None and not include_generalist:
-            old = {(d.agent_id, d.definition_hash) for d in V1_ANALYSIS_DEFINITIONS}
-            if any((node.agent_id, node.agent_definition_hash) in old for node in graph.nodes):
-                return cls(_V1_DEFINITIONS)
+            for node in graph.nodes:
+                if legacy_definition(node.agent_id, node.agent_definition_hash) in V1_ANALYSIS_DEFINITIONS:
+                    return cls(_V1_DEFINITIONS)
         return cls(include_generalist=include_generalist)
 
     @classmethod
     def from_json(cls, raw: str | bytes, *, prompt_versions=None, router=None):
         """Load a versioned, data-only manifest; fail atomically on invalid data."""
-        from ..models.profiles import MAX_CONFIGURATION_BYTES, _unique_json_pairs
+        from ..models.profiles import MAX_CONFIGURATION_BYTES
         try:
             if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > MAX_CONFIGURATION_BYTES:
                 raise ValueError("Agent registry exceeds size limit")
-            payload = json.loads(raw, object_pairs_hook=_unique_json_pairs)
+            payload = json.loads(raw, object_pairs_hook=unique_json_pairs)
             if (not isinstance(payload, dict) or set(payload) != {"schema_version", "agents"}
-                    or payload["schema_version"] != "1.0" or not isinstance(payload["agents"], list)
+                    or payload["schema_version"] not in ("1.0", AGENT_SCHEMA_VERSION)
+                    or not isinstance(payload["agents"], list)
                     or not 1 <= len(payload["agents"]) <= 128):
                 raise ValueError("Invalid Agent registry manifest")
-            return cls(payload["agents"], prompt_versions=prompt_versions, router=router)
+            definitions = payload["agents"]
+            if payload["schema_version"] == "1.0":
+                definitions = [LegacyDefinition.model_validate(item).current() for item in definitions]
+            return cls(definitions, prompt_versions=prompt_versions, router=router)
         except (ValueError, TypeError, RecursionError, UnicodeError, ValidationError):
             raise ForgePilotError("agent_config", "Invalid Agent registry configuration") from None
 

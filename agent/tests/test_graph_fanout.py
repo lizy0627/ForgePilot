@@ -286,7 +286,8 @@ def test_approval_and_recovery_cannot_overlap_another_tasks_analysts(operation, 
                 effects.append("checkpoint")
             return original_record(*args, **kwargs)
 
-        def inspect(task_id, definition):
+        def inspect(task_id, definition, *, read_only):
+            assert read_only is False
             assert active == 0, "Recovery Git inspection overlapped an Analyst"
             effects.append("inspect")
             return controller.store.snapshot(task_id)

@@ -21,6 +21,8 @@ from ..models.accounting import ModelBudget
 from ..models.errors import category_of
 from ..models.routing import route_uses_cloud
 from ..orchestration.analysis_review import AnalysisReviewStore
+from ..orchestration.frozen_graph import read_frozen_graph
+from ..orchestration.graph import validate_graph
 from ..orchestration.models import GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus, NodeType, FailureKind, _plain_json
 from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
 from ..orchestration.runner import GraphRunner
@@ -36,6 +38,7 @@ from .contracts import (
 )
 from .analysis_tools import build_analysis_registry, validate_evidence
 from .project_context import is_bootstrap
+from .workflow_graphs import verify_workflow_graph
 
 
 class AnalysisRequest(DraftTaskSpecInput):
@@ -153,21 +156,14 @@ class AnalysisService:
 
     def __init__(self, event_store, repository, gateway, *, retrieval=None,
                  intelligence=None, approved_mcp=(), approved_server_ids=(), policy=None,
-                 single_agent=False, graph_storage: GraphStorage | None = None, task_id=None):
+                 single_agent=False, graph_storage: GraphStorage | None = None, task_id=None, load_review_graph=None):
         self.events, self.repository, self.gateway = event_store, repository, gateway
         self.retrieval, self.intelligence = retrieval, intelligence
         self.approved_mcp = tuple(approved_mcp)
         self.approved_server_ids = tuple(approved_server_ids)
         self.single_agent = single_agent
-        graph = None
-        if task_id is not None and not single_agent:
-            try:
-                frozen = event_store.missions.get_graph_run(task_id)
-            except ForgePilotError as exc:
-                if exc.code != "unknown_graph":
-                    raise
-            else:
-                graph = GraphDefinition.from_dict(json.loads(frozen["definition_json"]))
+        self._load_review_graph = load_review_graph or self._standalone_review_graph
+        graph = self._stored_graph(task_id) if task_id is not None else None
         self.agents = AgentRegistry.for_analysis(graph, include_generalist=single_agent)
         stages = ("generalist_analysis", "generalist_plan") if single_agent else (
             "draft_task_spec", "root_cause_analysis", "impact_test_analysis", "generate_plan")
@@ -185,7 +181,7 @@ class AnalysisService:
         self._loop = None
         self._budgets = {}
         self._receipts = {}
-        self._active = set()
+        self._active_agents: dict[str, AgentRegistry] = {}
         self._pending = {}
         self._cancel_requests = set()
 
@@ -197,6 +193,10 @@ class AnalysisService:
         return self.runner.handlers.resolve(context.node)(context)
 
     def graph(self, request, *, locked_task_spec=None, allow_locked_test_scope=False, skills=()):
+        return self._graph(self.agents, request, locked_task_spec=locked_task_spec,
+                           allow_locked_test_scope=allow_locked_test_scope, skills=skills)
+
+    def _graph(self, agents, request, *, locked_task_spec, allow_locked_test_scope=False, skills=()):
         request = AnalysisRequest.model_validate(request)
         if allow_locked_test_scope and locked_task_spec is None:
             raise ForgePilotError("policy_denied", "Editable test scope requires a locked TaskSpec")
@@ -207,7 +207,7 @@ class AnalysisService:
                 raise ForgePilotError("policy_denied", "Locked TaskSpec changed trusted repository or data policy")
             self._validate_test_policy(locked_task_spec, allow_locked_test_scope=allow_locked_test_scope)
         def agent(stage, dependencies):
-            definition = self.agents.get(STAGES[stage][0])
+            definition = agents.get(STAGES[stage][0])
             settings = {"request": request.model_dump(mode="json")} if stage == "draft_task_spec" else {}
             if any(stage in skill.content.stages for skill in skills):
                 settings["skill_manifest_sha256"] = skill_manifest_sha256(skills)
@@ -242,8 +242,7 @@ class AnalysisService:
         ))
 
     async def run(self, task_id, request, *, locked_task_spec=None):
-        return await self._run_worker(task_id, self.runner.run, task_id,
-                                      self.graph(request, locked_task_spec=locked_task_spec))
+        return await self._run_worker(task_id, request, locked_task_spec, self.runner.run)
 
     def _locked_task_spec(self, context):
         """Publish a caller-supplied frozen TaskSpec without a model draft call.
@@ -268,19 +267,23 @@ class AnalysisService:
                           decision_summary="Frozen TaskSpec validated")
 
     async def retry(self, task_id, request, node_id, *, expected_revision, locked_task_spec=None):
-        return await self._run_worker(task_id, self.runner.retry, task_id,
-                                      self.graph(request, locked_task_spec=locked_task_spec),
+        return await self._run_worker(task_id, request, locked_task_spec, self.runner.retry,
                                       node_id, expected_revision=expected_revision)
 
-    async def _run_worker(self, task_id, operation, *args, **kwargs):
+    async def _run_worker(self, task_id, request, locked_task_spec, operation, *args, **kwargs):
         loop = asyncio.get_running_loop()
         if self._loop is not None and self._loop is not loop:
             raise ForgePilotError("analysis_loop", "AnalysisService must use one event loop")
-        if task_id in self._active:
+        if task_id in self._active_agents:
             raise ForgePilotError("graph_conflict", "Analysis is already running")
+        frozen = self._stored_graph(task_id)
+        agents = AgentRegistry.for_analysis(frozen, include_generalist=self.single_agent)
+        graph = self._graph(agents, request, locked_task_spec=locked_task_spec)
+        if frozen is not None:
+            graph = verify_workflow_graph(frozen, graph, "Persisted analysis definition changed")
         self._loop = loop
-        self._active.add(task_id)
-        worker = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+        self._active_agents[task_id] = agents
+        worker = asyncio.create_task(asyncio.to_thread(operation, task_id, graph, *args, **kwargs))
         try:
             result = await asyncio.shield(worker)
             await self.drain(task_id)
@@ -305,7 +308,7 @@ class AnalysisService:
             await self.drain(task_id)
             raise
         finally:
-            self._active.discard(task_id)
+            del self._active_agents[task_id]
 
     def cancel(self, task_id, *, expected_revision):
         return self.runner.cancel(task_id, expected_revision=expected_revision)
@@ -384,15 +387,20 @@ class AnalysisService:
             raise ForgePilotError("artifact_scope", "Analysis inputs belong to another task")
         return [item for item in artifacts if isinstance(item.content, content_type)]
 
-    def project_context(self, task_id):
-        """Only the host-frozen request can select the analysis mode."""
+    def _stored_graph(self, task_id):
         try:
             run = self.events.missions.get_graph_run(task_id)
         except ForgePilotError as exc:
             if exc.code != "unknown_graph":
                 raise
             return None
-        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
+        return read_frozen_graph(run)
+
+    def project_context(self, task_id):
+        """Only the host-frozen request can select the analysis mode."""
+        graph = self._stored_graph(task_id)
+        if graph is None:
+            return None
         draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
         if draft is None:
             return None
@@ -401,7 +409,8 @@ class AnalysisService:
 
     async def _agent(self, context):
         stage = context.node.node_id
-        definition = self.agents.get(context.node.agent_id or STAGES[stage][0])
+        agents = self._active_agents.get(context.task_id, self.agents)
+        definition = agents.get(context.node.agent_id or STAGES[stage][0])
         project_context = self.project_context(context.task_id)
         bootstrap = is_bootstrap(project_context)
         schema = output_schema(stage, project_context=project_context)
@@ -480,9 +489,9 @@ class AnalysisService:
         # analyst-only extras during planning. The same reviewed stage tools
         # are available to the corresponding multi-Agent nodes.
         capabilities = (() if bootstrap or stage == "draft_task_spec" else
-                        self.agents.get("root-cause-analyst.v1").capabilities
+                        agents.get("root-cause-analyst.v1").capabilities
                         if stage == "generalist_analysis" else
-                        self.agents.get("orchestrator.v1").capabilities
+                        agents.get("orchestrator.v1").capabilities
                         if stage == "generalist_plan" else definition.capabilities)
         with registry.as_capabilities(capabilities):
             tools = registry.get_specs()
@@ -654,7 +663,8 @@ class AnalysisService:
                 self.verify_evidence(context.task_id, bundle.content)
                 for item in bundle.content.items:
                     items.append(item.model_copy(update={"evidence_id": f"EV-{len(items)+1}"}))
-            if ((not self.single_agent and self.agents.get("orchestrator.v1").prompt_version != "orchestrator-prompt.v1")
+            agents = self._active_agents.get(context.task_id, self.agents)
+            if ((not self.single_agent and agents.get("orchestrator.v1").prompt_version != "orchestrator-prompt.v1")
                     or is_bootstrap(self.project_context(context.task_id))):
                 summary = "\n\n".join(f"{bundle.producer_node}: {bundle.content.summary}" for bundle in bundles)
             elif self.single_agent:
@@ -688,9 +698,24 @@ class AnalysisService:
     def review(self, task_id):
         return self.reviews.get(task_id)
 
+    def _standalone_review_graph(self, task_id):
+        graph = read_frozen_graph(self.events.missions.get_graph_run(task_id))
+        draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
+        if draft is None or "request" not in draft.settings:
+            raise ForgePilotError("graph_definition", "Frozen task has no analysis request")
+        agents = AgentRegistry.for_analysis(graph, include_generalist=self.single_agent)
+        expected = self._graph(agents, _plain_json(draft.settings["request"]),
+                               locked_task_spec=_plain_json(draft.settings.get("task_spec")),
+                               skills=stored_graph_skills(self.events, task_id, graph))
+        verify_workflow_graph(graph, expected, "Persisted analysis definition changed")
+        self.runner.assert_definition(self.runner.store.snapshot(task_id), validate_graph(graph))
+        return graph
+
     def approve(self, review, *, approved_by="user"):
-        self.validate_review_evidence(review.task_id)
-        return self.reviews.approve(review, approved_by=approved_by)
+        with self.events.missions.consistent_view():
+            self._load_review_graph(review.task_id)
+            self.validate_review_evidence(review.task_id)
+            return self.reviews.approve(review, approved_by=approved_by)
 
     def validate_review_evidence(self, task_id):
         snapshot = self.runner.store.snapshot(task_id)
@@ -722,15 +747,13 @@ class AnalysisService:
         self._validate_test_policy(spec)
         proposed = create_artifact(task_id=review.task_id, producer="orchestrator.v1", producer_node="review_revision",
             parent_artifact_ids=(revised.artifact_id, *evidence_ids, review.plan_artifact_id), content=revised_plan)
-        run = self.events.missions.get_graph_run(review.task_id)
-        graph = GraphDefinition.from_dict(json.loads(run["definition_json"]))
-        skills = stored_graph_skills(self.events, review.task_id, graph)
-        if skills:
-            if graph.definition_hash != run["definition_hash"]:
-                raise ForgePilotError("graph_definition", "Frozen graph changed before review revision")
-            validate_skill_routes(self, skills, spec.data_policy)
-        gate = next(n for n in graph.nodes if n.node_id == "execution_approval")
-        return self.reviews.replace(review, revised, proposed, gate, self.runner.policy.definition_hash)
+        with self.events.missions.consistent_view():
+            graph = self._load_review_graph(review.task_id)
+            skills = stored_graph_skills(self.events, review.task_id, graph)
+            if skills:
+                validate_skill_routes(self, skills, spec.data_policy)
+            gate = graph.node("execution_approval")
+            return self.reviews.replace(review, revised, proposed, gate, self.runner.policy.definition_hash)
 
     def _validate_plan_paths(self, spec, plan):
         from fnmatch import fnmatchcase

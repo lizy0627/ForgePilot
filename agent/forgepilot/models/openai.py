@@ -28,7 +28,6 @@ class OpenAICompatibleClient:
     _TOOL_CALL_LIMIT = 8
     _ARGUMENTS_LIMIT = 16_384
     supports_stream_diagnostics = True
-    supports_output_token_limit = True
 
     def __init__(self, base_url: str, api_key: str, model: str, *,
                  timeout: float = 60.0,

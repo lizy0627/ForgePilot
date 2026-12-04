@@ -1,5 +1,6 @@
 """The implementer exposes only the versioned, bounded implementation contract."""
 import pytest
+from pydantic import ValidationError
 
 from forgepilot.agents import AgentRegistry
 from forgepilot.agents.prompts import get_prompt
@@ -45,10 +46,10 @@ def test_implementer_budget_can_only_be_reduced():
             registry.validate_limits("implementer.v1", payload)
 
 
-def test_definition_accepts_missing_or_historical_token_fields():
+@pytest.mark.parametrize("field", ["max_input_tokens", "max_output_tokens"])
+def test_new_limits_reject_retired_fields(field):
     registry = AgentRegistry()
-    for token_fields in ({}, {"max_input_tokens": 500_000, "max_output_tokens": 100_000}):
-        payload = {"max_model_calls": 2, "max_tool_calls": 0, "timeout_seconds": 30, **token_fields}
-        result = registry.validate_limits("implementer.v1", payload)
-        assert result.max_input_tokens == token_fields.get("max_input_tokens")
-        assert result.max_output_tokens == token_fields.get("max_output_tokens")
+    payload = {"max_model_calls": 2, "max_tool_calls": 0, "timeout_seconds": 30}
+    assert registry.validate_limits("implementer.v1", payload).model_dump() == payload
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        registry.validate_limits("implementer.v1", {**payload, field: 100_000})

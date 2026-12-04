@@ -1,13 +1,18 @@
-"""Frozen workflow definitions captured from bdbcd08 before graph composition changed."""
+"""Frozen graph hashes from bdbcd08 and complete pre-upgrade payloads from 484de11."""
+import asyncio
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
+import gzip
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
+from forgepilot.agents.analysis import AnalysisService
+from forgepilot.agents.definitions import AgentLimits
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.agents.implementation import ImplementationService
 from forgepilot.agents.prompts import SYSTEM_PROMPTS, get_prompt
@@ -19,12 +24,17 @@ from forgepilot.mission_tools import MissionToolDependencies
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.orchestration.graph import validate_graph
 from forgepilot.orchestration.models import GraphDefinition, NodeStatus
+from forgepilot.repository import Repository
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.task_host import TaskHost
 from forgepilot.workspace_manager import WorkspaceManager
-from test_analysis_workflow import AnalysisProvider, request, spec_data
+from conftest import reply
+from test_analysis_tools import evidence
+from test_analysis_workflow import AnalysisProvider, plan_data, request, service_for, spec_data
 from test_bootstrap_analysis import repository
+from test_implementation_workflow import close_case, completed, make_case, patch
 from test_mission_factory import configuration
+from test_workspace_manager import committed_repo
 
 
 IMPLEMENTATION_ANALYSIS_V1 = "ba7d3e4455d04043bfa755ad94d3274806df02fee99df58b5735b64827505921"
@@ -59,12 +69,12 @@ def test_registered_orchestrator_versions_preserve_stage_prompts():
     } == ORCHESTRATOR_STAGE_HASHES
 
 
-def with_v1_analysis(graph):
-    definition = graph.to_dict()
-    for node in definition["nodes"]:
-        if node["agent_id"] in V1_ANALYSIS_HASHES:
-            node["agent_definition_hash"] = V1_ANALYSIS_HASHES[node["agent_id"]]
-    return GraphDefinition.from_dict(definition)
+def frozen_graph(name):
+    # Independent JSON documents captured with the workflow builders at 484de11.
+    # gzip shares the many identical node fragments across the graph-version matrix.
+    path = Path(__file__).with_name("fixtures") / "workflow_graphs_484de11.json.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        return GraphDefinition.from_dict(json.load(stream)[name])
 
 
 @pytest.mark.asyncio
@@ -80,7 +90,10 @@ async def test_frozen_v1_analysis_executes_the_51fcc9d_prompts_and_join(tmp_path
         manager.create(root, task_id)
         validator = SimpleNamespace(workspace=manager)
         initial = DeliveryWorkflow(events, manager, gateway, validator=validator)
-        graph = with_v1_analysis(initial.build_analysis_graph(task_id, request()))
+        graph = frozen_graph("2/multi/analysis")
+        for node in graph.nodes:
+            if node.agent_id in V1_ANALYSIS_HASHES:
+                assert node.agent_definition_hash == V1_ANALYSIS_HASHES[node.agent_id]
         initial._create_run(task_id, graph, ())
         reopened = DeliveryWorkflow(events, manager, gateway, validator=validator)
         result = await reopened.run(task_id)
@@ -129,7 +142,8 @@ def graph_workflow_factory(tmp_path):
 def test_reopening_paid_approval_verifies_each_historical_profile_limit(graph_workflow_factory):
     limits = {"writer": 4096, "reviewer": None}
     original = graph_workflow_factory(DeliveryWorkflow, output_limits=limits)
-    graph = original.graph()
+    graph = frozen_graph("2/multi/paid")
+    assert original.graph().node("execution_approval").settings == graph.node("execution_approval").settings
     legacy = configuration().model_dump(mode="json")
     for profile in legacy["profiles"]:
         profile["max_output_tokens"] = limits[profile["profile_id"]]
@@ -147,8 +161,8 @@ def test_reopening_paid_approval_verifies_each_historical_profile_limit(graph_wo
 
 def test_mixed_analysis_versions_cannot_resume_as_a_frozen_graph(graph_workflow_factory):
     service = graph_workflow_factory(DeliveryWorkflow)
-    current = service.build_analysis_graph("frozen", request())
-    mixed = with_v1_analysis(current).to_dict()
+    current = frozen_graph("2/multi/analysis-prompt-v2")
+    mixed = frozen_graph("2/multi/analysis").to_dict()
     for node in mixed["nodes"]:
         if node["node_id"] == "generate_plan":
             node["agent_definition_hash"] = current.node("generate_plan").agent_definition_hash
@@ -261,13 +275,11 @@ def test_workflow_rebuilds_frozen_graph(
         return service
 
     service = open_workflow()
-    if mode == "plain":
-        graph = service.graph()
-    else:
-        locked = spec_data() if mode == "locked" else None
-        current = service.build_analysis_graph("frozen", request(), locked_task_spec=locked)
-        graph = with_v1_analysis(current)
-        assert (current.definition_hash == graph.definition_hash) == single_agent
+    name = f"{version}/{'single' if single_agent else 'multi'}/{mode}"
+    graph = frozen_graph(name)
+    if mode != "plain":
+        next_prompt = frozen_graph(f"{name}-prompt-v2")
+        assert (next_prompt.definition_hash == graph.definition_hash) == single_agent
     service.runner.store.create_run("frozen", validate_graph(graph))
     service.events.close()
     reopened = open_workflow()
@@ -293,10 +305,257 @@ def test_composition_identifies_approval_in_reordered_fragments(
     workflow = graph_workflow_factory(service_type)
     analysis = workflow._analysis_for("frozen")
     analysis_request = request()
-    analysis_graph = move_approval_to_second(analysis.graph(analysis_request))
-    execution_graph = move_approval_to_second(workflow.graph())
+    version = 1 if service_type is ImplementationService else 2
+    analysis_graph = move_approval_to_second(frozen_graph("standalone/v1"))
+    execution_graph = move_approval_to_second(frozen_graph(f"{version}/multi/plain"))
+    if service_type is ImplementationService:
+        writer = frozen_graph("1/multi/analysis").node("implementer")
+        monkeypatch.setattr(workflow, "_implementer_node", lambda *dependencies:
+                            writer.with_dependencies(("execution_approval", *dependencies)))
     monkeypatch.setattr(analysis, "graph", lambda *args, **kwargs: analysis_graph)
     monkeypatch.setattr(workflow, "graph", lambda task_id: execution_graph)
 
     combined = workflow.build_analysis_graph("frozen", analysis_request)
-    assert with_v1_analysis(combined).definition_hash == frozen_hash
+    assert combined.definition_hash == frozen_hash
+
+
+@pytest.mark.asyncio
+async def test_standalone_analysis_runs_both_historical_prompt_generations(tmp_path, git_exe):
+    root = repository(tmp_path, git_exe, {"Counter.cpp": b"int Counter::increment() {\nreturn ++n; }\n"})
+    tasks = [(str(uuid4()), frozen_graph(f"standalone/{version}"), version) for version in ("v1", "v2")]
+    original, _, events, gateway = await service_for(root, tmp_path)
+    try:
+        for task_id, graph, _ in tasks:
+            original.runner.store.create_run(task_id, validate_graph(graph))
+    finally:
+        await gateway.aclose()
+        events.close()
+    reopened, provider, events, gateway = await service_for(root, tmp_path)
+    try:
+        for task_id, graph, _ in tasks:
+            recovery = reopened.runner.prepare_recovery(task_id, graph)
+            reopened.runner.confirm_recovery(task_id, graph, token=recovery.token, expected_revision=recovery.revision)
+        results = await asyncio.gather(*(reopened.run(task_id, request()) for task_id, _, _ in tasks))
+        assert provider.peak == 2
+        plans = {}
+        for stage, messages, _ in provider.seen:
+            if stage == "plan":
+                payload = json.loads(messages[1]["content"])
+                plans[payload["task_spec"]["task_id"]] = (messages[0]["content"], payload["evidence"]["content"]["summary"])
+        for result, (task_id, graph, version) in zip(results, tasks, strict=True):
+            assert result.status is NodeStatus.AWAITING_HUMAN and result.definition_hash == graph.definition_hash
+            prompt, summary = plans[task_id]
+            assert sha256(prompt.encode()).hexdigest() == ORCHESTRATOR_STAGE_HASHES[
+                f"orchestrator-prompt.{version}"]["generate_plan"]
+            if version == "v1":
+                assert summary == "Root Cause and Impact/Test evidence joined; original provenance retained in parent artifacts."
+            else:
+                assert "root_cause_analysis: Counter::increment updates the stored value." in summary
+            assert reopened.approve(reopened.review(task_id))["valid"]
+    finally:
+        await gateway.aclose()
+        events.close()
+
+
+@pytest.mark.asyncio
+async def test_standalone_locked_generalist_reaches_approval_on_its_frozen_graph(cpp_repo, rg_exe, tmp_path):
+    graph = frozen_graph("standalone/single")
+    task_id = str(uuid4())
+    repo = Repository(cpp_repo, rg_exe)
+
+    class Generalist:
+        async def chat(self, messages, tools=None):
+            if "Current stage: generalist_analysis" in messages[0]["content"]:
+                return reply(evidence(repo).model_dump_json())
+            assert "Current stage: generalist_plan" in messages[0]["content"]
+            payload = json.loads(messages[1]["content"])
+            return reply(json.dumps(plan_data(payload["task_spec"])))
+
+        async def aclose(self):
+            pass
+
+    events = SqliteEventStore(tmp_path / "single.sqlite3")
+    try:
+        events.graphs.create_run(task_id, validate_graph(graph))
+    finally:
+        events.close()
+    events = SqliteEventStore(tmp_path / "single.sqlite3")
+    try:
+        async with ModelGateway(configuration(), secret_resolver=lambda _: "offline",
+                                provider_factory=lambda *_: Generalist()) as gateway:
+            service = AnalysisService(events, repo, gateway, single_agent=True)
+            recovery = service.runner.prepare_recovery(task_id, graph)
+            service.runner.confirm_recovery(task_id, graph, token=recovery.token, expected_revision=recovery.revision)
+            result = await service.run(task_id, request(), locked_task_spec=spec_data())
+            assert result.status is NodeStatus.AWAITING_HUMAN and result.definition_hash == graph.definition_hash
+            assert [row.prompt_version for row in gateway.accounting.snapshot()] == ["generalist-prompt.v1"] * 2
+            assert service.approve(service.review(task_id))["valid"]
+    finally:
+        events.close()
+
+
+@pytest.mark.asyncio
+async def test_standalone_approval_and_revision_reject_changed_frozen_agent(cpp_repo, tmp_path):
+    service, _, events, gateway = await service_for(cpp_repo, tmp_path)
+    graph = frozen_graph("standalone/v2")
+    task_id = str(uuid4())
+    try:
+        service.runner.store.create_run(task_id, validate_graph(graph))
+        assert (await service.run(task_id, request())).status is NodeStatus.AWAITING_HUMAN
+        review = service.review(task_id)
+        spec = events.artifacts.get(review.task_spec_artifact_id).content
+        plan = events.artifacts.get(review.plan_artifact_id).content
+        payload = graph.to_dict()
+        node = next(n for n in payload["nodes"] if n["node_id"] == "root_cause_analysis")
+        node["agent_definition_hash"] = "a" * 64
+        modified = GraphDefinition.from_dict(payload)
+        events._db.execute("UPDATE task_graph_runs SET definition_json=?, definition_hash=? WHERE task_id=?",
+                           (json.dumps(payload), modified.definition_hash, task_id))
+        with pytest.raises(ForgePilotError, match="graph_definition"):
+            service.approve(review)
+        with pytest.raises(ForgePilotError, match="graph_definition"):
+            service.revise(review, task_spec=spec, plan=plan)
+        assert service.review(task_id) == review
+        assert not events._db.execute("SELECT 1 FROM approvals").fetchone()
+    finally:
+        await gateway.aclose()
+        events.close()
+
+
+@pytest.mark.parametrize("change", ["authority", "writer-calls", "repair-time", "repair-input-tokens", "incomplete-legacy-limits"])
+def test_self_consistent_tampered_historical_graph_cannot_resume(graph_workflow_factory, change):
+    workflow = graph_workflow_factory(DeliveryWorkflow)
+    payload = frozen_graph("2/multi/analysis-prompt-v2").to_dict()
+    nodes = {node["node_id"]: node for node in payload["nodes"]}
+    if change == "authority":
+        nodes["root_cause_analysis"]["agent_definition_hash"] = nodes["implementer"]["agent_definition_hash"]
+    elif change == "writer-calls":
+        nodes["implementer"]["settings"]["limits"]["max_model_calls"] -= 1
+    elif change.startswith("repair-"):
+        key = "timeout_seconds" if change == "repair-time" else "max_input_tokens"
+        nodes["repair_1"]["settings"]["limits"][key] -= 1
+    else:
+        del nodes["implementer"]["settings"]["limits"]["max_input_tokens"]
+    # Persist even the attacker's matching outer digest, to exercise the trusted contract comparison.
+    graph = GraphDefinition.from_dict(payload)
+    workflow.runner.store.create_run("frozen", validate_graph(graph))
+    if change == "authority":
+        assert validate_graph(graph).analyst_fanout("root_cause_analysis") is None
+    with pytest.raises(ForgePilotError, match="graph_definition"):
+        workflow.load_frozen_graph("frozen")
+
+
+@pytest.mark.parametrize("change", ["discarded-token-limit", "extra-edge-field"])
+def test_full_historical_json_is_verified_before_conversion(graph_workflow_factory, change):
+    workflow = graph_workflow_factory(DeliveryWorkflow)
+    graph = frozen_graph("2/multi/plain")
+    workflow.runner.store.create_run("frozen", validate_graph(graph))
+    payload = graph.to_dict()
+    if change == "discarded-token-limit":
+        writer = next(node for node in payload["nodes"] if node["node_id"] == "implementer")
+        writer["settings"]["limits"]["max_output_tokens"] -= 1
+    else:
+        payload["edges"][0]["extra"] = "must not disappear when parsing the frozen edge"
+    workflow.events._db.execute("UPDATE task_graph_runs SET definition_json=? WHERE task_id='frozen'",
+                                (json.dumps(payload),))
+    with pytest.raises(ForgePilotError, match="graph_definition"):
+        workflow.load_frozen_graph("frozen")
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_new_delivery_run_and_export_include_only_effective_limits(graph_workflow_factory, single):
+    workflow = graph_workflow_factory(DeliveryWorkflow, single_agent=single)
+    graph = workflow.build_analysis_graph("frozen", request(), locked_task_spec=spec_data())
+    workflow.runner.store.create_run("frozen", validate_graph(graph))
+    with workflow.events._transaction():
+        append_mission_event(workflow.events, "frozen", "task.created", {
+            "orchestration_mode": "single_agent" if single else "multi_agent"})
+    export = MissionService(TaskHost(lambda _: None, store=workflow.events)).graph("frozen")
+    stored = workflow.events.missions.get_graph_run("frozen")["definition_json"]
+    assert export["definition"] == json.loads(stored) == graph.to_dict()
+    if not single:
+        for definition in (graph, frozen_graph("standalone/v1"), frozen_graph("standalone/v2")):
+            checked = validate_graph(definition)
+            for analyst in ("root_cause_analysis", "impact_test_analysis"):
+                assert checked.analyst_fanout(analyst) == "analyst_fanout"
+    for text in (stored, json.dumps(export)):
+        assert "max_input_tokens" not in text and "max_output_tokens" not in text
+    for node_id in ("implementer", "repair_1", "repair_2", "repair_3"):
+        assert set(graph.node(node_id).settings["limits"]) == {"max_model_calls", "max_tool_calls", "timeout_seconds"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expanded_scope", [False, True], ids=["original-approval", "paused-with-spent-call"])
+async def test_historical_approved_writer_restarts_from_checkpoint(
+        tmp_path, committed_repo, git_exe, monkeypatch, expanded_scope):
+    # The original host restricted both active and retired fields on this writer.
+    graph = frozen_graph("custom-writer")
+    limits = AgentLimits(max_model_calls=3, max_tool_calls=40, timeout_seconds=900)
+    ask = reply(json.dumps({"status": "awaiting_human", "summary": "Need header", "scope_expansion": {
+        "files": [{"path": "worker.hpp", "reason": "Declare the worker API", "plan_step_id": "STEP-1",
+                   "acceptance_criteria_ids": ["AC-1"]}]}}))
+    authority = json.loads((Path(__file__).with_name("fixtures") / "approved_writer_484de11.json").read_text())
+    review = authority["review"]
+    with monkeypatch.context() as old_host:
+        old_host.setattr("test_implementation_workflow.uuid4", lambda: review["task_id"])
+        artifact_ids = iter((review["task_spec_artifact_id"], review["plan_artifact_id"]))
+        old_host.setattr("forgepilot.artifacts.validation.uuid4", lambda: next(artifact_ids))
+        old_host.setattr(ImplementationService, "graph", lambda self, task_id=None: graph)
+        responses = [ask, patch(), completed()] if expanded_scope else [patch(), completed()]
+        case = await make_case(tmp_path, committed_repo, git_exe, responses, limits=limits)
+    try:
+        assert asdict(case.review) == review
+        assert graph.definition_hash == authority["graph_hash"]
+        if expanded_scope:
+            assert (await case.service.approve(case.review)).status is NodeStatus.AWAITING_HUMAN
+            assert len(case.provider.seen) == 1
+            preview = case.service.scope_expansions.preview(case.task_id)
+        else:
+            # Stop immediately after approve_human durably publishes its checkpoint and decision.
+            runner = case.service.runner
+            with monkeypatch.context() as stop:
+                stop.setattr(runner, "run", lambda task_id, graph: runner.store.snapshot(task_id))
+                await case.service.approve(case.review)
+            assert not case.provider.seen
+        original_grant = dict(case.events._db.execute("SELECT * FROM approvals").fetchone())
+        checkpoint, = case.checkpoints()
+        assert checkpoint.checkpoint_type == "plan_approved"
+        assert checkpoint.checkpoint_id == authority["checkpoint_id"]
+        assert checkpoint.idempotency_key == authority["idempotency_key"]
+        database, artifact_root = case.events.path, case.events.artifacts.root
+        case.events.close()
+
+        case.manager = WorkspaceManager(case.manager.root, git_executable=git_exe)
+        case.events = SqliteEventStore(database, workspace_backend=case.manager, artifact_root=artifact_root)
+        case.service = ImplementationService(case.events, case.manager, case.gateway, limits=limits)
+        assert case.service.load_frozen_graph(case.task_id).to_dict() == graph.to_dict()
+        assert case.checkpoints() == (checkpoint,)
+        assert dict(case.events._db.execute("SELECT * FROM approvals").fetchone()) == original_grant
+        if expanded_scope:
+            assert case.service.scope_expansions.preview(case.task_id) == preview
+            assert preview["checkpoint_id"] == checkpoint.checkpoint_id
+            case.service.scope_expansions.decide(case.task_id, approved=True, expected_revision=preview["revision"],
+                before_approve=case.service.restore_scope_checkpoint,
+                **{key: preview[key] for key in ("task_spec_hash", "plan_hash", "scope_hash")})
+        else:
+            recovery = case.service.runner.prepare_recovery(case.task_id, graph)
+            assert recovery.blocked_reason is None and recovery.requires_confirmation
+            case.service.runner.confirm_recovery(case.task_id, graph, token=recovery.token,
+                                                 expected_revision=recovery.revision)
+        result = await case.service.run(case.task_id)
+        writer = next(node for node in result.nodes if node.node_id == "implementer")
+        assert result.status is NodeStatus.SUCCEEDED and writer.attempt == (2 if expanded_scope else 1)
+        assert writer.result.metrics.model_calls == len(case.provider.seen) == (3 if expanded_scope else 2)
+        assert case.service._budgets[case.task_id, "implementer"].max_model_calls == 3
+        assert (case.worktree / "source.txt").read_bytes() == b"implemented source\n"
+        assert case.checkpoints()[0] == checkpoint
+        old_grant = dict(case.events._db.execute("SELECT * FROM approvals WHERE approval_type='execution'").fetchone())
+        if expanded_scope:
+            assert old_grant["status"] == "invalidated" and old_grant["invalidation_reason"] == "approved_objects_changed"
+            for key in ("approval_id", "task_spec_hash", "plan_hash", "scope_hash"):
+                assert old_grant[key] == original_grant[key]
+        else:
+            assert old_grant == original_grant
+            assert case.events._db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 1
+    finally:
+        await close_case(case)

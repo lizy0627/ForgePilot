@@ -9,7 +9,7 @@ from ..artifacts.canonical import content_sha256
 from ..artifacts.models import ArtifactTypeName
 from ..policy import ROLE_CAPABILITIES as POLICY_CAPABILITIES, normalize_role
 
-AGENT_SCHEMA_VERSION = "1.0"
+AGENT_SCHEMA_VERSION = "2.0"
 VERSIONED_IDENTIFIER_PATTERN = r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*\.v[1-9][0-9]*$"
 AgentRole: TypeAlias = Literal[
     "orchestrator", "root_cause_analyst", "impact_test_analyst",
@@ -54,9 +54,6 @@ class AgentLimits(BaseModel):
 
     max_model_calls: int = Field(ge=1, le=64)
     max_tool_calls: int = Field(ge=0, le=256)
-    # Retained in version-one definition snapshots for stable checkpoint identities.
-    max_input_tokens: int | None = Field(default=None, ge=1)
-    max_output_tokens: int | None = Field(default=None, ge=1)
     timeout_seconds: int = Field(ge=1, le=3_600)
 
 
@@ -68,7 +65,7 @@ class AgentDefinition(BaseModel):
         revalidate_instances="always", hide_input_in_errors=True,
     )
 
-    schema_version: Literal["1.0"] = AGENT_SCHEMA_VERSION
+    schema_version: Literal["2.0"] = AGENT_SCHEMA_VERSION
     agent_id: Annotated[str, Field(pattern=VERSIONED_IDENTIFIER_PATTERN, max_length=128)]
     display_name: Annotated[str, Field(min_length=1, max_length=128)]
     role: AgentRole

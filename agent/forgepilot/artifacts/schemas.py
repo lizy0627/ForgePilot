@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from ..agents.definitions import AgentDefinition
+from ..agents.legacy_definitions import AgentDefinition as LegacyAgentDefinition
 from .models import ARTIFACT_ADAPTER, ENVELOPE_MODELS, SCHEMA_VERSION
 
 def schema_resource_directory() -> Path:
@@ -29,7 +30,9 @@ def generated_schemas() -> dict[str, dict]:
         "artifact-envelope.v1.schema.json": _decorate(
             ARTIFACT_ADAPTER.json_schema(), "https://forgepilot.local/schemas/artifact-envelope.v1.schema.json"),
         "agent-definition.v1.schema.json": _decorate(
-            AgentDefinition.model_json_schema(), "https://forgepilot.local/schemas/agent-definition.v1.schema.json"),
+            LegacyAgentDefinition.model_json_schema(), "https://forgepilot.local/schemas/agent-definition.v1.schema.json"),
+        "agent-definition.v2.schema.json": _decorate(
+            AgentDefinition.model_json_schema(), "https://forgepilot.local/schemas/agent-definition.v2.schema.json"),
     }
     for artifact_type, model in ENVELOPE_MODELS.items():
         filename = f"artifact-{artifact_type.lower()}.v1.schema.json"

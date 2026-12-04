@@ -76,7 +76,7 @@ async def test_cancelled_gateway_stops_retry_fallback_and_schema_repair(failure,
                                   headers={"Content-Type": "text/event-stream"})
         return httpx.Response(200, json=completion("invalid JSON"))
 
-    budget = ModelBudget(max_model_calls=4, max_output_tokens=256)
+    budget = ModelBudget(max_model_calls=4)
     async with transport_gateway(respond) as gateway:
         client = gateway.for_route("analysis", budget=budget)
         with pytest.raises(asyncio.CancelledError):

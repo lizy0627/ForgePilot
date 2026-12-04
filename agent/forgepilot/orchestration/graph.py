@@ -33,15 +33,12 @@ class ValidatedGraph:
         Node settings or role-like names cannot grant parallel execution. All
         other handlers (including writers, Git and build services) stay serial.
         """
-        from ..agents.registry import BUILTIN_AGENT_DEFINITIONS, V1_ANALYSIS_DEFINITIONS
+        from ..agents.registry import PARALLEL_ANALYST_IDENTITIES
 
         node = self.nodes[node_id]
         if node.node_type is not NodeType.AGENT:
             return None
-        allowed = {(definition.agent_id, definition.definition_hash)
-                   for definition in (*BUILTIN_AGENT_DEFINITIONS, *V1_ANALYSIS_DEFINITIONS)
-                   if definition.role in {"root_cause_analyst", "impact_test_analyst"}}
-        if (node.agent_id, node.agent_definition_hash) not in allowed:
+        if (node.agent_id, node.agent_definition_hash) not in PARALLEL_ANALYST_IDENTITIES:
             return None
         if node.settings.get("recovery_role", "analyst") != "analyst":
             return None

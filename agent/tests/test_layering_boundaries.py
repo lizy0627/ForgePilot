@@ -91,7 +91,6 @@ PRIVATE_IMPORTS = {
     ("agents/implementation.py", "orchestration.models", "_plain_json"): 3,
     ("agents/implementation_tools.py", "integrity", "_assertions"): 1,
     ("agents/implementation_tools.py", "tools.retrieval_tools", "_structured_output"): 1,
-    ("agents/registry.py", "models.profiles", "_unique_json_pairs"): 1,
     ("orchestration/analysis_review.py", "adapters.sqlite.graph_store", "_now"): 1,
     ("orchestration/analysis_review.py", "adapters.sqlite.mission_store", "_identifier"): 1,
     ("orchestration/checkpoint.py", "orchestration.models", "_canonical"): 1,
@@ -175,7 +174,7 @@ def rule_violations(path, allowed):
         elif module.split(".")[0] not in PURE_LIBRARIES:
             failures.append((line, module))
         # The graph needs built-in *declarations*, never registry file loading.
-        if module == "forgepilot.agents.registry" and names != ["BUILTIN_AGENT_DEFINITIONS"]:
+        if module == "forgepilot.agents.registry" and names != ["PARALLEL_ANALYST_IDENTITIES"]:
             failures.append((line, module))
     return failures
 

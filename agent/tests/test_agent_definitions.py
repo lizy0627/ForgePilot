@@ -6,7 +6,7 @@ from forgepilot.agents import AgentDefinition, AgentLimits, AgentRegistry, BUILT
 
 def definition_payload():
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "agent_id": "implementer.v1",
         "display_name": "Implementer",
         "role": "implementer",
@@ -17,8 +17,7 @@ def definition_payload():
         "output_artifacts": ["ChangeSet"],
         "capabilities": ["repository.read", "repository.search", "repository.patch"],
         "limits": {
-            "max_model_calls": 8, "max_tool_calls": 40, "max_input_tokens": 64000,
-            "max_output_tokens": 12000, "timeout_seconds": 900,
+            "max_model_calls": 8, "max_tool_calls": 40, "timeout_seconds": 900,
         },
     }
 
@@ -36,13 +35,11 @@ def test_definition_accepts_declarative_contract_from_json():
 
 
 @pytest.mark.parametrize("field,value", [
-    ("max_model_calls", 65), ("max_tool_calls", 257), ("max_input_tokens", 0),
-    ("max_output_tokens", -1), ("timeout_seconds", 3601),
+    ("max_model_calls", 65), ("max_tool_calls", 257), ("timeout_seconds", 3601),
 ])
 def test_hard_limits_reject_excess(field, value):
     limits = {
-        "max_model_calls": 8, "max_tool_calls": 40, "max_input_tokens": 64000,
-        "max_output_tokens": 12000, "timeout_seconds": 900,
+        "max_model_calls": 8, "max_tool_calls": 40, "timeout_seconds": 900,
     }
     limits[field] = value
     with pytest.raises(ValidationError):
@@ -72,6 +69,6 @@ def test_arbitrary_python_plugin_declarations_are_rejected(plugin_field):
 
 def test_unknown_agent_schema_version_is_rejected():
     payload = definition_payload()
-    payload["schema_version"] = "2.0"
+    payload["schema_version"] = "3.0"
     with pytest.raises(ValidationError):
         AgentDefinition.model_validate_json(__import__("json").dumps(payload))
