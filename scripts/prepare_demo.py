@@ -3,9 +3,11 @@ import argparse
 import asyncio
 from dataclasses import asdict
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -101,22 +103,30 @@ async def repair_limit(args, output):
     from forgepilot.tasks import TaskService
     repo = await copy_demo(args)
     baseline = inventory(repo, ignore_generated=True)
-    initial = (repo / SOURCE).read_text(encoding="utf-8")
+    initial = (repo / SOURCE).read_bytes().decode("utf-8")
+    newline = "\r\n" if "\r\n" in initial else "\n"
     plan = {"summary": "CONTROLLED FAILURE: preserve the signal bug for Repair limit verification",
         "root_cause": "The status notification is missing", "files_to_modify": [{"path": SOURCE, "reason": "Controlled source-only repair attempt"}],
         "implementation_steps": ["Change only the source comment; intentionally leave the missing notification"],
         "validation_steps": ["Real Qt Configure, Build, CTest"], "risks": ["Expected four real failing test rounds; not real model evaluation"]}
-    def reply(content=None, content_to_write=None, identity="write"):
-        msg = {"role": "assistant", "content": content}
-        if content_to_write is not None:
-            msg["tool_calls"] = [{"id": identity, "type": "function", "function": {"name": "write_file",
-                "arguments": json.dumps({"path": SOURCE, "content": content_to_write})}}]
+    def reply(text=None, *, tool=None, identity=None, **arguments):
+        msg = {"role": "assistant", "content": text}
+        if tool:
+            msg["tool_calls"] = [{"id": identity, "type": "function", "function": {"name": tool,
+                "arguments": json.dumps({"path": SOURCE, **arguments})}}]
         return ChatReply.model_validate({"message": msg, "usage": None})
-    script = [reply("CONTROLLED FAILURE fixture analysis"), reply(json.dumps(plan)),
-              reply(content_to_write=initial+"\n// controlled initial change\n"), reply("Run the real validation")]
-    for n in range(1, 4):
-        script += [reply(json.dumps({"category": "code", "plan": plan})),
-                   reply(content_to_write=initial+f"\n// controlled repair {n}\n", identity=f"repair-{n}"), reply("Run the real validation")]
+
+    script = [reply("CONTROLLED FAILURE fixture analysis"), reply(json.dumps(plan))]
+    expected_sources = []
+    for n in range(4):
+        if n:
+            script.append(reply(json.dumps({"category": "code", "plan": plan})))
+        marker = f"controlled repair {n}" if n else "controlled initial change"
+        content = f"{initial}{newline}// {marker}{newline}"
+        expected_sources.append(content)
+        script.extend([reply(tool="repository_read_range", identity=f"read-{n}"),
+                       reply(tool="write_file", identity=f"write-{n}", content=content),
+                       reply("Run the real validation")])
     class FixedFailureModel:
         count = 0
         async def chat(self, messages, tools=None):
@@ -126,7 +136,15 @@ async def repair_limit(args, output):
     model = FixedFailureModel()
     store = SqliteEventStore(output / "controlled-repair.sqlite3", redactor=args.redactor)
     events = []
-    journal = TaskJournal(store, lambda: service.snapshot(persist_diff=True), args.redactor, on_event=events.append)
+    validation_sources = []
+
+    def record(event):
+        events.append(event)
+        if event.kind == "validation_started":
+            validation_sources.append({"repair_round": event.data["repair_round"],
+                                       "source_sha256": sha256((repo / SOURCE).read_bytes()).hexdigest()})
+
+    journal = TaskJournal(store, lambda: service.snapshot(persist_diff=True), args.redactor, on_event=record)
     service = TaskService(model, rg_executable=args.rg, git_executable=args.git, trace=journal, redactor=args.redactor,
         build_config=BuildConfig(args.cmake, args.ctest, configure_preset="demo", build_preset="demo-build", test_preset="demo-test"))
     try:
@@ -141,9 +159,33 @@ async def repair_limit(args, output):
         save(output / "controlled-repair-result.json", asdict(snapshot), args.redactor)
         save(output / "controlled-repair-trace.json", [asdict(e) for e in events], args.redactor)
         assert result.state == "failed" and result.outcome == "repair_exhausted", result.error
-        assert result.repair_round == 3 and model.count == 13 and len(result.validation_history) == 4
-        assert all(h["tests"]["failed"] == 1 and h["stages"]["cmake_build"] == "succeeded" for h in result.validation_history)
-        assert (repo / SOURCE).read_text(encoding="utf-8").endswith("// controlled repair 3\n")
+        assert result.repair_round == 3 and model.count == len(script)
+        assert [e.data["repair_round"] for e in events if e.kind == "repair_started"] == [1, 2, 3]
+        receipts = [r for r in result.tool_results if r.get("source") != "runtime"]
+        assert len(receipts) == 2 * len(expected_sources), "Expected one read and one write per validation"
+        previous_hash = baseline[SOURCE]
+        for n, (content, observed, history) in enumerate(zip(
+                expected_sources, validation_sources, result.validation_history, strict=True)):
+            read, write = receipts[2 * n:2 * n + 2]
+            assert read["tool_call_id"] == f"read-{n}" and read["success"], read
+            assert write["tool_call_id"] == f"write-{n}" and write["success"], write
+            preimage, change = json.loads(read["output"]), json.loads(write["output"])
+            assert preimage["path"] == change["path"] == SOURCE
+            assert previous_hash == preimage["sha256"] == change["before_sha256"]
+            expected_hash = sha256(content.encode("utf-8")).hexdigest()
+            assert history["repair_round"] == observed["repair_round"] == n
+            assert expected_hash == observed["source_sha256"] == change["after_sha256"], observed
+            previous_hash = expected_hash
+
+            commands = [c for c in history["commands"] if c["phase"] != "preset_discovery"]
+            assert [(c["phase"], c["returncode"]) for c in commands] == [
+                ("cmake_configure", 0), ("cmake_build", 0), ("run_tests", 8)], f"Validation round {n}"
+            assert history["test_names"] == ["button_updates_status"] and history["tests"]["failed"] == 1
+            diagnostic = commands[-1]["stdout"]
+            assert re.search(r'FAIL!\s*:\s*ButtonStatusTest::clickUpdatesUiOnce\(\)[^\n]*\n'
+                             r'\s*Actual\s+\(label->text\(\)\)\s*:\s*"Ready"\s*\n'
+                             r'\s*Expected[^\n]+:\s*"Active"', diagnostic), diagnostic
+        assert (repo / SOURCE).read_bytes() == expected_sources[-1].encode("utf-8")
         after = inventory(repo, ignore_generated=True)
         assert {p for p in set(after)|set(baseline) if after.get(p)!=baseline.get(p)} == {SOURCE}
         assert snapshot.task_diff["files"] and store._db.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -156,8 +198,9 @@ async def repair_limit(args, output):
         assert stored["read_only"] and stored["state"] == "failed" and stored["repair_round"] == 3
         save(output / "controlled-repair-reopened.json", stored, args.redactor)
     finally: with_reopen.close()
-    return {"repository": str(repo), "task_id": task_id, "repair_rounds": 3,
-            "validation_rounds": 4, "model": "fixed controlled failure, no real LLM", "retained": True}
+    return {"repository": str(repo), "task_id": task_id, "repair_rounds": result.repair_round,
+            "validation_rounds": len(result.validation_history), "validation_sources": validation_sources,
+            "model_calls": model.count, "model": "fixed controlled failure, no real LLM", "retained": True}
 
 
 async def run(args):
