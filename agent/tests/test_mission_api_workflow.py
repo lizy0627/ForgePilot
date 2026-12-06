@@ -9,7 +9,7 @@ import sqlite3
 import httpx
 import pytest
 
-from closed_loop_support import ORIGINAL, make_loop_case, review_response
+from closed_loop_support import FIXED, ORIGINAL, create as create_file, done, make_loop_case, patch, review_response
 from conftest import reply
 from forgepilot.agents.contracts import DraftTaskSpecInput
 from forgepilot.agents.delivery import DeliveryWorkflow
@@ -320,10 +320,40 @@ async def test_http_new_test_plan(tmp_path, git_exe, declarations):
         await case.gateway.aclose()
 
 
+async def assert_file_comparison(client, mission, path, before, after, **scope):
+    response = await client.get(mission + "/changes", params=scope)
+    assert response.status_code == 200, response.text
+    listing = response.json()
+    assert listing["task_id"] == mission.rsplit("/", 1)[1]
+    assert listing["scope"] == scope.get("scope", "task")
+    assert (listing["node_id"], listing["attempt"]) == (scope.get("node_id"), scope.get("attempt"))
+    entries = {item["path"]: item for item in listing["files"]}
+    assert all("before" not in item and "after" not in item and "unified_diff" not in item for item in entries.values())
+    params = {**scope, "path": path, "comparison_id": listing["comparison_id"]}
+    response = await client.get(mission + "/changes/file", params=params)
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["path"] == path and detail["availability"] == "full"
+    assert detail["comparison_id"] == listing["comparison_id"]
+    assert detail["change_type"] == entries[path]["change_type"] == ("added" if before is None else "modified")
+    for key, value in (("before", before), ("after", after)):
+        digest = sha256(value.encode()).hexdigest() if value is not None else None
+        assert detail[key] == {"text": value, "exists": value is not None, "sha256": digest}
+        assert entries[path][key + "_sha256"] == digest
+    return listing
+
+
 @pytest.mark.asyncio
 async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_path, git_exe):
-    case = await make_loop_case(tmp_path, git_exe)
-    gateway = analysis_gateway(case, AnalysisProvider(case))
+    notes = "src/notes.txt"
+    empty = "src/empty.txt"
+    user_text = "用户选入的草稿\n" + "保留这行\n" * 8 + "待修改"
+    final_text = user_text.replace("待修改", "已修正")
+    case = await make_loop_case(tmp_path, git_exe, implement=[
+        patch(), patch(user_text, final_text, notes), create_file(empty, ""), done()])
+    (case.root / notes).write_bytes(user_text.encode())
+    analyst = AnalysisProvider(case, test_declarations=[(["src/value.cpp", notes, empty], False)])
+    gateway = analysis_gateway(case, analyst)
     validator = ValidationService(case.manager, case.validator.profile, build_root=case.validator.guard.root,
         oracle=case.validator.oracle, generator="Visual Studio 17 2022", architecture="x64")
     def factory(events):
@@ -332,8 +362,12 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
     try:
         async with app.router.lifespan_context(app):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-                response = await client.post("/api/v2/missions", json={"repository_path": str(case.root),
-                    "request": "Fix negative input behavior", "task_type": "bug_fix"})
+                source = {"repository_path": str(case.root), "baseline_paths": [notes]}
+                preview = await client.post("/api/v2/missions/preview", json=source)
+                assert preview.status_code == 200, preview.text
+                response = await client.post("/api/v2/missions", json={**source, "baseline_confirmed": True,
+                    "preview_token": preview.json()["preview_token"], "request": "Fix negative input behavior",
+                    "task_type": "bug_fix"})
                 assert response.status_code == 202, response.text
                 tid = response.json()["task_id"]
                 path = f"/api/v2/missions/{tid}"
@@ -358,6 +392,16 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                 assert validation["status"] == "passed" and validation["hidden_oracle"] == "passed"
                 diff = (await client.get(path + "/diff")).json()["patch"]
                 assert "+int value(int input) { return input < 0 ? 0 : input; }" in diff
+                listing = await assert_file_comparison(client, path, notes, user_text, final_text)
+                assert {entry["path"] for entry in listing["files"]} == {"src/value.cpp", notes, empty}
+                await assert_file_comparison(client, path, empty, None, "")
+                await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, FIXED)
+                for other in ("README.txt", "../src/notes.txt"):
+                    missing = await client.get(path + "/changes/file", params={
+                        "comparison_id": listing["comparison_id"], "path": other})
+                    assert missing.status_code == 404, missing.text
+                assert (await client.get(path + "/changes", params={"scope": "node"})).status_code == 422
+                assert (case.root / notes).read_bytes() == user_text.encode()
                 for mode in ("patch", "bundle"):
                     preview = await client.post(path + "/delivery", json={
                         "expected_revision": mission["current_revision"], "mode": mode})

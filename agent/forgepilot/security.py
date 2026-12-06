@@ -72,6 +72,30 @@ class Redactor:
     def streaming(self, *, max_chars: int = _MAX_STREAM_CHARS) -> "StreamingRedactor":
         return StreamingRedactor(self, max_chars=max_chars)
 
+    def permits_file_text(self, text: str) -> bool:
+        """A hash-bound file version can be published only in its original form."""
+        pending = [text]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                if any(_sensitive_key(key) or self.text(key) != key for key in value):
+                    return False
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                pending.extend(value)
+            elif isinstance(value, str):
+                if self.text(value, preserve_cr=True) != value:
+                    return False
+                body = value.removeprefix("\ufeff").lstrip()
+                if body.startswith(("{", "[")):
+                    try:
+                        pending.append(json.loads(body))
+                    except ValueError:
+                        pass  # Ordinary source code can begin with braces.
+                    except RecursionError:
+                        return False
+        return True
+
     def text(self, value: str, *, preserve_cr=False) -> str:
         if len(value) < _MIN_CACHE_CHARS:
             return self._redact_text(value, preserve_cr=preserve_cr)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
@@ -575,6 +576,8 @@ class ImplementationService:
         controlled = ImplementationTools(repository, spec, plan,
             capabilities=definition.capabilities, approved_test_paths=approved_tests,
             retrieval=retrieval, redactor=self.gateway.redactor,
+            record_write=partial(self.events.missions.save_review_file, context.task_id,
+                                 context.node.node_id, context.attempt),
             is_cancelled=lambda: self._cancelled(context), approval_check=check_approval)
         registry = controlled.registry
         payload = {"task_spec": spec.content.model_dump(mode="json"),

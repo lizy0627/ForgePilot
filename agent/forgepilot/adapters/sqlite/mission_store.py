@@ -15,6 +15,7 @@ import sqlite3
 from typing import Any, Mapping
 
 from ...artifacts.canonical import canonical_json_bytes
+from ...changes import digest
 from ...errors import ForgePilotError
 from ...event_records import StoredMissionEvent
 from ...history_cursor import decode_cursor, encode_cursor
@@ -325,6 +326,20 @@ def create_scope_expansion_schema(db: sqlite3.Connection) -> None:
         FOREIGN KEY(task_id,node_id,attempt) REFERENCES task_node_attempts(task_id,node_id,attempt))""")
 
 
+def create_review_files_schema(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE mission_review_files(
+        task_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        before_sha256 TEXT,
+        after_sha256 TEXT,
+        before_bytes BLOB,
+        after_bytes BLOB,
+        PRIMARY KEY(task_id,node_id,attempt,path),
+        FOREIGN KEY(task_id,node_id,attempt) REFERENCES task_node_attempts(task_id,node_id,attempt))""")
+
+
 def recover_graph_runs(db: sqlite3.Connection, *, stamp: str | None = None) -> None:
     """Make abandoned running nodes explicit; execution is never silently resumed."""
     stamp = stamp or _now()
@@ -469,6 +484,40 @@ class MissionRepository:
                 AND json_extract(payload_json,'$.build_repair_plan_hash')=?""",
                 (task_id, plan_hash)).fetchone()
             return row[0] if row else None
+
+    def save_review_file(self, task_id, node_id, attempt, snapshot):
+        """Keep the first preimage and latest successful write for this attempt."""
+        redactor = self.events.redactor
+        if redactor.text(snapshot.path) != snapshot.path:
+            return
+        before = snapshot.original
+        after = None if snapshot.deleted else snapshot.last_written
+        key = (task_id, node_id, attempt, snapshot.path)
+        if before == after:
+            with self.events.transaction() as db:
+                db.execute("""DELETE FROM mission_review_files
+                    WHERE task_id=? AND node_id=? AND attempt=? AND path=?""", key)
+            return
+        before_bytes = before if before is not None and redactor.permits_file_text(before.decode("utf-8")) else None
+        after_bytes = after if after is not None and redactor.permits_file_text(after.decode("utf-8")) else None
+        with self.events.transaction() as db:
+            db.execute("""INSERT INTO mission_review_files
+                (task_id,node_id,attempt,path,before_sha256,after_sha256,before_bytes,after_bytes)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(task_id,node_id,attempt,path) DO UPDATE SET
+                after_sha256=excluded.after_sha256,after_bytes=excluded.after_bytes""",
+                (*key, digest(before), digest(after), before_bytes, after_bytes))
+
+    def list_review_files(self, task_id, node_id, attempt):
+        with self.events.locked_connection() as db:
+            return [dict(row) for row in db.execute("""SELECT path,before_sha256,after_sha256
+                FROM mission_review_files WHERE task_id=? AND node_id=? AND attempt=? ORDER BY path""",
+                (task_id, node_id, attempt))]
+
+    def get_review_file(self, task_id, node_id, attempt, path):
+        with self.events.locked_connection() as db:
+            return _row(db.execute("""SELECT path,before_sha256,after_sha256,before_bytes,after_bytes
+                FROM mission_review_files WHERE task_id=? AND node_id=? AND attempt=? AND path=?""",
+                (task_id, node_id, attempt, path)).fetchone())
 
     def tool_context(self, task_id, metadata):
         """Read durable capability observations without starting services or tools."""

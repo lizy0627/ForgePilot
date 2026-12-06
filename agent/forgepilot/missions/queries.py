@@ -9,6 +9,7 @@ from ..mission_events import safe_event_data
 from ..orchestration.analysis_review import AnalysisReviewStore
 from ..orchestration.models import GraphDefinition, NodeStatus, NodeType
 from ..orchestration.recovery import node_retry_action
+from .change_review import MissionChangeReview
 
 
 def missing_frozen_config(metadata, snapshot):
@@ -117,6 +118,18 @@ class MissionQueries:
         # remain available as immutable provenance for implementation/repair.
         patch = "".join(file["unified_diff"] for file in values[-1]["content"]["files"]) if values else ""
         return {"task_id": task_id, "patch": patch, "change_sets": values}
+
+    def change_files(self, task_id, scope, node_id, attempt):
+        with self.store.missions.graph_view(task_id) as view:
+            review = MissionChangeReview(self, task_id, scope, node_id, attempt, *view)
+            return dict(task_id=task_id, scope=scope, node_id=node_id, attempt=attempt,
+                        comparison_id=review.comparison_id, files=review.index)
+
+    def change_file(self, task_id, scope, node_id, attempt, path, comparison_id):
+        with self.store.missions.graph_view(task_id) as view:
+            review = MissionChangeReview(self, task_id, scope, node_id, attempt, *view)
+            file, cached = review.selected(path, comparison_id)
+        return review.detail(file, cached)
 
     def validation(self, task_id):
         values = [item for item in self.artifacts(task_id)["items"] if item["artifact_type"] == "ValidationReport"]

@@ -190,6 +190,27 @@ def assert_user_files_unchanged(case):
 
 
 @pytest.mark.asyncio
+async def test_review_keeps_hashes_without_persisting_credentials_outside_diff(tmp_path, committed_repo, git_exe):
+    token = b"dGVzdC1zZWNyZXQ="
+    prefix = b"Authorization: Basic " + token + b"\n" + b"unchanged line\n" * 8
+    before, after = prefix + b"old\n", prefix + b"new\n"
+    (committed_repo / "source.txt").write_bytes(before)
+    case = await make_case(tmp_path, committed_repo, git_exe, [
+        patch(before=before, edits=[{"old_text": "old\n", "new_text": "new\n"}]), completed(),
+    ])
+    try:
+        assert (await case.service.approve(case.review, approved_by="user")).status is NodeStatus.SUCCEEDED
+        assert token.decode() not in case.changes()[0].content.files[0].unified_diff
+        row = case.events.missions.get_review_file(case.task_id, "implementer", 1, "source.txt")
+        assert row["before_sha256"] == sha256(before).hexdigest()
+        assert row["after_sha256"] == sha256(after).hexdigest()
+        assert row["before_bytes"] is None and row["after_bytes"] is None
+    finally:
+        await close_case(case)
+    assert token not in (tmp_path / "implementation.sqlite3").read_bytes()
+
+
+@pytest.mark.asyncio
 async def test_approved_cross_file_implementation_changeset_checkpoint_and_repeat_are_idempotent(tmp_path, committed_repo, git_exe):
     case = await make_case(tmp_path, committed_repo, git_exe, [
         tool("repository_read_range", path="source.txt"), patch(),

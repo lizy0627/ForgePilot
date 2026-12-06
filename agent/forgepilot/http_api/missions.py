@@ -5,6 +5,7 @@ from starlette.datastructures import Headers
 
 from ..api_v2_models import (
     CreateMission, MissionApproval, MissionArtifacts, MissionControl, MissionDelivery,
+    MissionChangeDetail, MissionChangeFileQuery, MissionChangeFiles, MissionChangeQuery,
     MissionDeliveryResponse, MissionDiff, MissionErrorResponse, MissionGraph,
     MissionID, MissionHash, MissionPage, MissionRecoveryResponse, MissionResponse, MissionResume, MissionRetry,
     MissionValidation, PreviewMission, MissionSourcePreview, MissionScopeExpansion,
@@ -21,7 +22,8 @@ from .skill_contract import SKILL_ERRORS
 MAX_MISSION_BODY = 65_536
 V2_ERROR_STATUS = {
     "unknown_mission": 404, "unknown_graph": 404, "artifact_not_found": 404,
-    "unknown_artifact": 404, "scope_expansion_not_found": 404,
+    "unknown_artifact": 404, "scope_expansion_not_found": 404, "change_not_found": 404,
+    "comparison_changed": 409,
     "mission_conflict": 409, "graph_conflict": 409,
     "revision_conflict": 409, "approval_conflict": 409, "approval_stale": 409,
     "mission_revision_conflict": 409, "mission_approval_conflict": 409,
@@ -148,6 +150,16 @@ def register_mission_routes(app, service: MissionService, streams):
     @app.get(prefix + "/{task_id}/diff", response_model=MissionDiff, responses=errors)
     def mission_diff(task_id: MissionID):
         return service.diff(task_id)
+
+    @app.get(prefix + "/{task_id}/changes", response_model=MissionChangeFiles, responses=errors)
+    def mission_change_files(task_id: MissionID, query: MissionChangeQuery = Query()):
+        """List net changes for the task candidate or changes from a specific writer attempt."""
+        return service.change_files(task_id, query.scope, query.node_id, query.attempt)
+
+    @app.get(prefix + "/{task_id}/changes/file", response_model=MissionChangeDetail, responses=errors)
+    def mission_change_file(task_id: MissionID, query: MissionChangeFileQuery = Query()):
+        """Read one file at the listed comparison version. Refresh the list after a 409 comparison_changed."""
+        return service.change_file(task_id, query.scope, query.node_id, query.attempt, query.path, query.comparison_id)
 
     @app.get(prefix + "/{task_id}/scope-expansion", response_model=MissionScopeExpansion, responses=errors)
     def mission_scope_expansion(task_id: MissionID):

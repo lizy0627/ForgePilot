@@ -23,7 +23,7 @@ from .mcp_tools.store import create_mcp_schema
 from .rag.store import create_rag_schema, create_rag_run_schema, recover_rag_runs
 from .adapters.sqlite.mission_store import (
     MissionRepository, create_graph_checkpoint_schema, create_graph_orchestrator_schema, create_mission_schema,
-    create_scope_expansion_schema, recover_graph_runs,
+    create_review_files_schema, create_scope_expansion_schema, recover_graph_runs,
 )
 from .artifacts.sqlite_store import SqliteArtifactStore
 from .skills.builtin import import_builtin_skills
@@ -213,6 +213,9 @@ class SqliteEventStore(ConversationStore, MemoryStore):
             if version < SchemaVersion.BUILTIN_SKILL_PROMOTIONS:
                 create_promotion_schema(self._db)
                 self._db.execute(f'PRAGMA user_version={int(SchemaVersion.BUILTIN_SKILL_PROMOTIONS)}')
+            if version < SchemaVersion.MISSION_REVIEW_FILES:
+                create_review_files_schema(self._db)
+                self._db.execute(f'PRAGMA user_version={int(SchemaVersion.MISSION_REVIEW_FILES)}')
             migrated = self._db.execute("PRAGMA user_version").fetchone()[0]
             if migrated != int(CURRENT_SCHEMA_VERSION):
                 raise ForgePilotError(

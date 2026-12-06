@@ -1,8 +1,10 @@
 """Exercise writer scope expansion over HTTP with real Git, CMake, CTest and oracle."""
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 import httpx
@@ -20,7 +22,7 @@ from forgepilot.orchestration.scope_expansion import ScopeExpansionStore, _revis
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.validation import ValidationService
 from forgepilot.workspace_manager import WorkspaceManager
-from test_mission_api_workflow import AnalysisProvider, frames, poll
+from test_mission_api_workflow import AnalysisProvider, assert_file_comparison, frames, poll
 from test_workspace_manager import git
 
 
@@ -213,17 +215,29 @@ async def test_implementer_requests_before_writing_and_delivers(tmp_path, git_ex
 
 @pytest.mark.asyncio
 async def test_repair_partial_replayed_after_restart_with_original_budget_and_baseline(tmp_path, git_exe):
+    repaired = "// boundary fix\n" + USES_HELPER
     case = await make_loop_case(tmp_path, git_exe, implement=[patch(after=USES_HELPER), done()],
-        repair=[patch(USES_HELPER, PARTIAL + USES_HELPER), request_scope(), create(HELPER, HEADER), done()])
+        repair=[patch(USES_HELPER, PARTIAL + USES_HELPER), request_scope(), create(HELPER, HEADER),
+                patch(USES_HELPER, repaired), done()])
     try:
         async with server(case, tmp_path, git_exe) as client:
             path, original = await begin_writer(client, case)
             preview, before = await pending(client, path, "repair_1")
             assert preview["partial_change_set_artifact_id"] and PARTIAL.strip() in preview["partial_patch"]
+            first = {"scope": "node", "node_id": "repair_1", "attempt": 1}
+            attempt = await assert_file_comparison(client, path, "src/value.cpp", USES_HELPER, PARTIAL + USES_HELPER, **first)
+            await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, PARTIAL + USES_HELPER)
             task_id = path.rsplit("/", 1)[1]
             integrity = case.validator.guard.root / task_id / "integrity.json"
             first_baseline = integrity.read_bytes()
+            # Simulate an implementation completed before per-write snapshots
+            # existed. Its frozen input, checkpoint, and ChangeSet still exist.
+            with case.events.transaction() as db:
+                assert db.execute("DELETE FROM mission_review_files WHERE task_id=? AND node_id='implementer'",
+                                  (task_id,)).rowcount == 1
         async with server(case, tmp_path, git_exe, restart=True) as client:
+            await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, USES_HELPER,
+                                         scope="node", node_id="implementer", attempt=1)
             persisted, nodes = await pending(client, path, "repair_1")
             await assert_pause_has_no_generic_resume(client, path, (await client.get(path)).json(), nodes, "repair_1")
             assert persisted["revision"] > preview["revision"]
@@ -234,22 +248,59 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
             assert after["implementer"] == before["implementer"]
             assert after["validation_0"] == before["validation_0"]
             assert after["repair_2"]["attempt"] == 0
-            assert after["repair_1"]["result"]["metrics"]["model_calls"] == 4
-            assert after["repair_1"]["result"]["metrics"]["tool_calls"] == 2
+            assert after["repair_1"]["result"]["metrics"]["model_calls"] == 5
+            assert after["repair_1"]["result"]["metrics"]["tool_calls"] == 3
             assert integrity.read_bytes() == first_baseline
             assert git(git_exe, case.root, "status", "--porcelain") == b""
+            historical = await assert_file_comparison(client, path, "src/value.cpp", USES_HELPER, PARTIAL + USES_HELPER, **first)
+            assert historical["comparison_id"] == attempt["comparison_id"]
+            second = {**first, "attempt": 2}
+            replay = await assert_file_comparison(client, path, HELPER, None, HEADER, **second)
+            await assert_file_comparison(client, path, "src/value.cpp", USES_HELPER, repaired, **second)
+            assert {item["path"] for item in replay["files"]} == {HELPER, "src/value.cpp"}
+            assert replay["comparison_id"] != attempt["comparison_id"]
+            stale = await client.get(path + "/changes/file", params={
+                **first, "attempt": 2, "comparison_id": attempt["comparison_id"], "path": HELPER})
+            assert stale.status_code == 409, stale.text
+            cumulative = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, repaired)
+            assert {item["path"] for item in cumulative["files"]} == {"src/value.cpp", HELPER}
+            assert (await client.get(path + "/changes", params={**first, "attempt": 3})).status_code == 404
     finally:
         await case.gateway.aclose()
 
 
 @pytest.mark.asyncio
 async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, git_exe):
-    case = await make_loop_case(tmp_path, git_exe, implement=[patch(after=PARTIAL + ORIGINAL), request_scope()])
+    intermediate = "// first write\n" + ORIGINAL
+    case = await make_loop_case(tmp_path, git_exe, implement=[
+        patch(after=intermediate), patch(intermediate, PARTIAL + ORIGINAL), request_scope()])
+    entered, release = Event(), Event()
+    provider = case.providers["implement"]
+    chat = provider.chat
+
+    async def pause_after_first_write(messages, tools=None):
+        if len(provider.seen) == 1:
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 30)
+        return await chat(messages, tools)
+
+    provider.chat = pause_after_first_write
     try:
         async with server(case, tmp_path, git_exe) as client:
             path, _ = await begin_writer(client, case)
+            writer = {"scope": "node", "node_id": "implementer", "attempt": 1}
+            try:
+                assert await asyncio.to_thread(entered.wait, 30)
+                first = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, intermediate, **writer)
+            finally:
+                release.set()
             preview, _ = await pending(client, path, "implementer")
             assert PARTIAL.strip() in preview["partial_patch"]
+            latest = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, PARTIAL + ORIGINAL, **writer)
+            assert latest["comparison_id"] != first["comparison_id"]
+            stale = await client.get(path + "/changes/file", params={
+                **writer, "path": "src/value.cpp", "comparison_id": first["comparison_id"]})
+            assert stale.status_code == 409, stale.text
             rejected = await client.post(path + "/approvals", json=decide(preview, "rejected"))
             assert rejected.status_code in {200, 202}, rejected.text
             current, nodes = await mission_at(client, path, "awaiting_human")
@@ -269,7 +320,7 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
             await assert_pause_has_no_generic_resume(client, path, restored, nodes, "implementer")
             assert (await client.get(path + "/scope-expansion")).json() == {
                 **retained, "revision": restored["current_revision"]}
-            assert len(case.providers["implement"].seen) == 2
+            assert len(case.providers["implement"].seen) == 3
             assert not (case.root / HELPER).exists()
     finally:
         await case.gateway.aclose()

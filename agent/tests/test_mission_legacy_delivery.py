@@ -2,9 +2,11 @@
 from dataclasses import replace
 from types import MethodType
 
+import httpx
 import pytest
 
 from forgepilot.agents.delivery import DeliveryWorkflow, LEGACY_DELIVERY_GRAPH_IDS
+from forgepilot.api import create_app
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
 from test_artifact_protocol import all_contents
@@ -94,6 +96,30 @@ async def test_completed_previous_graph_keeps_history_diff_and_reports_readable(
         assert validation["latest"]["artifact_id"] == report_artifact.artifact_id
         assert validation["latest"]["content"]["summary"] == report.summary
         assert validation["latest"]["content_sha256"] == report_artifact.content_sha256
+        # A later incremental artifact was never selected by validation.
+        unselected = changes.model_copy(update={"files": (
+            changes.files[0].model_copy(update={"path": "unselected.txt"}),)})
+        tasks.store.artifacts.put(create_artifact(task_id=task_id, producer="implementer.v1",
+            producer_node="finish", content=unselected,
+            parent_artifact_ids=(completed["review"]["plan_artifact_id"],)))
+        # Both the source directory and its task worktree still contain this
+        # filename. Neither is a historical version matching the recorded hashes.
+        app = create_app(lambda trace: None, store=tasks.store)
+        path = f"/api/v2/missions/{task_id}/changes"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            response = await client.get(path)
+            assert response.status_code == 200, response.text
+            listing = response.json()
+            assert [item["path"] for item in listing["files"]] == ["source.txt"]
+            response = await client.get(path + "/file", params={
+                "path": "source.txt", "comparison_id": listing["comparison_id"]})
+            assert response.status_code == 200, response.text
+            detail = response.json()
+            assert detail["availability"] == "historical_patch_only"
+            assert detail["unified_diff"] == changes.files[0].unified_diff
+            for side in ("before", "after"):
+                assert detail[side] == {"exists": True, "text": None,
+                                        "sha256": getattr(changes.files[0], side + "_sha256")}
     finally:
         await missions.close()
         await tasks.close()

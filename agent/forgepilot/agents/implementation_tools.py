@@ -96,7 +96,7 @@ class ImplementationToolRegistry(ToolRegistry):
 class ImplementationTools:
     def __init__(self, repository, spec_artifact, plan_artifact, *, capabilities,
                  approved_test_paths=(), retrieval=None, redactor=None,
-                 is_cancelled=lambda: False, approval_check=lambda: None, trace=None):
+                 is_cancelled=lambda: False, approval_check=lambda: None, trace=None, record_write=None):
         self.repository = repository
         self.spec_artifact = TaskSpecArtifact.model_validate(spec_artifact)
         self.plan_artifact = ExecutionPlanArtifact.model_validate(plan_artifact)
@@ -108,6 +108,7 @@ class ImplementationTools:
         self.capabilities = frozenset(capabilities)
         self.policy = PolicyEngine()
         self.is_cancelled, self.approval_check = is_cancelled, approval_check
+        self.record_write = record_write
         self.retrieval = retrieval
         self._mapping = None
         self._mappings = {}
@@ -223,7 +224,10 @@ class ImplementationTools:
         previous = self.changes.snapshots.get(key)
         previous_state = None if previous is None else (previous.last_written, previous.deleted)
         try:
-            return await mutate(self.changes, normalized, **kwargs)
+            result = await mutate(self.changes, normalized, **kwargs)
+            if self.record_write is not None:
+                self.record_write(self.changes.snapshots[key])
+            return result
         finally:
             # Include an atomic write even if a post-write audit raised; exclude
             # a denied/stale call so it cannot fabricate successful provenance.

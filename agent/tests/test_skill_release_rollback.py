@@ -68,8 +68,9 @@ def test_restore_pre_upgrade_copy_and_preserve_post_upgrade_data(tmp_path):
     database = tmp_path / "original.sqlite3"
     with closing(SqliteEventStore(database)) as store:
         earlier = store.create_conversation(title="before")["conversation_id"]
-    # Recreate the immediate predecessor's schema with the existing conversation.
+    # Recreate the pre-promotion schema with the existing conversation.
     with closing(sqlite3.connect(database)) as db, db:
+        db.execute("DROP TABLE mission_review_files")
         db.execute("DROP VIEW skill_promotion_sources")
         db.execute("DROP INDEX skill_versions_by_hash")
         db.execute("ALTER TABLE skills DROP COLUMN builtin_withdrawn")

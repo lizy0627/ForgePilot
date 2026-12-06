@@ -479,6 +479,12 @@ class GraphStore:
                 WHERE task_id=? AND node_id=? AND attempt=?""", (task_id, node_id, attempt)).fetchone()
         return dict(row) if row else None
 
+    def attempt_result(self, task_id: str, node_id: str, attempt: int):
+        with self.events_store.locked_connection() as db:
+            row = db.execute("""SELECT result_json FROM graph_node_results
+                WHERE task_id=? AND node_id=? AND attempt=?""", (task_id, node_id, attempt)).fetchone()
+        return NodeResult.from_dict(json.loads(row[0])) if row and row[0] else None
+
     def frozen_inputs(self, task_id: str, node_id: str, attempt: int):
         row = self.attempt_record(task_id, node_id, attempt)
         if row is None or row["input_artifacts_json"] is None:

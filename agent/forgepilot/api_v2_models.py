@@ -437,6 +437,62 @@ class MissionDiff(BaseModel):
     change_sets: list[dict[str, Any]]
 
 
+MissionChangeScope = Literal["task", "node"]
+MissionChangeType = Literal["added", "modified", "deleted"]
+
+
+class MissionChangeQuery(BaseModel):
+    scope: MissionChangeScope = Field(default="task", description="Frozen baseline to candidate, or a single writer attempt.")
+    node_id: MissionNodeID | None = Field(default=None, description="Required for node scope only.")
+    attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, description="Required for node scope only.")
+
+    @model_validator(mode="after")
+    def select_attempt(self):
+        if self.scope == "node":
+            if self.node_id is None or self.attempt is None:
+                raise ValueError("Select a node and attempt")
+        elif self.node_id is not None or self.attempt is not None:
+            raise ValueError("Node and attempt apply only to node scope")
+        return self
+
+
+class MissionChangeFileQuery(MissionChangeQuery):
+    path: str = Field(min_length=1, max_length=1024, description="Exact path from the selected change list.")
+    comparison_id: str = Field(min_length=1, max_length=256, description="Opaque version from the selected change list.")
+
+
+class MissionChangedFile(BaseModel):
+    path: str
+    change_type: MissionChangeType
+    before_sha256: MissionHash | None
+    after_sha256: MissionHash | None
+
+
+class MissionChangeFiles(BaseModel):
+    task_id: MissionID
+    scope: MissionChangeScope
+    node_id: MissionNodeID | None
+    attempt: int | None
+    comparison_id: str
+    files: list[MissionChangedFile]
+
+
+class MissionFileVersion(BaseModel):
+    exists: bool
+    sha256: MissionHash | None
+    text: str | None = Field(description="Exact UTF-8 text, including the final newline if present. Null for an absent or unavailable version.")
+
+
+class MissionChangeDetail(BaseModel):
+    path: str
+    change_type: MissionChangeType
+    comparison_id: str
+    availability: Literal["full", "historical_patch_only"]
+    before: MissionFileVersion
+    after: MissionFileVersion
+    unified_diff: str | None = Field(description="Recorded patch when the historical full text cannot be verified.")
+
+
 class MissionScopeFile(BaseModel):
     path: str
     reason: str
