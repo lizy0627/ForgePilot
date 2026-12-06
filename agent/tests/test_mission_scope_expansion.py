@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from hashlib import sha256
 import json
 from pathlib import Path
 from threading import Event
@@ -14,6 +15,9 @@ from closed_loop_support import ORIGINAL, create, done, make_loop_case, patch, r
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
 from forgepilot.artifacts import create_artifact
+from forgepilot.changes import ChangeSet
+from forgepilot.errors import ForgePilotError
+from forgepilot.http_api.events import MissionEventStream
 from forgepilot.models.gateway import ModelGateway
 from forgepilot.models.profiles import ModelConfiguration, ModelProfile, ModelRoute
 from forgepilot.orchestration.checkpoint import CheckpointStore
@@ -228,6 +232,11 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
             attempt = await assert_file_comparison(client, path, "src/value.cpp", USES_HELPER, PARTIAL + USES_HELPER, **first)
             await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, PARTIAL + USES_HELPER)
             task_id = path.rsplit("/", 1)[1]
+            page, _ = file_events(case.events, task_id)
+            assert [(event.node_id, event.data["after_sha256"]) for event in page] == [
+                ("implementer", sha256(USES_HELPER.encode()).hexdigest()),
+                ("repair_1", sha256((PARTIAL + USES_HELPER).encode()).hexdigest()),
+            ]
             integrity = case.validator.guard.root / task_id / "integrity.json"
             first_baseline = integrity.read_bytes()
             # Simulate an implementation completed before per-write snapshots
@@ -269,32 +278,94 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
         await case.gateway.aclose()
 
 
+def file_events(store, task_id, cursor=None):
+    subscription = MissionEventStream(store.missions, page_size=256).subscribe(task_id, cursor)
+    try:
+        events, _ = subscription.read()
+        writes = [event for event in events if event.event_type == "workspace.file_changed"]
+        return writes, events[-1].event_id if events else cursor
+    finally:
+        subscription.close()
+
+
 @pytest.mark.asyncio
-async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, git_exe):
-    intermediate = "// first write\n" + ORIGINAL
-    case = await make_loop_case(tmp_path, git_exe, implement=[
-        patch(after=intermediate), patch(intermediate, PARTIAL + ORIGINAL), request_scope()])
-    entered, release = Event(), Event()
-    provider = case.providers["implement"]
-    chat = provider.chat
+async def test_post_write_audit_failure_preserves_actual_attempt(tmp_path, git_exe, monkeypatch):
+    changed = "// first write\n" + ORIGINAL
+    case = await make_loop_case(tmp_path, git_exe, implement=[patch(after=changed)])
+    verify = ChangeSet.verify_scope
 
-    async def pause_after_first_write(messages, tools=None):
-        if len(provider.seen) == 1:
-            entered.set()
-            assert await asyncio.to_thread(release.wait, 30)
-        return await chat(messages, tools)
+    def fail_after_commit(changes, ignore_path=None):
+        verify(changes, ignore_path)
+        if ignore_path is None and changes.snapshots:
+            raise ForgePilotError("scope_violation", "Injected post-write audit failure")
 
-    provider.chat = pause_after_first_write
+    monkeypatch.setattr(ChangeSet, "verify_scope", fail_after_commit)
     try:
         async with server(case, tmp_path, git_exe) as client:
             path, _ = await begin_writer(client, case)
+            mission, nodes = await mission_at(client, path, "failed")
+            assert nodes["implementer"]["status"] == "failed"
+            assert nodes["implementer"]["result"]["error_summary"] == "scope_violation"
+            events, _ = file_events(case.events, mission["task_id"])
+            event, = events
+            assert event.data == dict(path="src/value.cpp", attempt=1, after_sha256=sha256(changed.encode()).hexdigest())
+            await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, changed)
+            await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, changed,
+                                         scope="node", node_id="implementer", attempt=1)
+            assert (case.root / "src/value.cpp").read_bytes() == ORIGINAL.encode()
+    finally:
+        await case.gateway.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, git_exe):
+    source, notes = "src/value.cpp", "src/notes.txt"
+    intermediate = "// first write\n" + ORIGINAL
+    final = PARTIAL + ORIGINAL
+    note_text = "new file\n"
+    case = await make_loop_case(tmp_path, git_exe, implement=[
+        patch(after=intermediate), patch(intermediate, final), create(notes, note_text), request_scope()])
+    analyst = AnalysisProvider(case, test_declarations=[([source, notes], False)])
+    entered = [Event() for _ in range(3)]
+    release = [Event() for _ in entered]
+    provider = case.providers["implement"]
+    chat = provider.chat
+
+    async def pause_after_write(messages, tools=None):
+        count = len(provider.seen)
+        if 1 <= count <= len(entered):
+            entered[count - 1].set()
+            assert await asyncio.to_thread(release[count - 1].wait, 30)
+        return await chat(messages, tools)
+
+    provider.chat = pause_after_write
+    try:
+        async with scope_app(case, tmp_path, git_exe, analyst_provider=analyst) as app, client_for(app) as client:
+            path, _ = await begin_writer(client, case)
+            task_id = path.rsplit("/", 1)[1]
             writer = {"scope": "node", "node_id": "implementer", "attempt": 1}
+            cursor = None
             try:
-                assert await asyncio.to_thread(entered.wait, 30)
-                first = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, intermediate, **writer)
+                for i, (file, before, after) in enumerate([
+                    (source, ORIGINAL, intermediate), (source, ORIGINAL, final), (notes, None, note_text),
+                ]):
+                    assert await asyncio.to_thread(entered[i].wait, 30)
+                    # Reconnect from the last acknowledged cursor while the writer is still running.
+                    events, cursor = file_events(case.events, task_id, cursor)
+                    event, = events
+                    assert event.node_id == "implementer"
+                    assert event.data == dict(path=file, attempt=1, after_sha256=sha256(after.encode()).hexdigest())
+                    listing = await assert_file_comparison(client, path, file, before, after, **writer)
+                    if i == 0:
+                        first = listing
+                    if i == 2:
+                        assert {entry["path"] for entry in listing["files"]} == {source, notes}
+                    release[i].set()
             finally:
-                release.set()
+                for gate in release:
+                    gate.set()
             preview, _ = await pending(client, path, "implementer")
+            assert file_events(case.events, task_id, cursor)[0] == []
             assert PARTIAL.strip() in preview["partial_patch"]
             latest = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, PARTIAL + ORIGINAL, **writer)
             assert latest["comparison_id"] != first["comparison_id"]
@@ -320,7 +391,9 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
             await assert_pause_has_no_generic_resume(client, path, restored, nodes, "implementer")
             assert (await client.get(path + "/scope-expansion")).json() == {
                 **retained, "revision": restored["current_revision"]}
-            assert len(case.providers["implement"].seen) == 3
+            await assert_file_comparison(client, path, source, ORIGINAL, final)
+            await assert_file_comparison(client, path, notes, None, note_text, **writer)
+            assert len(case.providers["implement"].seen) == 4
             assert not (case.root / HELPER).exists()
     finally:
         await case.gateway.aclose()
@@ -352,6 +425,7 @@ async def test_only_structured_voluntary_requests_allow_scope_review(tmp_path, g
                 assert (await client.get(path)).json() == mission
             worktree = case.manager.record(mission["task_id"])["worktree_path"]
             assert not (Path(worktree) / HELPER).exists()
+            assert file_events(case.events, mission["task_id"])[0] == []
         if free_text:
             async with server(case, tmp_path, git_exe, restart=True) as client:
                 restored, nodes = await mission_at(client, path, "awaiting_human")
@@ -441,5 +515,41 @@ async def test_scope_action_on_custom_node_matches_the_current_grant_and_attempt
             final = case.events.missions.get_graph_run(task_id)
             assert final["definition_json"] == original["definition_json"]
             assert final["definition_hash"] == graph["definition_hash"]
+    finally:
+        await case.gateway.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rollback_then_cancel_keeps_checkpoint_visible_and_attempt_in_history(tmp_path, git_exe, monkeypatch):
+    source = "src/value.cpp"
+    partial = PARTIAL + USES_HELPER
+    case = await make_loop_case(tmp_path, git_exe, implement=[patch(after=USES_HELPER), done()],
+        repair=[patch(USES_HELPER, partial), request_scope()])
+    try:
+        async with server(case, tmp_path, git_exe) as client:
+            path, _ = await begin_writer(client, case)
+            proposal, _ = await pending(client, path, "repair_1")
+            await assert_file_comparison(client, path, source, ORIGINAL, partial)
+
+            # Pause dispatch between checkpoint restore and the next writer claim.
+            async def wait_to_claim(workflow, task_id):
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(DeliveryWorkflow, "run", wait_to_claim)
+            approved = await client.post(path + "/approvals", json=decide(proposal, "approved"))
+            assert approved.status_code == 202, approved.text
+            graph = (await client.get(path + "/graph")).json()
+            repair = next(node for node in graph["nodes"] if node["node_id"] == "repair_1")
+            assert (repair["status"], repair["attempt"]) == ("ready", 1)
+            worktree = Path(case.manager.record(proposal["task_id"])["worktree_path"])
+            assert (worktree / source).read_bytes() == USES_HELPER.encode()
+            await assert_file_comparison(client, path, source, ORIGINAL, USES_HELPER)
+
+            cancelled = await client.post(path + "/cancel", json={"expected_revision": graph["current_revision"]})
+            assert cancelled.status_code == 200, cancelled.text
+            assert cancelled.json()["status"] == "cancelled"
+            await assert_file_comparison(client, path, source, ORIGINAL, USES_HELPER)
+            await assert_file_comparison(client, path, source, USES_HELPER, partial,
+                                         scope="node", node_id="repair_1", attempt=1)
     finally:
         await case.gateway.aclose()

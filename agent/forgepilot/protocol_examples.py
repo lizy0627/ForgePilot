@@ -376,4 +376,9 @@ def examples():
         "event_type": "node.skills_injected", "node_id": "root_cause_analysis", "actor": "orchestrator",
         "data": {"attempt": 1, "skills": [selected[0]]},
     }
+    result["mission_event_file_changed"] = {
+        "event_id": f"{TASK_ID}:11", "task_id": TASK_ID, "task_revision": 11, "timestamp": STAMP,
+        "event_type": "workspace.file_changed", "node_id": "repair_1", "actor": "orchestrator",
+        "data": {"attempt": 1, "path": "src/value.cpp", "after_sha256": "e" * 64},
+    }
     return result

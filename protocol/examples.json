@@ -1182,6 +1182,20 @@
     "task_revision": 3,
     "timestamp": "2026-10-27T08:00:00Z"
   },
+  "mission_event_file_changed": {
+    "actor": "orchestrator",
+    "data": {
+      "after_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "attempt": 1,
+      "path": "src/value.cpp"
+    },
+    "event_id": "11111111-1111-4111-8111-111111111111:11",
+    "event_type": "workspace.file_changed",
+    "node_id": "repair_1",
+    "task_id": "11111111-1111-4111-8111-111111111111",
+    "task_revision": 11,
+    "timestamp": "2026-10-27T08:00:00Z"
+  },
   "mission_event_model": {
     "actor": "root-cause-analyst.v1",
     "data": {

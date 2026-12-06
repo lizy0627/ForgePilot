@@ -64,6 +64,20 @@ void ChangeReview::requestIndex(bool nodeScope)
     request = m_api->getChangeFiles(m_task, nodeScope ? m_node : QString{}, nodeScope ? m_attempt : 0);
 }
 
+void ChangeReview::fileChanged(const QString &node, int attempt, const QString &path, const QJsonValue &afterHash)
+{
+    const bool currentAttempt = m_node == node && m_attempt == attempt;
+    if (m_fileRequest && (m_node.isEmpty() || currentAttempt) && path == this->path()
+        && afterHash.toVariant() != m_file.value("after_sha256")) {
+        // The old detail can arrive before the replacement index does.
+        m_api->abortRequest(m_fileRequest);
+        m_fileRequest = 0;
+    }
+    requestIndex(false);
+    if (m_active && currentAttempt)
+        requestIndex(true);
+}
+
 void ChangeReview::refresh(const QJsonArray &nodes)
 {
     if (m_task.isEmpty()) return;
@@ -73,7 +87,10 @@ void ChangeReview::refresh(const QJsonArray &nodes)
     for (const auto &entry : nodes) {
         const auto node = entry.toObject();
         if (node.value("node_id").toString() == m_node) {
-            attempt = node.value("attempt").toInt();
+            // Recovery keeps the rolled-back attempt available in history.
+            // A ready writer has no current writes until claimed again.
+            if (node.value("status").toString() != "ready")
+                attempt = node.value("attempt").toInt();
             break;
         }
     }
@@ -90,7 +107,7 @@ void ChangeReview::refresh(const QJsonArray &nodes)
     m_version.clear();
     m_files.clear();
     m_error.clear();
-    m_file = {{"path", path()}};
+    m_file = attempt ? QVariantMap{{"path", path()}} : QVariantMap{};
     if (attempt) requestIndex(true);
     clearDetail();
     emit changed();
@@ -134,7 +151,10 @@ void ChangeReview::applyIndex(const QJsonObject &index)
             break;
         }
     }
-    loadFile(selected);
+    // The comparison ID covers the entire index. Another path can change it
+    // while both hashes of the file on screen still match its loaded text.
+    if (selected != m_file || (!m_fileRequest && m_availability != "full"))
+        loadFile(selected);
 }
 
 void ChangeReview::loadFile(const QVariantMap &file)

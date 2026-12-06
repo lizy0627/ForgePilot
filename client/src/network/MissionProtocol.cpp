@@ -511,6 +511,10 @@ bool MissionProtocol::validEvent(const QJsonObject &o, const QString &event, con
         || !text(o.value("event_id")) || Protocol::sequence(o.value("event_id").toString(), id) < 1
         || !nullableText(o.value("node_id")) || !nullableText(o.value("actor")) || !o.value("data").isObject()) return false;
     const auto d = o.value("data").toObject();
+    if (event == "workspace.file_changed")
+        return text(o.value("node_id")) && only(d, {"path", "attempt", "after_sha256"})
+            && text(d.value("path")) && integer(d.value("attempt"), 1)
+            && (d.value("after_sha256").isNull() || validHash(d.value("after_sha256")));
     if (d.contains("state") && !validState(d.value("state").toString())) return false;
     for (const auto &key : {"duration_ms", "model_calls", "tool_calls", "total_tokens", "input_tokens", "output_tokens", "attempt"})
         if (d.contains(key) && !integer(d.value(key))) return false;

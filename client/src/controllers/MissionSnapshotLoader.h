@@ -6,6 +6,7 @@
 // A bundle is published only after all projections pass the final Mission fence.
 struct MissionSnapshot {
     QJsonObject mission, graph, artifacts, diff, validation, scopeExpansion;
+    bool artifactsUnchanged = false;
 };
 Q_DECLARE_METATYPE(MissionSnapshot)
 
@@ -19,7 +20,7 @@ public:
     ~MissionSnapshotLoader() override;
     void selectTask(const QString &task);
     void refresh(int delay = 0);
-    void observeRevision(qint64 revision);
+    void observeRevision(qint64 revision, bool artifactsUnchanged = false);
     // Discard even a final GET already in flight. The caller requests a new read.
     void invalidate(qint64 minimumRevision = 0);
 signals:
@@ -39,6 +40,7 @@ private:
     QJsonObject m_start;
     MissionSnapshot m_bundle;
     qint64 m_floor = 0;
+    qint64 m_artifactsThrough = -1;
     quint64 m_generation = 0;
     int m_attempts = 0;
     bool m_loading = false;

@@ -121,8 +121,14 @@ class MissionChangeReview:
         writer_ids = set()
         unpublished = False
         for node in snapshot.nodes:
+            # A failed/interrupted writer still owns its committed bytes. A
+            # confirmed rollback resets the node to READY before its next claim;
+            # the old attempt remains queryable in node scope only.
             if (node.node_id not in writers or not node.attempt
-                    or node.status not in {NodeStatus.SUCCEEDED, NodeStatus.RUNNING, NodeStatus.AWAITING_HUMAN}):
+                    or node.status in {NodeStatus.PENDING, NodeStatus.READY, NodeStatus.SKIPPED}):
+                continue
+            if node.status is NodeStatus.CANCELLED and self.service.store.missions.cancelled_before_replay(
+                    self.task_id, node.node_id, node.attempt):
                 continue
             files, artifact_id = self.writer_files(node.node_id, node.attempt)
             if artifact_id:

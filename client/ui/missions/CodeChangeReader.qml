@@ -147,7 +147,8 @@ Rectangle {
             }
             Label {
                 objectName: "changeReaderScope"
-                text: root.review.nodeId ? "本轮 · 第 " + root.review.attempt + " 次尝试" : "任务累计"
+                text: !root.review.nodeId ? "任务累计" : root.review.attempt
+                      ? "本轮 · 第 " + root.review.attempt + " 次尝试" : "等待下一次尝试"
                 Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                 font.pixelSize: Theme.fontSizeSm; color: Theme.secondary
             }

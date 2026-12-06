@@ -67,8 +67,12 @@ void MissionSnapshotLoader::selectTask(const QString &task)
     invalidate();
     m_task = task; m_floor = 0; m_attempts = 0;
 }
-void MissionSnapshotLoader::observeRevision(qint64 revision)
-{ m_floor = std::max(m_floor, revision); }
+void MissionSnapshotLoader::observeRevision(qint64 revision, bool artifactsUnchanged)
+{
+    m_floor = std::max(m_floor, revision);
+    if (artifactsUnchanged && revision == m_artifactsThrough + 1)
+        m_artifactsThrough = revision;
+}
 
 void MissionSnapshotLoader::invalidate(qint64 minimumRevision)
 {
@@ -79,6 +83,7 @@ void MissionSnapshotLoader::invalidate(qint64 minimumRevision)
     m_requests.clear();
     if (m_api) for (const auto request : requests) m_api->abortRequest(request);
     m_loading = false; m_start = {}; m_bundle = {};
+    m_artifactsThrough = -1;
     observeRevision(minimumRevision);
 }
 void MissionSnapshotLoader::refresh(int delay)
@@ -92,7 +97,8 @@ void MissionSnapshotLoader::track(quint64 request, Part part)
 void MissionSnapshotLoader::begin()
 {
     if (!m_api || m_task.isEmpty() || m_loading) return;
-    m_loading = true; m_start = {}; m_bundle = {};
+    m_loading = true;
+    m_bundle.scopeExpansion = {};
     track(m_api->getMission(m_task), Part::Start);
 }
 void MissionSnapshotLoader::received(quint64 request, const QString &task, const QJsonObject &body)
@@ -105,7 +111,13 @@ void MissionSnapshotLoader::received(quint64 request, const QString &task, const
     if (part == Part::Start) {
         m_start = body;
         track(m_api->getMissionGraph(m_task), Part::Graph);
-        track(m_api->getMissionArtifacts(m_task), Part::Artifacts);
+        // Reuse the last fenced projections only across an uninterrupted run of
+        // file/tool/model observations. HTTP ahead of SSE needs a fresh read.
+        const auto revision = body.value("current_revision").toInteger();
+        m_bundle.artifactsUnchanged = revision == m_artifactsThrough
+            && revision > m_bundle.mission.value("current_revision").toInteger() && !m_bundle.artifacts.isEmpty();
+        if (!m_bundle.artifactsUnchanged)
+            track(m_api->getMissionArtifacts(m_task), Part::Artifacts);
         return;
     }
     if (part == Part::Fence) {
@@ -114,11 +126,14 @@ void MissionSnapshotLoader::received(quint64 request, const QString &task, const
             || revision != m_bundle.graph.value("current_revision").toInteger()
             || (!m_bundle.scopeExpansion.isEmpty() && revision != m_bundle.scopeExpansion.value("revision").toInteger())
             || body.value("last_event_id") != m_start.value("last_event_id")) {
-            invalidate();
+            // A file event may land between the two Mission reads. The graph
+            // needs another read, but our previously fenced artifacts are intact.
+            if (m_bundle.artifactsUnchanged) m_loading = false;
+            else invalidate();
             refresh(std::min(100 * ++m_attempts, 2000));
             return;
         }
-        m_bundle.mission = body; m_floor = revision;
+        m_bundle.mission = body; m_floor = revision; m_artifactsThrough = revision;
         m_loading = false; m_attempts = 0;
         // A synchronous receiver can delete us or switch tasks. Publish a value
         // independent of our storage, and never continue after the signal.

@@ -222,20 +222,23 @@ class ImplementationTools:
         self._mapping = (operation, normalized, plan_step_id, tuple(acceptance_criteria_ids))
         key = path_key(normalized)
         previous = self.changes.snapshots.get(key)
-        previous_state = None if previous is None else (previous.last_written, previous.deleted)
+        before = previous.last_written if previous is not None and not previous.deleted else None
         try:
-            result = await mutate(self.changes, normalized, **kwargs)
-            if self.record_write is not None:
-                self.record_write(self.changes.snapshots[key])
-            return result
+            return await mutate(self.changes, normalized, **kwargs)
         finally:
-            # Include an atomic write even if a post-write audit raised; exclude
-            # a denied/stale call so it cannot fabricate successful provenance.
-            observed = self.changes.snapshots.get(key)
-            if observed is not None and (observed.last_written, observed.deleted) != previous_state:
-                mappings = self._mappings.setdefault(key, {})
-                mappings.setdefault(plan_step_id, set()).update(acceptance_criteria_ids)
             self._mapping = None
+            # The snapshot tracks the committed replacement even when its
+            # post-write audit raises. On the first write it also owns the preimage.
+            observed = self.changes.snapshots.get(key)
+            if observed is not None and observed.last_written is not None:
+                if previous is None:
+                    before = observed.original
+                after = None if observed.deleted else observed.last_written
+                if before != after:
+                    mappings = self._mappings.setdefault(key, {})
+                    mappings.setdefault(plan_step_id, set()).update(acceptance_criteria_ids)
+                    if self.record_write is not None:
+                        self.record_write(observed)
 
     async def _files(self, path):
         self._check_authority(Capability.READ)

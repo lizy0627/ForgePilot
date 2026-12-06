@@ -2594,32 +2594,108 @@ print(json.dumps(result))
     }
     void pinnedReaderUpdatesWhenNodePublishesAnotherAttempt()
     {
-        Fixture fixture; fixture.setPhase("running", "reviewer_0"); Ui ui(fixture);
+        Fixture fixture;
+        const QString path = "src/window.cpp";
+        auto staleDetail = reviewDetail(path, "old", "superseded body");
+        fixture.reviewDetails = {staleDetail};
+        staleDetail["comparison_id"] = fixture.reviewVersion;
+        Request staleRead, nextIndex;
+        fixture.intercept = [&](const Request &r) {
+            if (r.path.contains("/changes/file?")) {
+                staleRead = r;
+                return true;
+            }
+            if (!staleRead.path.isEmpty() && r.path.contains("/changes?") && r.path.contains("scope=node")) {
+                nextIndex = r;
+                return true;
+            }
+            return false;
+        };
+        Ui ui(fixture);
         QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
         QVERIFY(ui.expandStage("implementation")); QVERIFY(ui.chooseNode("implementer"));
         QVERIFY(ui.click("workflowNodeOpenChanges"));
-        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        QTRY_VERIFY(ui.find("workflowCodeChangeReader"));
+        QTRY_VERIFY(!staleRead.path.isEmpty());
+        QTRY_VERIFY(!fixture.streams.isEmpty() && fixture.streams.last().socket);
+        const auto notifyWrite = [&](const QJsonObject &detail) {
+            fixture.sendEvent("workspace.file_changed", "implementer", {{"path", detail.value("path")},
+                {"attempt", 1}, {"after_sha256", detail.value("after").toObject().value("sha256")}});
+        };
+        QStringList tail;
+        for (int i = 1; i <= 100; ++i) tail.append(QString("unchanged line %1").arg(i));
+        const auto body = [&](const QString &first) { return first + '\n' + tail.join('\n'); };
         fixture.setPhase("running", "implementer", 9);
-        fixture.reviewDetails = {reviewDetail("src/window.cpp", "old", "first write")};
+        fixture.reviewDetails = {reviewDetail(path, body("old"), body("first write"))};
+        fixture.reviewVersion = QString(64, 'c');
+        notifyWrite(fixture.reviewDetails.first().toObject());
+        QTRY_VERIFY(!nextIndex.path.isEmpty());
+        // The superseded detail arrives after the SSE invalidation, while the
+        // server still holds the newer index. It must never populate the rows.
+        Source::json(staleRead, staleDetail);
+        QTest::qWait(50);
+        QCOMPARE(ui.missions.changeReview()->rows()->count(), 0);
+        fixture.intercept = {};
+        fixture.serveReview(nextIndex);
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "first write"));
+
+        fixture.setPhase("running", "implementer", 10);
+        fixture.reviewDetails = {reviewDetail(path, body("old"), body("latest write"))};
         fixture.reviewVersion = QString(64, 'd');
         bool conflict = false;
         fixture.intercept = [&](const Request &request) {
             if (conflict || !request.path.contains("/changes/file?")) return false;
             conflict = true;
-            // The next write landed after the index was read and before this file lookup.
+            // The comparison changed between reading the index and requesting the detail.
             fixture.reviewVersion = QString(64, 'e');
-            fixture.reviewDetails = {reviewDetail("src/window.cpp", "old", "latest write")};
             Source::json(request, {{"error", QJsonObject{{"code", "comparison_changed"}, {"message", "Reload the index"},
                 {"task_id", MissionId}, {"details", QJsonArray{}}}}}, 409);
             return true;
         };
-        QTRY_VERIFY(!fixture.streams.isEmpty() && fixture.streams.last().socket);
-        fixture.sendEvent("tool.completed", "implementer", {{"tool", "write_file"}, {"operation", "write"},
-            {"success", true}, {"path", "src/window.cpp"}});
+        notifyWrite(fixture.reviewDetails.first().toObject());
         QTRY_VERIFY(conflict);
         QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "latest write"));
+
+        auto *rows = ui.find("changeReaderRows"); QVERIFY(rows);
+        QVERIFY(rows->setProperty("contentY", 700.0));
+        QTRY_COMPARE(rows->property("contentY").toReal(), 700.0);
+        QPointer<QQuickItem> focused = ui.window->activeFocusItem();
+        const auto requestStart = fixture.source.requests.size();
+        const auto added = reviewDetail("src/added.cpp", {}, "new file");
+        fixture.reviewDetails.prepend(added);
+        fixture.reviewVersion = QString(64, 'f');
+        fixture.setPhase("running", "implementer", 11);
+        notifyWrite(added);
+        QTRY_VERIFY(ui.find("changeReaderFile", "path", "src/added.cpp"));
+        QCOMPARE(ui.missions.changeReview()->path(), path);
+        QCOMPARE(rows->property("contentY").toReal(), 700.0);
+        QCOMPARE(ui.window->activeFocusItem(), focused.data());
+        QVERIFY(!ui.missions.changeReview()->loading());
+        for (const auto &request : fixture.source.requests.sliced(requestStart)) {
+            QVERIFY(!request.path.contains("/changes/file?"));
+            QVERIFY(!request.path.endsWith("/artifacts"));
+        }
+
+        // After rollback the first attempt is still queryable in history, but
+        // the pinned writer has no current changes until it starts again.
+        fixture.setPhase("running", "implementer", 12);
+        for (int i = 0; i < fixture.nodes.size(); ++i) {
+            auto node = fixture.nodes[i].toObject();
+            if (node.value("node_id") == "implementer") {
+                node["status"] = "ready";
+                node["result"] = QJsonValue::Null;
+                fixture.nodes[i] = node;
+            }
+        }
+        ui.missions.refresh();
+        QTRY_COMPARE(ui.missions.revision(), 12);
+        QTRY_COMPARE(ui.missions.changeReview()->attempt(), 0);
+        QTRY_COMPARE(rows->property("count").toInt(), 0);
+        QVERIFY(ui.missions.changeReview()->files().isEmpty());
+        QVERIFY(showsText(ui.find("changeReaderScope"), "等待下一次尝试"));
+
         auto artifacts = fixture.artifacts.value("items").toArray();
         const QString replacementId = "10000000-0000-4000-a000-000000000036";
         for (const auto &value : fixture.artifacts.value("items").toArray()) {
@@ -2638,7 +2714,7 @@ print(json.dumps(result))
         fixture.setOutputs("implementer", QJsonArray{replacementId});
         fixture.reviewDetails = {reviewDetail("src/window.cpp", "old", "corrected next attempt")};
         fixture.reviewVersion = QString(64, 'b');
-        fixture.setPhase("running", "validation_1", 10);
+        fixture.setPhase("running", "validation_1", 13);
         for (int i = 0; i < fixture.nodes.size(); ++i) {
             auto node = fixture.nodes[i].toObject();
             if (node.value("node_id") == "implementer") {
@@ -2647,7 +2723,7 @@ print(json.dumps(result))
             }
         }
         ui.missions.refresh();
-        QTRY_COMPARE(ui.missions.revision(), 10); QTRY_VERIFY(ui.missions.synchronized());
+        QTRY_COMPARE(ui.missions.revision(), 13); QTRY_VERIFY(ui.missions.synchronized());
         QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "corrected next attempt"));
         const auto detail = std::find_if(fixture.source.requests.crbegin(), fixture.source.requests.crend(),
             [](const Request &r) { return r.path.contains("/changes/file?"); });
@@ -2658,6 +2734,48 @@ print(json.dumps(result))
         QCOMPARE(page->property("selectedNodeId").toString(), QString("implementer"));
         QVERIFY(page->property("selectionPinned").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void liveReviewReconcilesMissedRepairWriteOnReconnect()
+    {
+        Fixture fixture;
+        fixture.setPhase("running", "repair_1");
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId);
+        QTRY_VERIFY(ui.missions.synchronized() && !fixture.streams.isEmpty());
+        auto *review = ui.missions.changeReview();
+        review->open("", 0);
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        const auto path = review->path();
+        const auto artifactReads = [&] {
+            return std::count_if(fixture.source.requests.cbegin(), fixture.source.requests.cend(),
+                [](const Request &r) { return r.path.endsWith("/artifacts"); });
+        };
+        const auto initialReads = artifactReads();
+        for (int revision : {9, 10}) {
+            fixture.setPhase("running", "repair_1", revision);
+            const auto text = QString("repair version %1").arg(revision);
+            const auto detail = reviewDetail(path, "old", text);
+            fixture.reviewDetails = {detail};
+            fixture.reviewVersion = detail.value("after").toObject().value("sha256").toString();
+            fixture.sendEvent("workspace.file_changed", "repair_1",
+                {{"path", path}, {"after_sha256", fixture.reviewVersion}, {"attempt", 1}});
+            QTRY_VERIFY(ui.find("changeReaderNewCell", "code", text));
+            QTRY_COMPARE(ui.missions.revision(), revision);
+        }
+        QCOMPARE(artifactReads(), initialReads);
+        fixture.streams.last().socket->disconnectFromHost();
+        QTRY_COMPARE(ui.missions.connectionState(), "recovering");
+        fixture.setPhase("running", "repair_1", 11);
+        fixture.reviewVersion = QString(64, 'f');
+        fixture.reviewDetails = {reviewDetail("src/another.cpp", {}, "created offline"),
+            reviewDetail(path, "old", "written while disconnected")};
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.streams.size(), 2, 5000);
+        QVERIFY(fixture.streams.last().headers.toLower().contains("last-event-id: " + MissionId.toUtf8() + ":11"));
+        QTRY_COMPARE(review->taskChangeCount(), 2);
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "written while disconnected"));
+        QCOMPARE(review->path(), path);
     }
     void completedStagesCanExpandAndCollapse()
     {

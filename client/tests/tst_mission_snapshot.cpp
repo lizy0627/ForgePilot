@@ -208,6 +208,32 @@ private slots:
         QCOMPARE(bundle(ready).mission.value("current_revision").toInteger(), 9);
         QCOMPARE(f.missionReads(), 4);
     }
+    void fileObservationsReuseArtifactsAcrossFenceRetry()
+    {
+        Fixture f; MissionApi api; QVERIFY(api.setBaseUrl(f.source.url()));
+        MissionSnapshotLoader loader(&api); QSignalSpy ready(&loader, &MissionSnapshotLoader::snapshotReady);
+        int artifactReads = 0;
+        f.intercept = [&](const Request &r) {
+            if (r.path.endsWith("/artifacts")) ++artifactReads;
+            if (r.path.endsWith("/graph") && f.current.value("current_revision").toInteger() == 9) {
+                Source::json(r, graph(f.current));
+                f.current = mission(A, 10);
+                loader.observeRevision(10, true);
+                return true;
+            }
+            return false;
+        };
+        loader.selectTask(A); loader.refresh(); QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(artifactReads, 1);
+        f.current = mission(A, 9); loader.observeRevision(9, true); loader.refresh();
+        QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(bundle(ready, 1).mission, mission(A, 10));
+        QCOMPARE(artifactReads, 1);
+        // The HTTP revision already includes a change the stream hasn't seen.
+        f.current = mission(A, 12); loader.observeRevision(11, true); loader.refresh();
+        QTRY_COMPARE(ready.count(), 3);
+        QCOMPARE(artifactReads, 2);
+    }
     void pausedWriterReadsOnlyTheCurrentProposal_data()
     {
         QTest::addColumn<QString>("nodeId");

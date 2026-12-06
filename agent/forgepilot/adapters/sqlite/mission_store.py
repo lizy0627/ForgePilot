@@ -487,31 +487,44 @@ class MissionRepository:
 
     def save_review_file(self, task_id, node_id, attempt, snapshot):
         """Keep the first preimage and latest successful write for this attempt."""
+        from ...mission_events import append_record_event
         redactor = self.events.redactor
-        if redactor.text(snapshot.path) != snapshot.path:
+        if not redactor.permits_file_text(snapshot.path):
             return
         before = snapshot.original
         after = None if snapshot.deleted else snapshot.last_written
         key = (task_id, node_id, attempt, snapshot.path)
-        if before == after:
-            with self.events.transaction() as db:
-                db.execute("""DELETE FROM mission_review_files
-                    WHERE task_id=? AND node_id=? AND attempt=? AND path=?""", key)
-            return
+        after_sha256 = digest(after)
         before_bytes = before if before is not None and redactor.permits_file_text(before.decode("utf-8")) else None
         after_bytes = after if after is not None and redactor.permits_file_text(after.decode("utf-8")) else None
         with self.events.transaction() as db:
-            db.execute("""INSERT INTO mission_review_files
-                (task_id,node_id,attempt,path,before_sha256,after_sha256,before_bytes,after_bytes)
-                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(task_id,node_id,attempt,path) DO UPDATE SET
-                after_sha256=excluded.after_sha256,after_bytes=excluded.after_bytes""",
-                (*key, digest(before), digest(after), before_bytes, after_bytes))
+            if before == after:
+                db.execute("""DELETE FROM mission_review_files
+                    WHERE task_id=? AND node_id=? AND attempt=? AND path=?""", key)
+            else:
+                db.execute("""INSERT INTO mission_review_files
+                    (task_id,node_id,attempt,path,before_sha256,after_sha256,before_bytes,after_bytes)
+                    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(task_id,node_id,attempt,path) DO UPDATE SET
+                    after_sha256=excluded.after_sha256,after_bytes=excluded.after_bytes""",
+                    (*key, digest(before), after_sha256, before_bytes, after_bytes))
+            append_record_event(self.events, task_id, "workspace.file_changed",
+                                {"path": snapshot.path, "attempt": attempt, "after_sha256": after_sha256},
+                                node_id=node_id)
 
     def list_review_files(self, task_id, node_id, attempt):
         with self.events.locked_connection() as db:
             return [dict(row) for row in db.execute("""SELECT path,before_sha256,after_sha256
                 FROM mission_review_files WHERE task_id=? AND node_id=? AND attempt=? ORDER BY path""",
                 (task_id, node_id, attempt))]
+
+    def cancelled_before_replay(self, task_id, node_id, attempt):
+        # A rolled-back writer still has its old attempt number while READY.
+        # Cancelling in that window must not resurrect the abandoned bytes.
+        with self.events.locked_connection() as db:
+            return db.execute("""SELECT 1 FROM graph_events
+                WHERE task_id=? AND node_id=? AND attempt=? AND state='cancelled'
+                AND json_extract(payload_json,'$.from')='ready' LIMIT 1""",
+                (task_id, node_id, attempt)).fetchone() is not None
 
     def get_review_file(self, task_id, node_id, attempt, path):
         with self.events.locked_connection() as db:

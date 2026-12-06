@@ -154,13 +154,22 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
         if (event.value("task_id").toString() != m_task) return;
         const auto current = continuation();
         const auto eventRevision = event.value("task_revision").toInteger();
-        m_loader.observeRevision(eventRevision);
+        const auto type = event.value("event_type").toString();
+        const bool fileChanged = type == "workspace.file_changed";
+        m_loader.observeRevision(eventRevision, fileChanged || type == "tool.completed"
+            || type == "model.completed" || type == "model.failed");
         m_synchronized = false;
         // HTTP can publish a preview before SSE delivers the event that created it.
         // That same revision is already covered by the preview, not a new conflict.
         if (eventRevision > m_recovery.value("revision").toInteger()) m_recovery = {};
         m_delivery.invalidatePreviewBefore(eventRevision);
         if (!current()) return;
+        if (fileChanged) {
+            const auto data = event.value("data").toObject();
+            m_changeReview.fileChanged(event.value("node_id").toString(), data.value("attempt").toInt(),
+                data.value("path").toString(), data.value("after_sha256"));
+            if (!current()) return;
+        }
         scheduleRefresh();
         if (current()) emit eventReceived(id, event);
     });
@@ -640,15 +649,17 @@ void MissionController::commitSnapshot(const MissionSnapshot &snapshot)
     if (!current()) return;
     m_graph.setSnapshot(snapshot.graph);
     if (!current()) return;
-    m_artifacts.setSnapshot(snapshot.artifacts);
-    if (!current()) return;
-    m_evidence.setSnapshot(snapshot.artifacts);
-    if (!current()) return;
-    m_diff.setSnapshot(snapshot.diff);
-    if (!current()) return;
+    if (!snapshot.artifactsUnchanged) {
+        m_artifacts.setSnapshot(snapshot.artifacts);
+        if (!current()) return;
+        m_evidence.setSnapshot(snapshot.artifacts);
+        if (!current()) return;
+        m_diff.setSnapshot(snapshot.diff);
+        if (!current()) return;
+        m_validation.setSnapshot(snapshot.validation);
+        if (!current()) return;
+    }
     m_changeReview.refresh(snapshot.graph.value("nodes").toArray());
-    if (!current()) return;
-    m_validation.setSnapshot(snapshot.validation);
     if (!current()) return;
     observeMission(mission);
     if (!current()) return;

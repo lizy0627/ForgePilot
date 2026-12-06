@@ -1,6 +1,13 @@
 {
   "additionalProperties": false,
   "description": "Wire-only v2 envelope; no dependency on the v1 EventPayload model.",
+  "if": {
+    "properties": {
+      "event_type": {
+        "const": "workspace.file_changed"
+      }
+    }
+  },
   "properties": {
     "actor": {
       "anyOf": [
@@ -69,6 +76,44 @@
     "timestamp",
     "event_type"
   ],
+  "then": {
+    "properties": {
+      "data": {
+        "additionalProperties": false,
+        "properties": {
+          "after_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "attempt",
+          "after_sha256"
+        ],
+        "type": "object"
+      },
+      "node_id": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "node_id",
+      "data"
+    ]
+  },
   "title": "MissionEvent",
   "type": "object"
 }

@@ -114,13 +114,27 @@ async def test_expansion_only_grants_selected_acceptance_criteria_for_file(tree)
 
 @pytest.mark.asyncio
 async def test_stale_hash_never_writes_or_records_fake_change(tree):
-    tools = controller(tree)
+    recorded = []
+    tools = controller(tree, record_write=recorded.append)
     request = patch()
     request["expected_hash"] = "0" * 64
     result = await tools.registry.execute("repository_apply_patch", request)
     assert not result.success and "write_conflict" in result.error
     assert (tree / "src/a.py").read_bytes() == b"value = 1\n"
     assert not tools.changes.snapshots
+    assert recorded == []
+
+
+@pytest.mark.asyncio
+async def test_adjacent_edits_preserving_the_bytes_emit_no_new_version(tree):
+    versions = []
+    tools = controller(tree, record_write=lambda file: versions.append(file.last_written))
+    assert (await tools.registry.execute("repository_apply_patch", patch())).success
+    edits = [{"old_text": "value", "new_text": "value "}, {"old_text": " =", "new_text": "="}]
+    same = mapped("src/a.py", expected_hash=digest(b"value = 3\n"), edits=edits)
+    assert (await tools.registry.execute("repository_apply_patch", same)).success
+    assert (tree / "src/a.py").read_bytes() == b"value = 3\n"
+    assert versions == [b"value = 3\n"]
 
 
 @pytest.mark.asyncio
@@ -218,7 +232,8 @@ async def test_new_test_cannot_add_skip_or_be_deleted(tree):
 
 @pytest.mark.asyncio
 async def test_create_delete_new_file_is_net_zero_but_existing_delete_is_denied(tree):
-    tools = controller(tree)
+    versions = []
+    tools = controller(tree, record_write=lambda file: versions.append(None if file.deleted else file.last_written))
     assert (await tools.registry.execute("repository_create_file", mapped("scratch.txt", content="temporary\n"))).success
     assert (await tools.registry.execute("repository_delete_new_file", mapped("scratch.txt", expected_hash=digest(b"temporary\n")))).success
     assert not (tree / "scratch.txt").exists()
@@ -226,6 +241,7 @@ async def test_create_delete_new_file_is_net_zero_but_existing_delete_is_denied(
         tools.change_set()
     result = await tools.registry.execute("repository_delete_new_file", mapped("src/a.py", expected_hash=digest(b"value = 1\n")))
     assert not result.success and "delete_denied" in result.error
+    assert versions == [b"temporary\n", None]
 
 
 @pytest.mark.asyncio

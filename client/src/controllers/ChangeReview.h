@@ -22,6 +22,7 @@ public:
     explicit ChangeReview(MissionApi *api);
     void setTask(const QString &task);
     void refresh(const QJsonArray &nodes);
+    void fileChanged(const QString &node, int attempt, const QString &path, const QJsonValue &afterHash);
     Q_INVOKABLE void open(const QString &nodeId, int attempt);
     Q_INVOKABLE void close();
     Q_INVOKABLE void selectFile(const QString &path);

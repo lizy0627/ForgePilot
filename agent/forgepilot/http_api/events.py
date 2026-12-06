@@ -75,7 +75,24 @@ async def task_events_response(store, task_id, request, last_event_id, heartbeat
 class MissionEvent(BaseModel):
     """Wire-only v2 envelope; no dependency on the v1 EventPayload model."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, json_schema_extra={
+        "if": {"properties": {"event_type": {"const": "workspace.file_changed"}}},
+        "then": {
+            "required": ["node_id", "data"],
+            "properties": {
+                "node_id": {"type": "string", "minLength": 1},
+                "data": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["path", "attempt", "after_sha256"],
+                    "properties": {
+                        "path": {"type": "string", "minLength": 1},
+                        "attempt": {"type": "integer", "minimum": 1},
+                        "after_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+                    },
+                },
+            },
+        },
+    })
 
     event_id: str = Field(min_length=3, max_length=300)
     task_id: str = Field(min_length=1, max_length=256)

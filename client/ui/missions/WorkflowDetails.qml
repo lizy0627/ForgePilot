@@ -261,7 +261,7 @@ Item {
                 Controls.ActionButton {
                     objectName: "workflowNodeOpenChanges"
                     visible: root.writerNode || root.deliveryNode
-                    enabled: root.deliveryNode || root.node.attempt > 0
+                    enabled: root.deliveryNode || (root.node.attempt > 0 && root.node.status !== "ready")
                     text: root.deliveryNode ? "查看任务累计代码变更" : "查看本轮代码变更"
                     icon.source: Theme.icon("document")
                     onClicked: root.openChanges(root.deliveryNode ? "" : root.nodeId,
