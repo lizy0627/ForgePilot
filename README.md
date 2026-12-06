@@ -41,7 +41,11 @@ notepad .\scripts\local-env.cmd
 .\Start-ForgePilot.cmd
 ```
 
-安装脚本按 `agent/uv.lock` 创建仓库根目录下的 `agent.venv`。构建脚本使用 `msvc2022-x64` 和 `release` 两个 CMake preset，将客户端及 Qt 运行库部署到 `client/build/Release/`。以后直接运行启动脚本即可。
+安装脚本按 `agent/uv.lock` 创建仓库根目录下的 `agent.venv`。构建脚本使用 `msvc2022-x64` 和 `release` 两个 CMake preset，将客户端及 Qt 运行库部署到 `client/build/Release/`。
+
+填好本机工具路径后，也可以直接双击根目录的 `Start-ForgePilot.cmd`：源码模式会在后端环境缺失或不完整时调用安装脚本，再构建并部署当前 Qt 客户端，最后通过 `agent/desktop.py` 启动桌面和后端。重复启动会打开已有实例的窗口，不重复构建。若已构建且只需快速打开，可运行 `.\Start-ForgePilot.cmd -SkipBuild`。发布包直接使用包内程序，不安装依赖或构建。
+
+双击 `Stop-ForgePilot.cmd` 会通知当前安装的受管实例关闭，等待桌面、后端及其子进程退出；未运行时可重复执行。停止操作不安装依赖、不构建客户端。脚本支持 `-NoPause` 用于自动化，也支持 `-Config <配置文件路径>` 指定独立配置；启动与停止时应使用同一配置。启动失败时窗口会保留错误提示。
 
 ### 配置模型并连接
 

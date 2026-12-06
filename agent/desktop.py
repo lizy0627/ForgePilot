@@ -804,7 +804,7 @@ def main():
         from forgepilot._build_worker import main as worker
         sys.argv = [sys.argv[0], args.job]
         return worker()
-    if args.config is None and args.action not in ('desktop', 'configure', 'stop', 'check-saved'):
+    if args.config is None and args.action not in ('desktop', 'configure', 'stop', 'status', 'check-saved'):
         parser.error('--config is required')
     config = _config_from_command(args.config)
     if args.action == 'desktop':

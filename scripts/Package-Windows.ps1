@@ -126,7 +126,7 @@ if (Test-Path -LiteralPath $releaseReadme -PathType Leaf) {
 foreach ($name in @('Start-ForgePilot.cmd', 'Stop-ForgePilot.cmd', 'Configure-ForgePilot.cmd', 'Check-Model.cmd')) {
     Copy-File (Join-Path $root $name) $name
 }
-foreach ($name in @('Desktop.cmd', 'Desktop.ps1', 'Check-Release.cmd')) {
+foreach ($name in @('Invoke-Desktop.cmd', 'Invoke-Desktop.ps1', 'Check-Release.cmd')) {
     Copy-File (Join-Path $PSScriptRoot $name) "scripts\$name"
 }
 Get-ChildItem -LiteralPath $frozen -Recurse -File | Sort-Object FullName | ForEach-Object {

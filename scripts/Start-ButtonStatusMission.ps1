@@ -8,5 +8,5 @@ if (-not [IO.Path]::IsPathRooted($root) -or $root.Length -gt 80) {
     throw 'ArtifactRoot must be a short absolute path'
 }
 $env:FORGEPILOT_ARTIFACT_ROOT = $root
-& (Join-Path $PSScriptRoot 'Desktop.ps1') -Action Start
+& (Join-Path $PSScriptRoot 'Invoke-Desktop.cmd') -Action Start
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

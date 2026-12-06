@@ -674,7 +674,8 @@ def test_cmd_entrypoints_and_dpapi_roundtrip(configured, tmp_path, bad_backend):
     env.pop('FORGEPILOT_API_KEY')  # Entry point must decrypt it, not reuse our test environment.
 
     def entry(action):
-        return subprocess.run(['cmd.exe', '/d', '/c', str(ROOT / f'{action}-ForgePilot.cmd')], env=env,
+        options = ['-SkipBuild', '-NoPause'] if action == 'Start' else ['-NoPause']
+        return subprocess.run(['cmd.exe', '/d', '/c', str(ROOT / f'{action}-ForgePilot.cmd'), *options], env=env,
                               cwd=tmp_path, capture_output=True, timeout=55, stdin=subprocess.DEVNULL,
                               creationflags=subprocess.CREATE_NO_WINDOW)
     try:
