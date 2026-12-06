@@ -8,7 +8,10 @@ import "WorkbenchUi.js" as W
 Controls.Panel {
     id: root
     required property var mission
-    readonly property var artifact: W.artifact(mission.artifacts, "DeliveryBundle")
+    readonly property string candidateStatus: mission.changeReview.candidateStatus
+    readonly property bool awaitingCandidate: !!candidateStatus && candidateStatus !== "original" && candidateStatus !== "ready"
+    readonly property var artifact: candidateStatus === "ready" ? W.artifactById(mission.artifacts, mission.changeReview.bundleId)
+                                   : awaitingCandidate ? ({}) : W.artifact(mission.artifacts, "DeliveryBundle")
     readonly property var bundle: artifact.content || ({})
     readonly property var preview: mission.delivery.preview || ({})
     readonly property var result: mission.delivery.result || ({})
@@ -54,7 +57,7 @@ Controls.Panel {
         + "\n" + (mission.delivery.previewMode === "abandon" ? "隔离工作区将被丢弃，未交付改动无法从该工作区恢复。"
             : mission.delivery.previewMode === "squash" ? "目标分支引用会改变，并创建合并提交。" : "将执行已预览的交付操作。")
     title: "任务交付"
-    subtitle: mission.status === "succeeded" ? "可预览交付" : ""
+    subtitle: W.candidateLabel(candidateStatus) || (mission.status === "succeeded" ? "可预览交付" : "")
     objectName: "deliveryPanel"
     StateNotice { mission: root.mission; hasData: !!root.artifact.artifactId; emptyText: "尚无交付包。"; Layout.fillWidth: true }
     Label { visible: !!root.bundle.build_test_summary; text: "验证：" + (root.bundle.build_test_summary || ""); Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText }
@@ -84,7 +87,8 @@ Controls.Panel {
         objectName: "missionDeliveryPreviewButton"; Layout.fillWidth: true; highlighted: !root.preview.token && !abandoning
         readonly property bool abandoning: root.modes[mode.currentIndex] === "abandon"
         text: root.recovering ? "核验目标分支现状" : abandoning && root.mission.delivery.abandonBlockReason ? root.mission.delivery.abandonBlockReason : "预览交付操作"
-        enabled: root.mission.delivery.canPreview && (abandoning ? !root.mission.delivery.abandonBlockReason : root.mission.status === "succeeded")
+        enabled: root.mission.delivery.canPreview && (abandoning ? !root.mission.delivery.abandonBlockReason
+                 : root.mission.delivery.candidateValidated)
         onClicked: root.mission.delivery.prepare(root.modes[mode.currentIndex], target.text.trim())
     }
     Label { visible: !!root.preview.token; text: root.previewDetails

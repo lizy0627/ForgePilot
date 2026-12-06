@@ -82,6 +82,15 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
             emit historyChanged();
         });
     connect(&m_loader, &MissionSnapshotLoader::snapshotReady, this, &MissionController::commitSnapshot);
+    connect(&m_changeReview, &ChangeReview::submissionChanged, this, &MissionController::updateAvailability);
+    connect(&m_changeReview, &ChangeReview::changed, this, [this] {
+        m_delivery.setCandidateStatus(m_changeReview.candidateStatus());
+    });
+    connect(&m_changeReview, &ChangeReview::refreshMission, this, [this] {
+        m_delivery.invalidatePreview();
+        m_loader.invalidate();
+        refresh();
+    });
     connect(&m_loader, &MissionSnapshotLoader::loadFailed, this, [this](int status, const QString &code) {
         const auto current = continuation();
         setError(MissionProtocol::errorMessage(code, status));

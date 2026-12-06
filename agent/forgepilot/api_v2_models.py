@@ -442,7 +442,7 @@ MissionChangeType = Literal["added", "modified", "deleted"]
 
 
 class MissionChangeQuery(BaseModel):
-    scope: MissionChangeScope = Field(default="task", description="Frozen baseline to candidate, or a single writer attempt.")
+    scope: MissionChangeScope = Field(default="task", description="Current task candidate, writer attempt, or published delivery attempt.")
     node_id: MissionNodeID | None = Field(default=None, description="Required for node scope only.")
     attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, description="Required for node scope only.")
 
@@ -461,11 +461,33 @@ class MissionChangeFileQuery(MissionChangeQuery):
     comparison_id: str = Field(min_length=1, max_length=256, description="Opaque version from the selected change list.")
 
 
+class MissionChangeDecision(MissionRequest):
+    action: Literal["keep", "undo"]
+    path: str | None = Field(default=None, min_length=1, max_length=1024)
+    version_id: MissionHash | None = None
+    candidate_id: MissionHash | None = None
+
+    @model_validator(mode="after")
+    def bind_selection(self):
+        if self.path is None:
+            if self.candidate_id is None or self.version_id is not None:
+                raise ValueError("Select the displayed candidate")
+        elif self.version_id is None or self.candidate_id is not None:
+            raise ValueError("Select the displayed file version")
+        return self
+
+
+class MissionCandidateSelection(MissionRequest):
+    candidate_id: MissionHash
+
+
 class MissionChangedFile(BaseModel):
     path: str
     change_type: MissionChangeType
     before_sha256: MissionHash | None
     after_sha256: MissionHash | None
+    version_id: MissionHash
+    kept: bool
 
 
 class MissionChangeFiles(BaseModel):
@@ -474,6 +496,14 @@ class MissionChangeFiles(BaseModel):
     node_id: MissionNodeID | None
     attempt: int | None
     comparison_id: str
+    candidate_id: MissionHash
+    can_keep: bool
+    can_undo: bool
+    undo_busy: bool
+    undo_pending: bool
+    bundle_id: MissionID | None = None
+    candidate_status: Literal["original", "applying", "validating", "failed", "ready", "empty", "interrupted"]
+    empty_candidate: bool
     files: list[MissionChangedFile]
 
 

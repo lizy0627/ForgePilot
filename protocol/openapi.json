@@ -3183,6 +3183,76 @@
         "title": "MissionArtifacts",
         "type": "object"
       },
+      "MissionCandidateSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Candidate Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id"
+        ],
+        "title": "MissionCandidateSelection",
+        "type": "object"
+      },
+      "MissionChangeDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "keep",
+              "undo"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Id"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "MissionChangeDecision",
+        "type": "object"
+      },
       "MissionChangeDetail": {
         "properties": {
           "after": {
@@ -3254,9 +3324,51 @@
             ],
             "title": "Attempt"
           },
+          "bundle_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Id"
+          },
+          "can_keep": {
+            "title": "Can Keep",
+            "type": "boolean"
+          },
+          "can_undo": {
+            "title": "Can Undo",
+            "type": "boolean"
+          },
+          "candidate_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "candidate_status": {
+            "enum": [
+              "original",
+              "applying",
+              "validating",
+              "failed",
+              "ready",
+              "empty",
+              "interrupted"
+            ],
+            "title": "Candidate Status",
+            "type": "string"
+          },
           "comparison_id": {
             "title": "Comparison Id",
             "type": "string"
+          },
+          "empty_candidate": {
+            "title": "Empty Candidate",
+            "type": "boolean"
           },
           "files": {
             "items": {
@@ -3289,6 +3401,14 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "title": "Task Id",
             "type": "string"
+          },
+          "undo_busy": {
+            "title": "Undo Busy",
+            "type": "boolean"
+          },
+          "undo_pending": {
+            "title": "Undo Pending",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3297,6 +3417,13 @@
           "node_id",
           "attempt",
           "comparison_id",
+          "candidate_id",
+          "can_keep",
+          "can_undo",
+          "undo_busy",
+          "undo_pending",
+          "candidate_status",
+          "empty_candidate",
           "files"
         ],
         "title": "MissionChangeFiles",
@@ -3337,8 +3464,17 @@
             "title": "Change Type",
             "type": "string"
           },
+          "kept": {
+            "title": "Kept",
+            "type": "boolean"
+          },
           "path": {
             "title": "Path",
+            "type": "string"
+          },
+          "version_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version Id",
             "type": "string"
           }
         },
@@ -3346,7 +3482,9 @@
           "path",
           "change_type",
           "before_sha256",
-          "after_sha256"
+          "after_sha256",
+          "version_id",
+          "kept"
         ],
         "title": "MissionChangedFile",
         "type": "object"
@@ -13136,7 +13274,7 @@
     },
     "/api/v2/missions/{task_id}/changes": {
       "get": {
-        "description": "List net changes for the task candidate or changes from a specific writer attempt.",
+        "description": "List current task changes or the historical changes of a writer or delivery attempt.",
         "operationId": "mission_change_files_api_v2_missions__task_id__changes_get",
         "parameters": [
           {
@@ -13150,13 +13288,13 @@
             }
           },
           {
-            "description": "Frozen baseline to candidate, or a single writer attempt.",
+            "description": "Current task candidate, writer attempt, or published delivery attempt.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
               "default": "task",
-              "description": "Frozen baseline to candidate, or a single writer attempt.",
+              "description": "Current task candidate, writer attempt, or published delivery attempt.",
               "enum": [
                 "task",
                 "node"
@@ -13320,6 +13458,146 @@
         "summary": "Mission Change Files"
       }
     },
+    "/api/v2/missions/{task_id}/changes/decision": {
+      "post": {
+        "operationId": "decide_changes_api_v2_missions__task_id__changes_decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissionChangeDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionChangeFiles"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Decide Changes"
+      }
+    },
     "/api/v2/missions/{task_id}/changes/file": {
       "get": {
         "description": "Read one file at the listed comparison version. Refresh the list after a 409 comparison_changed.",
@@ -13336,13 +13614,13 @@
             }
           },
           {
-            "description": "Frozen baseline to candidate, or a single writer attempt.",
+            "description": "Current task candidate, writer attempt, or published delivery attempt.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
               "default": "task",
-              "description": "Frozen baseline to candidate, or a single writer attempt.",
+              "description": "Current task candidate, writer attempt, or published delivery attempt.",
               "enum": [
                 "task",
                 "node"
@@ -13530,6 +13808,146 @@
           }
         },
         "summary": "Mission Change File"
+      }
+    },
+    "/api/v2/missions/{task_id}/changes/revalidate": {
+      "post": {
+        "operationId": "revalidate_changes_api_v2_missions__task_id__changes_revalidate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissionCandidateSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionChangeFiles"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Revalidate Changes"
       }
     },
     "/api/v2/missions/{task_id}/delivery": {

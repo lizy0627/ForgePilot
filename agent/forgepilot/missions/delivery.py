@@ -57,19 +57,27 @@ class MissionDelivery:
             # A retry can arrive before a GET has published the previous receipt.
             self._reconcile_delivery(task_id, holding_control=True)
             snapshot = self._check_revision(task_id, revision)
-            if mode == "abandon" and snapshot.status not in TERMINAL_NODE_STATUSES:
+            candidate = self.store.missions.review_revision(task_id)
+            if mode == "abandon" and not candidate and snapshot.status not in TERMINAL_NODE_STATUSES:
                 raise ForgePilotError("mission_cancel_required", "Cancel the mission before abandoning its workspace")
             self._idle(task_id)
-            if mode != "abandon" and snapshot.status is not NodeStatus.SUCCEEDED:
+            bundle = None
+            if mode != "abandon" and not candidate and snapshot.status is not NodeStatus.SUCCEEDED:
                 raise ForgePilotError("invalid_state", "Delivery requires a successfully validated mission")
             workspace = self._workspace(task_id)
+            if mode != "abandon" and candidate:
+                if candidate["status"] != "ready":
+                    raise ForgePilotError("invalid_state", "当前候选尚无可交付的验证与审查结果")
+                bundle = self.store.missions.owned_artifact(task_id, candidate["bundle_id"]).content
+                current = await asyncio.to_thread(workspace.inspect_task, task_id)
+                if bundle.commit != candidate["head_commit"] or current.head_commit != bundle.commit:
+                    raise ForgePilotError("delivery_changed", "当前候选已变化，请重新验证")
             if mode == "recover" and token is None:
                 result = await asyncio.to_thread(workspace.delivery_recovery_preview, task_id, approved=True)
             elif mode == "preview" or token is None:
                 result = await asyncio.to_thread(workspace.delivery_preview, task_id, target_branch)
             else:
-                bundle = None
-                if mode == "bundle":
+                if mode == "bundle" and bundle is None:
                     bundles = [item for item in self.store.artifacts.list_for_task(task_id) if item.artifact_type == "DeliveryBundle"]
                     bundle = bundles[-1].content if bundles else None
                 operation_id = uuid4().hex

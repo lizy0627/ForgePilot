@@ -8,6 +8,7 @@ class DeliveryController : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool canPreview READ canPreview NOTIFY changed)
+    Q_PROPERTY(bool candidateValidated READ candidateValidated NOTIFY changed)
     Q_PROPERTY(bool canConfirm READ canConfirm NOTIFY changed)
     Q_PROPERTY(QString abandonBlockReason READ abandonBlockReason NOTIFY changed)
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
@@ -20,6 +21,7 @@ public:
     ~DeliveryController() override;
     bool busy() const { return m_request != 0; }
     bool canPreview() const;
+    bool candidateValidated() const;
     bool canConfirm() const;
     QString abandonBlockReason() const;
     QVariantMap preview() const { return m_preview.toVariantMap(); }
@@ -28,6 +30,7 @@ public:
     QVariantMap result() const { return m_result.toVariantMap(); }
     QString error() const { return m_error; }
     void setMission(const QJsonObject &mission);
+    void setCandidateStatus(const QString &status);
     void setEnabled(bool enabled);
     void invalidatePreview();
     void invalidatePreviewBefore(qint64 revision);
@@ -39,10 +42,11 @@ signals:
     void snapshotReceived(const QJsonObject &mission);
     void refreshRequired();
 private:
+    bool hasRevisedCandidate() const;
     std::function<bool()> continuation();
     QPointer<MissionApi> m_api;
     QJsonObject m_mission, m_preview, m_result;
-    QString m_mode, m_target, m_error;
+    QString m_mode, m_target, m_error, m_candidateStatus;
     qint64 m_previewRevision = 0;
     quint64 m_request = 0;
     quint64 m_generation = 0;

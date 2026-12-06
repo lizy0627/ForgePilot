@@ -1073,6 +1073,20 @@ private slots:
         c.delivery()->prepare(); QTRY_VERIFY(c.delivery()->canConfirm());
         c.delivery()->invalidatePreviewBefore(8); QVERIFY(c.delivery()->canConfirm());
         c.delivery()->invalidatePreviewBefore(9); QVERIFY(!c.delivery()->canConfirm());
+        c.delivery()->prepare(); QTRY_VERIFY(c.delivery()->canConfirm());
+        c.delivery()->setCandidateStatus("validating");
+        QVERIFY(!c.delivery()->canConfirm());
+        c.delivery()->prepare();
+        QCOMPARE(f.posts("/delivery"), 2);
+        c.delivery()->setCandidateStatus("ready");
+        QVERIFY(!c.delivery()->canConfirm());
+        auto original = f.current;
+        original["status"] = "retryable";
+        original["recovery_required"] = true;
+        c.delivery()->setMission(original);
+        QVERIFY(c.delivery()->canPreview());
+        QVERIFY(c.delivery()->candidateValidated());
+        QVERIFY(c.delivery()->abandonBlockReason().isEmpty());
     }
     void missionSignalCanDeleteControllerDuringSnapshotCommit()
     {

@@ -38,6 +38,7 @@ void DeliveryController::clear()
 {
     ++m_generation;
     m_request = 0; m_enabled = false; m_mission = {}; m_preview = {}; m_result = {};
+    m_candidateStatus.clear();
     m_previewRevision = 0; m_mode.clear(); m_target.clear(); m_error.clear(); emit changed();
 }
 void DeliveryController::invalidatePreview()
@@ -59,19 +60,41 @@ void DeliveryController::setMission(const QJsonObject &mission)
 }
 void DeliveryController::setEnabled(bool enabled)
 { if (m_enabled != enabled) { m_enabled = enabled; emit changed(); } }
+void DeliveryController::setCandidateStatus(const QString &status)
+{
+    if (m_candidateStatus == status) return;
+    m_candidateStatus = status;
+    if (m_preview.isEmpty()) emit changed();
+    else invalidatePreview();
+}
 bool DeliveryController::canPreview() const
-{ return m_api && m_enabled && !busy() && !m_mission.isEmpty() && !m_mission.value("recovery_required").toBool(); }
+{
+    return m_api && m_enabled && !busy() && !m_mission.isEmpty()
+        && (!m_mission.value("recovery_required").toBool() || hasRevisedCandidate());
+}
+bool DeliveryController::hasRevisedCandidate() const
+{
+    return !m_candidateStatus.isEmpty() && m_candidateStatus != "original" && m_candidateStatus != "unavailable";
+}
+bool DeliveryController::candidateValidated() const
+{
+    return m_candidateStatus == "ready" || (m_mission.value("status") == "succeeded"
+        && (m_candidateStatus.isEmpty() || m_candidateStatus == "original"));
+}
 bool DeliveryController::canConfirm() const
 {
     static const QRegularExpression hash("^[0-9a-f]{64}$");
     if (m_mode == "recover" && m_preview.value("outcome") != "completed" && m_preview.value("outcome") != "restored") return false;
-    return canPreview() && !m_mode.isEmpty() && m_previewRevision == m_mission.value("current_revision").toInteger()
+    return canPreview() && (m_mode == "abandon" || candidateValidated())
+        && !m_mode.isEmpty() && m_previewRevision == m_mission.value("current_revision").toInteger()
         && hash.match(m_preview.value("token").toString()).hasMatch()
         && m_preview.value("task_id") == m_mission.value("task_id");
 }
 QString DeliveryController::abandonBlockReason() const
 {
-    if (!m_mission.isEmpty() && !MissionProtocol::terminal(m_mission.value("status").toString()))
+    if (m_candidateStatus == "validating")
+        return tr("候选处理结束后可放弃工作区。");
+    if (!m_mission.isEmpty() && !hasRevisedCandidate() && !MissionProtocol::terminal(m_mission.value("status").toString()))
         return MissionProtocol::errorMessage("mission_cancel_required", 409);
     return {};
 }
@@ -86,7 +109,7 @@ void DeliveryController::prepare(const QString &mode, const QString &targetBranc
     if (mode == "abandon" && !abandonBlockReason().isEmpty()) {
         m_error = abandonBlockReason(); emit changed(); return;
     }
-    if (!canPreview() || !modes.contains(mode) || (mode != "abandon" && m_mission.value("status") != "succeeded")) {
+    if (!canPreview() || !modes.contains(mode) || (mode != "abandon" && !candidateValidated())) {
         m_error = "当前任务不可执行所选交付操作，请刷新任务状态。"; emit changed(); return;
     }
     m_preview = {}; m_previewRevision = 0; m_result = {}; m_mode = mode;

@@ -393,7 +393,7 @@ def test_initialize_reopen_three_tables_and_version(tmp_path):
             "checkpoints","checkpoint_intents","workspace_records","validation_runs","security_events",
             "graph_node_states","graph_run_inputs","graph_node_results","graph_events","writer_scope_expansions",
             "skills","skill_versions","skill_drafts","mission_skill_snapshots","skill_generation_attempts",
-            "mission_review_files",
+            "mission_review_files","mission_kept_files","mission_candidate_revisions",
         }
         assert store._db.execute("PRAGMA foreign_keys").fetchone()[0]==1
         store.close()
@@ -414,7 +414,8 @@ def test_schema_version_ledger_has_unique_contiguous_ownership():
     assert SchemaVersion.LOCAL_SKILL_LIBRARY == 12
     assert SchemaVersion.SKILL_GENERATION_ATTEMPTS == 13
     assert SchemaVersion.BUILTIN_SKILL_PROMOTIONS == 14
-    assert SchemaVersion.MISSION_REVIEW_FILES == CURRENT_SCHEMA_VERSION == 15
+    assert SchemaVersion.MISSION_REVIEW_FILES == 15
+    assert SchemaVersion.MISSION_REVIEW_DECISIONS == CURRENT_SCHEMA_VERSION == 16
     assert not requires_upgrade_backup(0)
     assert all(requires_upgrade_backup(version) for version in versions[:-1])
     assert not requires_upgrade_backup(int(CURRENT_SCHEMA_VERSION))

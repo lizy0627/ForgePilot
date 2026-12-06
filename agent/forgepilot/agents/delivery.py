@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import CancelledError as FutureCancelledError
+from dataclasses import replace
 import json
 from uuid import uuid4
 
@@ -20,6 +21,7 @@ from ..models.accounting import ModelBudget
 from ..models.errors import category_of
 from ..models.profiles import legacy_configuration_payload
 from ..orchestration.frozen_graph import read_frozen_graph
+from ..orchestration.node_handlers import NodeContext
 from ..orchestration.models import (EdgeCondition, EdgeDefinition, FailureKind, GraphDefinition, NodeMetrics,
                                     NodeDefinition, NodeResult, NodeStatus, NodeType, _plain_json)
 from ..repair import MAX_REPAIR_ROUNDS
@@ -36,6 +38,10 @@ from .workflow_graphs import (
 _PUBLIC_VALIDATION_GRAPH_IDS = frozenset({
     "task-analysis-delivery.v2", "task-analysis-delivery.v3", "task-analysis-delivery.v4",
 })
+
+
+def revision_node_id(head_commit, node_id):
+    return f"candidate_{head_commit}_{node_id}"
 
 
 class DeliveryWorkflow(ImplementationService):
@@ -362,6 +368,52 @@ class DeliveryWorkflow(ImplementationService):
             raise ForgePilotError("artifact_scope", "Validation must bind one observed final ChangeSet")
         return matches[0]
 
+    async def revalidate_candidate(self, task_id, *, checkpoint_id, head_commit, file_hashes):
+        """Run a successor validation and review on the approved worktree, preserving graph history."""
+        try:
+            return await self._run_worker(task_id, self._validate_revision, task_id,
+                checkpoint_id, head_commit, file_hashes, cancel_graph=False)
+        except ArtifactStorageError as exc:
+            raise ForgePilotError("graph_storage", "候选验证记录未能保存") from exc
+
+    def _validate_revision(self, task_id, checkpoint_id, head_commit, file_hashes):
+        graph = self.load_frozen_graph(task_id)
+        record = self.workspace.record(task_id)
+        self.workspace.verify_checkpoint(record, checkpoint_id, head_commit, file_hashes)
+        current = self.workspace.inspect(record)
+        if current.head_commit != head_commit or current.file_hashes != file_hashes:
+            raise ForgePilotError("comparison_changed", "Candidate checkpoint changed before validation")
+        snapshot = self.runner.store.snapshot(task_id)
+        gate = next(node for node in snapshot.nodes if node.node_id == "execution_approval")
+        inputs = self._approved_inputs(task_id, gate.result.output_artifact_ids)
+
+        def context(node_id, extra=()):
+            node = graph.node(node_id)
+            revision_node = replace(node, node_id=revision_node_id(head_commit, node_id),
+                                    settings=_plain_json(node.settings))
+            ids = tuple(dict.fromkeys((*inputs, *extra)))
+            return NodeContext(task_id, revision_node, 1, ids,
+                tuple(self.events.artifacts.get(item).content_sha256 for item in ids),
+                self.events.artifacts, lambda: False, checkpoint_id)
+
+        # A revision is an explicit user edit. A failed check stops publication
+        # and retains its report; it must not send a writer to silently undo the edit.
+        validation = self._validation_handler(context("validation_0"))
+        if validation.next_route != "review":
+            raise ForgePilotError(validation.error_summary or "delivery_validation",
+                                  validation.decision_summary or "Candidate validation failed")
+        report = self.events.artifacts.get(validation.output_artifact_ids[0])
+        review = self._review_handler(context("reviewer_0", validation.output_artifact_ids), validation=report)
+        if review.next_route != "deliver":
+            raise ForgePilotError(review.error_summary or "delivery_review",
+                                  review.decision_summary or "Candidate review failed")
+        self.workspace.mark_validated(task_id, expected=current)
+        delivery = self._delivery_handler(context("delivery_bundle", review.output_artifact_ids))
+        if delivery.status is not NodeStatus.SUCCEEDED:
+            raise ForgePilotError(delivery.error_summary or "delivery_bundle",
+                                  delivery.decision_summary or "Candidate bundle preparation failed")
+        return delivery.output_artifact_ids[0]
+
     def _validation_handler(self, context):
         spec, plan, _ = self._package(context.task_id, context.input_artifact_ids)
         try:
@@ -452,10 +504,11 @@ class DeliveryWorkflow(ImplementationService):
             budget.check_model_call()
         super().check_replay_budget(task_id, node, previous_attempt)
 
-    def _review_handler(self, context):
+    def _review_handler(self, context, *, validation=None):
         spec, plan, evidence = self._package(context.task_id, context.input_artifact_ids)
         round_number = context.node.settings["repair_round"]
-        validation = self._node_artifact(context.task_id, f"validation_{round_number}", ValidationReport)
+        if validation is None:
+            validation = self._node_artifact(context.task_id, f"validation_{round_number}", ValidationReport)
         if not validation_passed(validation.content, require_oracle=self._requires_oracle(context.task_id, spec, plan)):
             return self._service_error(ForgePilotError("review_validation", "Review requires full validation"))
         changes = self._changes_parent(validation)

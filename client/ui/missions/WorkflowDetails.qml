@@ -26,6 +26,9 @@ Item {
     readonly property bool approvalNode: node.pendingAction === "execution"
         || (node.status !== "awaiting_human" && nodeId === "execution_approval")
     readonly property bool deliveryNode: nodeId === "delivery_bundle" || node.nodeType === "delivery"
+    readonly property bool historicalDelivery: deliveryNode && node.attempt > 0
+        && !!mission.changeReview.candidateStatus && mission.changeReview.candidateStatus !== "original"
+        && !!artifactContent("DeliveryBundle").change_set_artifact_id
     readonly property bool writerNode: nodeId === "implementer" || /^repair_\d+$/.test(nodeId)
     readonly property bool pausedNode: mission.status === "awaiting_human" && node.status === "awaiting_human"
         && !approvalNode && node.nodeType !== "human_gate"
@@ -114,6 +117,7 @@ Item {
             add("交付内容", "验证：" + text(data.build_test_summary) + "\n审查：" + text(data.reviewer_conclusion)
                 + "\n修改文件：\n" + list(data.changed_files) + "\n补丁路径：" + text(data.patch_path)
                 + "\n残余风险：\n" + list(data.risks) + "\n回退：" + text(data.rollback));
+            add("使用说明", data.usage_instructions);
             break;
         }
         return entries;
@@ -262,10 +266,10 @@ Item {
                     objectName: "workflowNodeOpenChanges"
                     visible: root.writerNode || root.deliveryNode
                     enabled: root.deliveryNode || (root.node.attempt > 0 && root.node.status !== "ready")
-                    text: root.deliveryNode ? "查看任务累计代码变更" : "查看本轮代码变更"
+                    readonly property bool taskView: root.deliveryNode && !root.historicalDelivery
+                    text: taskView ? "查看任务累计代码变更" : root.historicalDelivery ? "查看此交付节点的历史变更" : "查看本轮代码变更"
                     icon.source: Theme.icon("document")
-                    onClicked: root.openChanges(root.deliveryNode ? "" : root.nodeId,
-                                                root.deliveryNode ? 0 : root.node.attempt)
+                    onClicked: root.openChanges(taskView ? "" : root.nodeId, taskView ? 0 : root.node.attempt)
                 }
                 Label {
                     objectName: "workflowPauseGuidance"; visible: root.plainPause
@@ -512,14 +516,17 @@ Item {
                     enabled: root.mission.synchronized && !root.mission.busy
                     onClicked: root.cancelRequested()
                 }
-                DeliveryPanel { mission: root.mission; visible: root.deliveryNode; Layout.fillWidth: true }
+                DeliveryPanel { id: delivery; mission: root.mission; visible: root.deliveryNode; Layout.fillWidth: true }
                 ReadableBlock {
                     visible: root.deliveryNode && !!value; Layout.fillWidth: true; heading: "使用说明"
-                    value: root.artifactContent("DeliveryBundle").usage_instructions || ""
+                    value: delivery.bundle.usage_instructions || ""
                 }
                 Repeater {
                     model: root.approvalNode || root.deliveryNode
-                        ? root.artifacts.filter(function(item) { return !root.knownArtifactTitle(root.artifactType(item)) })
+                        ? root.artifacts.filter(function(item) {
+                            const type = root.artifactType(item)
+                            return !root.knownArtifactTitle(type) || (root.historicalDelivery && type === "DeliveryBundle")
+                        })
                         : root.artifacts
                     delegate: Controls.Panel {
                         id: artifactPanel
@@ -539,7 +546,7 @@ Item {
                         objectName: "workflowArtifactPanel"
                         Layout.fillWidth: true
                         readonly property string knownTitle: root.knownArtifactTitle(kind)
-                        title: knownTitle || kind
+                        title: root.historicalDelivery && kind === "DeliveryBundle" ? "此节点的历史交付包" : knownTitle || kind
                         subtitle: knownTitle ? "" : "当前客户端暂不支持详情"
                         Repeater {
                             model: root.sections(artifactPanel.artifact)

@@ -135,13 +135,29 @@ async def test_cross_file_feature_first_pass_delivery_with_new_test(tmp_path, gi
         patch(after=FEATURE), create("src/range.hpp", FEATURE_HEADER),
         create("tests/feature.cpp", FEATURE_TEST),
         patch(CMAKE, FEATURE_CMAKE, "CMakeLists.txt"), done(),
-    ])
+    ], reviews=[review_response(), review_response()])
     try:
         result = await case.service.approve(case.approval)
         bundle = assert_delivered(case, result)
         assert set(bundle.content.changed_files) == {"src/value.cpp", "src/range.hpp", "tests/feature.cpp", "CMakeLists.txt"}
         assert case.artifacts("ValidationReport")[-1].content.tests_passed == 2
         case.save_evidence("feature-cross-file", result)
+        preview = case.manager.delivery_preview(case.task_id)
+        revision = case.manager.revert_review_files(case.task_id, expected=case.manager.inspect_task(case.task_id),
+            paths=["tests/feature.cpp", "CMakeLists.txt"], checkpoint_id="review-edits")
+        with pytest.raises(ForgePilotError):
+            case.manager.deliver(case.task_id, "patch", approved=True, token=preview["token"])
+        bundle_id = await case.service.revalidate_candidate(case.task_id, checkpoint_id="review-edits",
+            head_commit=revision.head_commit, file_hashes=revision.file_hashes)
+        successor = case.events.artifacts.get(bundle_id)
+        assert set(successor.content.changed_files) == {"src/value.cpp", "src/range.hpp"}
+        assert successor.content.commit == revision.head_commit
+        assert successor.content.validation_report_artifact_id != bundle.content.validation_report_artifact_id
+        assert successor.content.review_report_artifact_id != bundle.content.review_report_artifact_id
+        assert case.artifacts("ValidationReport")[-1].content.tests_passed == 1
+        assert len(case.providers["review"].seen) == 2
+        assert case.service.runner.store.snapshot(case.task_id).nodes == result.nodes
+        assert Path(bundle.content.patch_path).read_bytes() != Path(successor.content.patch_path).read_bytes()
     finally:
         await case.close()
 

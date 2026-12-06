@@ -502,7 +502,8 @@ bool MissionProtocol::validValidation(const QJsonObject &o) {
     const auto id = o.value("task_id").toString();
     if (!validId(id) || !artifactList(o.value("items"), id, "ValidationReport")) return false;
     const auto items = o.value("items").toArray();
-    return items.isEmpty() ? o.value("latest").isNull() : o.value("latest") == items.last();
+    // Older candidate reports remain available during a successor's validation.
+    return o.value("latest").isNull() || items.contains(o.value("latest"));
 }
 bool MissionProtocol::validEvent(const QJsonObject &o, const QString &event, const QString &id) {
     static const QRegularExpression p("^(task|node|artifact|approval|tool|model|validation|workspace|security)\\.[a-z][a-z0-9_.]{0,95}$");
@@ -591,7 +592,9 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
                                       : delivery(o.value("delivery"), id);
     }
     if (op != "mission.create" && o.value("task_id").toString() != id) return false;
-    if (op == "mission.changes") {
+    if (op == "mission.changes" || op == "mission.changes/decision" || op == "mission.changes/revalidate") {
+        if (op != "mission.changes" && (o.value("scope") != "task" || !validHash(o.value("candidate_id"))))
+            return false;
         if (!text(o.value("comparison_id")) || !o.value("files").isArray()) return false;
         QSet<QString> paths;
         for (const auto &entry : o.value("files").toArray()) {
@@ -615,6 +618,14 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
     return validMission(o);
 }
 bool MissionProtocol::validRequest(const QString &op, const QJsonObject &o) {
+    if (op == "mission.changes/revalidate")
+        return only(o, {"candidate_id"}) && validHash(o.value("candidate_id"));
+    if (op == "mission.changes/decision") {
+        if (!oneOf(o.value("action"), {"keep", "undo"})) return false;
+        if (o.contains("path"))
+            return only(o, {"action", "path", "version_id"}) && text(o.value("path")) && validHash(o.value("version_id"));
+        return only(o, {"action", "candidate_id"}) && validHash(o.value("candidate_id"));
+    }
     if (op == "mission.changes" || op == "mission.changes/file") {
         const bool scope = (o.value("scope") == "task" && !o.contains("node_id") && !o.contains("attempt"))
             || (o.value("scope") == "node" && text(o.value("node_id")) && integer(o.value("attempt"), 1));

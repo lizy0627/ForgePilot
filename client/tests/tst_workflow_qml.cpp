@@ -133,6 +133,9 @@ struct Fixture {
     Request pendingConfirmation;
     QJsonArray reviewDetails{reviewDetail("src/window.cpp", "old", "new")};
     QString reviewVersion = QString(64, 'a');
+    QSet<QString> keptPaths;
+    QString candidateStatus = "original";
+    bool undoPending = false;
     std::function<bool(const Request &)> intercept;
 
     Fixture()
@@ -266,15 +269,22 @@ struct Fixture {
             QFAIL(qPrintable("Requested a file outside the file list: " + url.toString()));
         }
         QJsonArray files;
+        const auto scope = request.method == "POST" ? QStringLiteral("task") : query.queryItemValue("scope");
+        const bool node = scope == "node";
         for (const auto value : reviewDetails) {
             const auto detail = value.toObject();
             files.append(QJsonObject{{"path", detail.value("path")}, {"change_type", detail.value("change_type")},
                 {"before_sha256", detail.value("before").toObject().value("sha256")},
-                {"after_sha256", detail.value("after").toObject().value("sha256")}});
+                {"after_sha256", detail.value("after").toObject().value("sha256")},
+                {"kept", !node && keptPaths.contains(detail.value("path").toString())},
+                {"version_id", detail.value("after").toObject().value("exists").toBool()
+                    ? detail.value("after").toObject().value("sha256") : detail.value("before").toObject().value("sha256")}});
         }
-        const auto scope = query.queryItemValue("scope");
-        const bool node = scope == "node";
+        const bool busy = mission.value("status") == "running" || candidateStatus == "validating";
         Source::json(request, {{"files", files}, {"task_id", MissionId}, {"comparison_id", reviewVersion}, {"scope", scope},
+            {"candidate_id", reviewVersion}, {"candidate_status", candidateStatus}, {"undo_pending", undoPending},
+            {"can_keep", !node && !files.isEmpty() && !undoPending}, {"can_undo", !node && !busy && (undoPending || !files.isEmpty())},
+            {"undo_busy", busy}, {"empty_candidate", candidateStatus == "empty"},
             {"node_id", node ? QJsonValue(query.queryItemValue("node_id")) : QJsonValue::Null},
             {"attempt", node ? QJsonValue(query.queryItemValue("attempt").toInt()) : QJsonValue::Null}});
     }
@@ -2566,11 +2576,118 @@ print(json.dumps(result))
         QTest::newRow("implementer") << QString("implementer") << QString("implementation") << QString("node");
         QTest::newRow("repair") << QString("repair_1") << QString("verification") << QString("node");
         QTest::newRow("delivery") << QString("delivery_bundle") << QString("delivery") << QString("task");
+        QTest::newRow("superseded delivery") << QString("delivery_bundle") << QString("delivery") << QString("node");
+    }
+    void reviewDecisionsUseDisplayedVersions()
+    {
+        Fixture fixture;
+        fixture.setPhase("succeeded", "");
+        const auto added = reviewDetail("src/new.cpp", {}, "added");
+        fixture.reviewDetails.append(added);
+        QList<QJsonObject> decisions;
+        bool conflict = true;
+        fixture.intercept = [&](const Request &request) {
+            if (!request.path.endsWith("/changes/decision")) return false;
+            decisions.append(request.body);
+            if (request.body.value("action") == "keep") {
+                if (request.body.contains("path")) fixture.keptPaths.insert(request.body.value("path").toString());
+                else fixture.keptPaths = {"src/window.cpp", "src/new.cpp"};
+            } else if (conflict) {
+                conflict = false;
+                fixture.reviewVersion = QString(64, 'b');
+                fixture.reviewDetails[1] = reviewDetail("src/new.cpp", {}, "changed after click");
+                Source::json(request, {{"error", QJsonObject{{"code", "comparison_changed"}, {"message", "Reload"},
+                    {"task_id", MissionId}, {"details", QJsonArray{}}}}}, 409);
+                return true;
+            } else if (request.body.contains("path")) {
+                fixture.reviewDetails.removeFirst();
+                fixture.reviewVersion = QString(64, 'c');
+            } else {
+                fixture.candidateStatus = "empty";
+                fixture.reviewDetails = {};
+                fixture.reviewVersion = QString(64, 'd');
+            }
+            fixture.serveReview(request);
+            return true;
+        };
+        Ui ui(fixture); QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.expandStage("implementation")); QVERIFY(ui.chooseNode("implementer"));
+        QVERIFY(ui.click("workflowNodeOpenChanges"));
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        QVERIFY(!ui.find("changeReaderKeepFile")->isVisible());
+        QVERIFY(ui.click("changeReaderCurrentTask"));
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        QVERIFY(ui.click("changeReaderKeepFile"));
+        auto *review = ui.missions.changeReview();
+        QTRY_VERIFY(review->selectedKept());
+        const auto digest = fixture.reviewDetails.first().toObject().value("after").toObject().value("sha256");
+        QCOMPARE(decisions.last(), QJsonObject({{"action", "keep"}, {"path", "src/window.cpp"}, {"version_id", digest}}));
+        QVERIFY(!ui.find("changeReaderKeepFile")->isEnabled());
+        QVERIFY(ui.click("changeReaderUndoAll"));
+        QTRY_VERIFY(!review->decisionError().isEmpty());
+        QCOMPARE(decisions.last(), QJsonObject({{"action", "undo"}, {"candidate_id", QString(64, 'a')}}));
+        QTRY_COMPARE(review->files()[1].toMap().value("after_sha256"), fixture.reviewDetails[1].toObject()
+            .value("after").toObject().value("sha256").toVariant());
+        QVERIFY(review->selectedKept());
+        QVERIFY(ui.click("changeReaderKeepAll"));
+        QTRY_VERIFY(review->files()[1].toMap().value("kept").toBool());
+        QCOMPARE(decisions.last(), QJsonObject({{"action", "keep"}, {"candidate_id", QString(64, 'b')}}));
+        QVERIFY(ui.click("changeReaderUndoFile"));
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "changed after click"));
+        QCOMPARE(decisions.last(), QJsonObject({{"action", "undo"}, {"path", "src/window.cpp"}, {"version_id", digest}}));
+        QVERIFY(review->selectedKept());
+        QVERIFY(ui.click("changeReaderUndoAll"));
+        QTRY_VERIFY(review->emptyCandidate());
+        QVERIFY(showsText(ui.find("workflowCodeChangeReader"), "无待交付改动"));
+        QCOMPARE(review->rows()->count(), 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void reviewRecoversAndPollsAfterOriginalGraphFinishes()
+    {
+        Fixture fixture;
+        fixture.setPhase("succeeded", "");
+        fixture.candidateStatus = "applying";
+        fixture.undoPending = true;
+        fixture.reviewDetails.append(reviewDetail("src/new.cpp", {}, "kept after undo"));
+        bool resumed = false, retried = false;
+        fixture.intercept = [&](const Request &request) {
+            if (request.path.endsWith("/changes/decision")) {
+                resumed = (request.body == QJsonObject{{"action", "undo"}, {"candidate_id", fixture.reviewVersion}});
+                fixture.undoPending = false;
+                fixture.reviewDetails.removeFirst();
+                fixture.reviewVersion = QString(64, 'b');
+                fixture.candidateStatus = "interrupted";
+            } else if (request.path.endsWith("/changes/revalidate")) {
+                retried = (request.body == QJsonObject{{"candidate_id", fixture.reviewVersion}});
+                fixture.candidateStatus = "validating";
+            } else return false;
+            fixture.serveReview(request);
+            return true;
+        };
+        Ui ui(fixture); QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.click("workflowOpenChanges"));
+        QTRY_VERIFY(showsText(ui.find("changeReaderUndoAll"), "继续撤销"));
+        QVERIFY(ui.click("changeReaderUndoAll"));
+        QTRY_VERIFY(resumed);
+        QTRY_VERIFY(showsText(ui.find("changeReaderRevalidate"), "重新验证"));
+        QVERIFY(ui.click("changeReaderRevalidate"));
+        QTRY_VERIFY(retried);
+        QTRY_VERIFY(showsText(ui.find("workflowCodeChangeReader"), "本轮执行结束后可撤销"));
+        QVERIFY(!ui.find("changeReaderUndoAll")->isEnabled());
+        fixture.candidateStatus = "ready";
+        QTRY_VERIFY_WITH_TIMEOUT(showsText(ui.find("workflowCodeChangeReader"), "当前候选已通过验证和审查"), 5000);
+        QVERIFY(ui.find("changeReaderUndoAll")->isEnabled());
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void reviewEntryUsesNodeOrTaskScope()
     {
         QFETCH(QString, node); QFETCH(QString, stage); QFETCH(QString, scope);
         Fixture fixture;
+        if (stage == "delivery" && scope == "node") fixture.candidateStatus = "ready";
         fixture.setPhase("succeeded", "");
         Ui ui(fixture); QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
         QVERIFY(ui.click("agentWorkbenchModeButton"));
@@ -2657,6 +2774,10 @@ print(json.dumps(result))
         notifyWrite(fixture.reviewDetails.first().toObject());
         QTRY_VERIFY(conflict);
         QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "latest write"));
+        // Finish the preceding revision and its deferred scroll-to-first-change
+        // before measuring the independent write to the other file.
+        QTRY_VERIFY(ui.missions.synchronized() && ui.missions.revision() == 10);
+        QCoreApplication::processEvents();
 
         auto *rows = ui.find("changeReaderRows"); QVERIFY(rows);
         QVERIFY(rows->setProperty("contentY", 700.0));

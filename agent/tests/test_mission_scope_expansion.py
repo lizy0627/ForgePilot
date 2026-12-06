@@ -324,7 +324,7 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
     final = PARTIAL + ORIGINAL
     note_text = "new file\n"
     case = await make_loop_case(tmp_path, git_exe, implement=[
-        patch(after=intermediate), patch(intermediate, final), create(notes, note_text), request_scope()])
+        patch(after=intermediate), create(notes, note_text), patch(intermediate, final), request_scope()])
     analyst = AnalysisProvider(case, test_declarations=[([source, notes], False)])
     entered = [Event() for _ in range(3)]
     release = [Event() for _ in entered]
@@ -344,10 +344,11 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
             path, _ = await begin_writer(client, case)
             task_id = path.rsplit("/", 1)[1]
             writer = {"scope": "node", "node_id": "implementer", "attempt": 1}
+            decision_url = path + "/changes/decision"
             cursor = None
             try:
                 for i, (file, before, after) in enumerate([
-                    (source, ORIGINAL, intermediate), (source, ORIGINAL, final), (notes, None, note_text),
+                    (source, ORIGINAL, intermediate), (notes, None, note_text), (source, ORIGINAL, final),
                 ]):
                     assert await asyncio.to_thread(entered[i].wait, 30)
                     # Reconnect from the last acknowledged cursor while the writer is still running.
@@ -356,10 +357,28 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
                     assert event.node_id == "implementer"
                     assert event.data == dict(path=file, attempt=1, after_sha256=sha256(after.encode()).hexdigest())
                     listing = await assert_file_comparison(client, path, file, before, after, **writer)
+                    task = (await client.get(path + "/changes")).json()
+                    files = {entry["path"]: entry for entry in task["files"]}
                     if i == 0:
                         first = listing
-                    if i == 2:
-                        assert {entry["path"] for entry in listing["files"]} == {source, notes}
+                        first_version = {"path": source, "version_id": files[source]["version_id"]}
+                        assert task["can_keep"] and task["undo_busy"] and not task["can_undo"]
+                        busy = await client.post(decision_url, json={"action": "undo", **first_version})
+                        assert busy.status_code == 409 and busy.json()["error"]["code"] == "invalid_state"
+                        kept = await client.post(decision_url, json={"action": "keep", **first_version})
+                        assert kept.status_code == 200 and kept.json()["files"][0]["kept"], kept.text
+                    elif i == 1:
+                        assert files[source]["kept"] and not files[notes]["kept"]
+                        seen_batch = {"candidate_id": task["candidate_id"]}
+                        kept = await client.post(decision_url, json={"action": "keep", **seen_batch})
+                        assert kept.status_code == 200 and all(f["kept"] for f in kept.json()["files"]), kept.text
+                    else:
+                        assert set(files) == {source, notes}
+                        assert {entry["path"] for entry in listing["files"]} == set(files)
+                        assert files[notes]["kept"] and not files[source]["kept"]
+                        for old in (first_version, seen_batch):
+                            stale = await client.post(decision_url, json={"action": "keep", **old})
+                            assert stale.status_code == 409 and stale.json()["error"]["code"] == "comparison_changed"
                     release[i].set()
             finally:
                 for gate in release:
@@ -391,7 +410,8 @@ async def test_reject_preserves_partial_and_cannot_be_confirmed_again(tmp_path, 
             await assert_pause_has_no_generic_resume(client, path, restored, nodes, "implementer")
             assert (await client.get(path + "/scope-expansion")).json() == {
                 **retained, "revision": restored["current_revision"]}
-            await assert_file_comparison(client, path, source, ORIGINAL, final)
+            task = await assert_file_comparison(client, path, source, ORIGINAL, final)
+            assert {entry["path"] for entry in task["files"] if entry["kept"]} == {notes}
             await assert_file_comparison(client, path, notes, None, note_text, **writer)
             assert len(case.providers["implement"].seen) == 4
             assert not (case.root / HELPER).exists()

@@ -72,6 +72,14 @@ quint64 MissionApi::getChangeFile(const QString &id, const QString &node, int at
     query.insert("comparison_id", comparisonId);
     return sendMission("mission.changes/file", id, query);
 }
+quint64 MissionApi::decideChanges(const QString &id, const QJsonObject &decision)
+{
+    return sendMission("mission.changes/decision", id, decision);
+}
+quint64 MissionApi::revalidateChanges(const QString &id, const QString &candidateId)
+{
+    return sendMission("mission.changes/revalidate", id, {{"candidate_id", candidateId}});
+}
 quint64 MissionApi::getMissionValidation(const QString &id) { return sendMission("mission.validation", id); }
 quint64 MissionApi::cancelMission(const QString &id, qint64 revision) { return sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
 quint64 MissionApi::retryMission(const QString &id, qint64 revision, const QString &nodeId) {

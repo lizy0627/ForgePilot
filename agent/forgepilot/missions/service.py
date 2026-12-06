@@ -12,6 +12,7 @@ from weakref import WeakValueDictionary
 from ..errors import ForgePilotError
 from ..mission_tools import MissionToolSelection, prepare_mission_tools
 from .control import MissionControl, revision_conflict
+from .change_decisions import MissionChangeDecisions
 from .create import MissionCreation, SourcePreview
 from .delivery import MissionDelivery
 from .queries import MissionQueries, missing_frozen_config
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
     from ..mission_factory import MissionDependencies
 
 
-class MissionService(MissionCreation, MissionQueries, MissionControl, MissionDelivery):
+class MissionService(MissionCreation, MissionQueries, MissionControl, MissionDelivery, MissionChangeDecisions):
     """All Mission commands share this host's task locks, workers and workflow cache."""
 
     def __init__(self, task_host=None, workflow_factory=None, *, runtime=None, capacity=None,
@@ -200,7 +201,7 @@ class MissionService(MissionCreation, MissionQueries, MissionControl, MissionDel
             except Exception:
                 logging.getLogger(__name__).warning("Mission candidate runner cleanup failed")
 
-    def _launch(self, task_id, operation, *, admission=None):
+    def _launch(self, task_id, operation, *, admission=None, on_failure=None):
         async def drive():
             try:
                 await operation
@@ -214,7 +215,12 @@ class MissionService(MissionCreation, MissionQueries, MissionControl, MissionDel
                     return
                 code = exc.code if isinstance(exc, ForgePilotError) else "mission_internal"
                 # Persist a stable failure, never exception strings, model text or credentials.
-                self.store.missions.fail_background(task_id, code)
+                if on_failure is None:
+                    self.store.missions.fail_background(task_id, code)
+                else:
+                    on_failure(code)
+                    if not isinstance(exc, ForgePilotError):
+                        logging.getLogger(__name__).exception("Unexpected error verifying Mission candidate")
             finally:
                 workflow = self._services.get(task_id)
                 manager = getattr(workflow, "mission_mcp_manager", None)

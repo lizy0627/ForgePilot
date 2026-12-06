@@ -51,22 +51,83 @@ class MissionChangeReview:
         frozen = metadata.get("source_baseline") or {}
         self.base_commit = frozen.get("task_commit") or (workspace and workspace["base_ref"])
         self.candidate_commit = None
+        self.scope, self.node_id, self.attempt = scope, node_id, attempt
+        self.executable = service.executable_graph(metadata, snapshot)
+        self.revision = service.store.missions.review_revision(task_id) if scope == "task" else None
         definition = GraphDefinition.from_dict(json.loads(run["definition_json"]))
         writers = {node.node_id for node in definition.nodes if recovery_role(node) == "writer"}
         if scope == "node":
-            if node_id not in writers or service.graphs.attempt_record(task_id, node_id, attempt) is None:
-                raise ForgePilotError("change_not_found", "Writer attempt does not belong to this mission")
-            files, _ = self.writer_files(node_id, attempt)
+            if node_id in writers and service.graphs.attempt_record(task_id, node_id, attempt):
+                files, _ = self.writer_files(node_id, attempt)
+            elif any(n.node_id == node_id and n.node_type is NodeType.DELIVERY for n in definition.nodes):
+                result = service.graphs.attempt_result(task_id, node_id, attempt)
+                files = None
+                if result and result.status is NodeStatus.SUCCEEDED:
+                    for artifact_id in result.output_artifact_ids:
+                        bundle = self.owned(artifact_id)
+                        if bundle.producer_node == node_id and isinstance(bundle.content, DeliveryBundle):
+                            files = self.bundle_files(bundle, writers, snapshot)
+                            break
+                if files is None:
+                    raise ForgePilotError("change_not_found", "No published bundle for this delivery attempt")
+            else:
+                raise ForgePilotError("change_not_found", "Change attempt does not belong to this mission")
+        elif self.revision:
+            files = self.revised_files()
         else:
             evaluators = {node.node_id for node in definition.nodes
                           if node.node_type is NodeType.DELIVERY or recovery_role(node) == "validator"}
             files = self.task_files(snapshot, writers, evaluators, run["plan_artifact_id"])
-        self.files = {file.path: file for file in files if file.before_sha256 != file.after_sha256
-                      and service.store.redactor.permits_file_text(file.path)
+        self.net = {file.path: file for file in files if file.before_sha256 != file.after_sha256}
+        self.files = {file.path: file for file in self.net.values()
+                      if service.store.redactor.permits_file_text(file.path)
                       and not any(excluded(part) for part in validate_relative(file.path).split("/"))}
         self.index = [self.files[path].metadata() for path in sorted(self.files)]
         identity = [task_id, scope, node_id, attempt, self.base_commit, self.sources, self.attempts, self.index]
         self.comparison_id = content_sha256(identity)
+        candidate = (self.revision["checkpoint_id"], self.revision["status"] == "applying") if self.revision else None
+        self.candidate_id = content_sha256([task_id, scope, self.base_commit, candidate,
+            sorted((p, f.before_sha256, f.after_sha256) for p, f in self.net.items())])
+        kept = service.store.missions.kept_versions(task_id) if scope == "task" else {}
+        for entry in self.index:
+            version = content_sha256([task_id, scope, self.base_commit, entry])
+            entry.update(version_id=version, kept=kept.get(entry["path"]) == version)
+
+    def revised_files(self):
+        revision = self.revision
+        self.sources.append(revision["checkpoint_id"])
+        self.candidate_commit = revision.get("head_commit") or revision["before_head"]
+        removed = set(revision["paths"])
+        if revision["status"] == "applying":
+            # An interrupted batch can contain a mix of its approved preimages
+            # and restored bytes. Only the checkpoint completes the operation.
+            actual = self.service._workspace(self.task_id).inspect_task(self.task_id)
+            before = revision["before_files"]
+            targets = revision["baseline_targets"]
+            if any(actual.file_hashes.get(p) not in (before.get(p), targets.get(p, before.get(p)))
+                   for p in before.keys() | actual.file_hashes.keys() | targets.keys()):
+                raise ForgePilotError("workspace_changed", "撤销中断后工作树另有改动，请检查任务工作树")
+            removed = {p for p in removed if actual.file_hashes.get(p) == revision["baseline_targets"][p]}
+        return [FileChange(**item) for item in revision["input_changes"] if item["path"] not in removed]
+
+    def listing(self):
+        task_id, service = self.task_id, self.service
+        status = self.revision["status"] if self.revision else "original"
+        operation = service._running.get(task_id)
+        running = operation is not None and not operation.done()
+        if status == "validating" and not running:
+            status = "interrupted"
+        approved = any(cp.checkpoint_type == "plan_approved" for cp in self.checkpoints)
+        active = self.scope == "task" and self.executable and approved and not service.store.missions.was_delivered(task_id)
+        pending = status == "applying"
+        checkpointed = any(cp.checkpoint_type in {"implementation", "repair"} for cp in self.checkpoints)
+        return dict(task_id=task_id, scope=self.scope, node_id=self.node_id, attempt=self.attempt,
+                    comparison_id=self.comparison_id, candidate_id=self.candidate_id, files=self.index,
+                    can_keep=active and bool(self.files) and not pending,
+                    can_undo=active and (bool(self.files) or pending) and checkpointed and not running,
+                    undo_busy=active and running, undo_pending=pending, candidate_status=status,
+                    bundle_id=self.revision.get("bundle_id") if status == "ready" else None,
+                    empty_candidate=status == "empty")
 
     def owned(self, artifact_id):
         return self.service.store.missions.owned_artifact(self.task_id, artifact_id)
@@ -90,6 +151,17 @@ class MissionChangeReview:
                    and isinstance(item.content, ChangeSet)]
         return matches[0] if len(matches) == 1 else None
 
+    def bundle_files(self, bundle, writers, snapshot):
+        report = self.owned(bundle.content.validation_report_artifact_id)
+        candidate = self.validated_changes(report)
+        if candidate and candidate.artifact_id == bundle.content.change_set_artifact_id:
+            self.sources.extend([bundle.artifact_id, candidate.artifact_id])
+            self.candidate_commit = bundle.content.commit
+            self.attempts.extend((n.node_id, n.attempt) for n in snapshot.nodes
+                                 if n.node_id in writers and n.status is NodeStatus.SUCCEEDED)
+            return artifact_files(candidate)
+        return None
+
     def task_files(self, snapshot, writers, evaluators, plan_id):
         # The published bundle binds the chosen candidate, even if other
         # artifacts were persisted by interrupted or later validation attempts.
@@ -102,14 +174,9 @@ class MissionChangeReview:
                 if item.producer_node != node.node_id:
                     continue
                 if isinstance(item.content, DeliveryBundle) and node.status is NodeStatus.SUCCEEDED:
-                    report = self.owned(item.content.validation_report_artifact_id)
-                    candidate = self.validated_changes(report)
-                    if candidate and candidate.artifact_id == item.content.change_set_artifact_id:
-                        self.sources.extend([artifact_id, candidate.artifact_id])
-                        self.candidate_commit = item.content.commit
-                        self.attempts.extend((n.node_id, n.attempt) for n in snapshot.nodes
-                                             if n.node_id in writers and n.status is NodeStatus.SUCCEEDED)
-                        return artifact_files(candidate)
+                    files = self.bundle_files(item, writers, snapshot)
+                    if files is not None:
+                        return files
                 if isinstance(item.content, ValidationReport):
                     reports.append(item)
 

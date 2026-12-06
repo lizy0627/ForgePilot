@@ -90,7 +90,7 @@ public:
     QString missionSkillsError() const { return m_missionSkillsError; }
     SkillDraftClient *skillDrafts() { return &m_skillDrafts; }
     BuildRepairClient *buildRepair() { return &m_buildRepair; }
-    bool busy() const { return m_mutation || m_approval.busy() || m_delivery.busy() || m_buildRepair.busy(); }
+    bool busy() const { return m_mutation || m_approval.busy() || m_delivery.busy() || m_buildRepair.busy() || m_changeReview.submitting(); }
     bool synchronized() const { return m_synchronized; }
     QString error() const { return m_error; }
     QString connectionState() const { return m_sse.connectionState(); }

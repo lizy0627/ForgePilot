@@ -22,6 +22,12 @@ def _approval_conflict():
 
 
 class MissionControl:
+    def _check_execution_revision(self, task_id, revision):
+        snapshot = self._check_revision(task_id, revision)
+        if self.store.missions.review_revision(task_id):
+            raise ForgePilotError("invalid_state", "此执行图已归档，请在当前任务候选中继续")
+        return snapshot
+
     async def approve(self, task_id, **fields):
         return await self.runtime.submit(self._execute_control(self._approve, task_id, fields))
 
@@ -46,7 +52,7 @@ class MissionControl:
                                       exact_paths, authorization_source,
                                       authorization_ref, approved_by):
         async with self._control(task_id):
-            self._check_revision(task_id, expected_revision)
+            self._check_execution_revision(task_id, expected_revision)
             self._idle(task_id)
             workflow = self._workflow(task_id)
             workflow.load_frozen_graph(task_id)
@@ -82,7 +88,7 @@ class MissionControl:
     async def _approve(self, task_id, fields):
         async with self._control(task_id):
             revision = fields["expected_revision"]
-            self._check_revision(task_id, revision)
+            self._check_execution_revision(task_id, revision)
             decision_type = fields.get("approval_type", "execution")
             if (decision_type not in ("execution", "scope_expansion")
                     or fields.get("decision") not in ("approved", "rejected")):
@@ -147,7 +153,7 @@ class MissionControl:
 
     async def _cancel(self, task_id, expected_revision):
         async with self._control(task_id):
-            self._check_revision(task_id, expected_revision)
+            self._check_execution_revision(task_id, expected_revision)
             # An unloaded mission can be cancelled without restoring its frozen tools.
             self._services.get(task_id, self.graphs).cancel(task_id, expected_revision=expected_revision)
             running = self._running.get(task_id)
@@ -162,7 +168,7 @@ class MissionControl:
 
     async def _retry(self, task_id, revision, node_id):
         async with self._control(task_id):
-            snapshot = self._check_revision(task_id, revision)
+            snapshot = self._check_execution_revision(task_id, revision)
             self._idle(task_id)
             workflow = self._workflow(task_id)
             definition = workflow.load_frozen_graph(task_id)
@@ -187,7 +193,7 @@ class MissionControl:
 
     async def _resume(self, task_id, revision, token):
         async with self._control(task_id):
-            snapshot = self._check_revision(task_id, revision)
+            snapshot = self._check_execution_revision(task_id, revision)
             if snapshot.status is NodeStatus.AWAITING_HUMAN and not self.store.missions.paused_recovery_nodes(task_id):
                 raise ForgePilotError("invalid_state", "This pause has no recovery action; inspect the current node")
             self._idle(task_id)

@@ -340,6 +340,15 @@ def create_review_files_schema(db: sqlite3.Connection) -> None:
         FOREIGN KEY(task_id,node_id,attempt) REFERENCES task_node_attempts(task_id,node_id,attempt))""")
 
 
+def create_review_decisions_schema(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE mission_kept_files(
+        task_id TEXT NOT NULL REFERENCES task_graph_runs(task_id), path TEXT NOT NULL,
+        version_id TEXT NOT NULL, after_sha256 TEXT, PRIMARY KEY(task_id,path))""")
+    db.execute("""CREATE TABLE mission_candidate_revisions(
+        task_id TEXT NOT NULL REFERENCES task_graph_runs(task_id), revision INTEGER NOT NULL,
+        document TEXT NOT NULL, PRIMARY KEY(task_id,revision))""")
+
+
 def recover_graph_runs(db: sqlite3.Connection, *, stamp: str | None = None) -> None:
     """Make abandoned running nodes explicit; execution is never silently resumed."""
     stamp = stamp or _now()
@@ -348,18 +357,22 @@ def recover_graph_runs(db: sqlite3.Connection, *, stamp: str | None = None) -> N
     # and therefore no running-node interruption event will be generated below.
     v2_recovery = db.execute("""SELECT task_id FROM task_graph_runs g
         WHERE recovery_required=0 AND status NOT IN ('succeeded','failed','cancelled','skipped','completed')
+        AND NOT EXISTS(SELECT 1 FROM mission_candidate_revisions r WHERE r.task_id=g.task_id)
         AND EXISTS(SELECT 1 FROM graph_events e WHERE e.task_id=g.task_id AND e.event_type='task.created')""").fetchall()
     # A process may stop between nodes, with no running node at all. Every
     # unfinished graph still needs a newly reviewed recovery plan on startup.
     db.execute(
         """UPDATE task_graph_runs SET recovery_required=1,recovery_plan_json=NULL
-           WHERE status NOT IN ('succeeded','failed','cancelled','skipped','completed')"""
+           WHERE status NOT IN ('succeeded','failed','cancelled','skipped','completed')
+           AND task_id NOT IN (SELECT task_id FROM mission_candidate_revisions)"""
     )
     tasks = db.execute(
         """SELECT DISTINCT n.task_id FROM graph_node_states n
            JOIN task_graph_runs g ON g.task_id=n.task_id
            WHERE n.status='running' AND g.status NOT IN
-           ('succeeded','failed','cancelled','skipped','completed') ORDER BY n.task_id"""
+           ('succeeded','failed','cancelled','skipped','completed')
+           AND NOT EXISTS(SELECT 1 FROM mission_candidate_revisions r WHERE r.task_id=g.task_id)
+           ORDER BY n.task_id"""
     ).fetchall()
     for task_row in tasks:
         task_id = task_row[0]
@@ -498,6 +511,8 @@ class MissionRepository:
         before_bytes = before if before is not None and redactor.permits_file_text(before.decode("utf-8")) else None
         after_bytes = after if after is not None and redactor.permits_file_text(after.decode("utf-8")) else None
         with self.events.transaction() as db:
+            db.execute("""DELETE FROM mission_kept_files
+                WHERE task_id=? AND path=? AND after_sha256 IS NOT ?""", (task_id, snapshot.path, after_sha256))
             if before == after:
                 db.execute("""DELETE FROM mission_review_files
                     WHERE task_id=? AND node_id=? AND attempt=? AND path=?""", key)
@@ -510,6 +525,38 @@ class MissionRepository:
             append_record_event(self.events, task_id, "workspace.file_changed",
                                 {"path": snapshot.path, "attempt": attempt, "after_sha256": after_sha256},
                                 node_id=node_id)
+
+    def kept_versions(self, task_id):
+        with self.events.locked_connection() as db:
+            return dict(db.execute("SELECT path,version_id FROM mission_kept_files WHERE task_id=?", (task_id,)))
+
+    def keep_versions(self, task_id, files):
+        with self.events.transaction() as db:
+            db.executemany("""INSERT OR REPLACE INTO mission_kept_files(task_id,path,version_id,after_sha256)
+                VALUES(?,?,?,?)""", [(task_id, f["path"], f["version_id"], f["after_sha256"]) for f in files])
+
+    def was_delivered(self, task_id):
+        with self.events.locked_connection() as db:
+            return db.execute("SELECT 1 FROM graph_events WHERE task_id=? AND event_type='workspace.delivered' LIMIT 1",
+                              (task_id,)).fetchone() is not None
+
+    def review_revision(self, task_id):
+        with self.events.locked_connection() as db:
+            row = db.execute("""SELECT document FROM mission_candidate_revisions
+                WHERE task_id=? ORDER BY revision DESC LIMIT 1""", (task_id,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def save_review_revision(self, task_id, revision):
+        with self.events.transaction() as db:
+            db.execute("""INSERT INTO mission_candidate_revisions(task_id,revision,document) VALUES(?,?,?)
+                ON CONFLICT(task_id,revision) DO UPDATE SET document=excluded.document""",
+                (task_id, revision["number"], json.dumps(revision, separators=(",", ":"))))
+            if revision["status"] in {"validating", "empty"}:
+                db.executemany("DELETE FROM mission_kept_files WHERE task_id=? AND path=?",
+                               [(task_id, path) for path in revision["paths"]])
+            append_mission_event(self.events, task_id, "workspace.candidate_revised", {
+                "number": revision["number"], "status": revision["status"], "checkpoint_id": revision["checkpoint_id"],
+                "error_code": revision.get("error_code")}, actor="workspace-manager")
 
     def list_review_files(self, task_id, node_id, attempt):
         with self.events.locked_connection() as db:
@@ -791,6 +838,7 @@ class MissionRepository:
         with self.events._lock:
             return self.events._db.execute("""SELECT count(*) FROM task_graph_runs g
                 WHERE status NOT IN ('succeeded','failed','cancelled','completed','skipped')
+                AND NOT EXISTS(SELECT 1 FROM mission_candidate_revisions r WHERE r.task_id=g.task_id)
                 AND EXISTS(SELECT 1 FROM graph_events e WHERE e.task_id=g.task_id AND e.event_type='task.created')""").fetchone()[0]
 
     def create_graph_run(self, *, task_id: str, graph_id: str, graph_version: int,

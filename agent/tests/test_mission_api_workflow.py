@@ -1,9 +1,10 @@
 """API v2 creates, reviews, validates and delivers through the real backend."""
 import asyncio
-from contextlib import closing
+from contextlib import AsyncExitStack, closing
 from dataclasses import replace
 from hashlib import sha256
 import json
+from pathlib import Path
 import sqlite3
 
 import httpx
@@ -343,24 +344,44 @@ async def assert_file_comparison(client, mission, path, before, after, **scope):
     return listing
 
 
+async def settled_candidate(client, path):
+    async with asyncio.timeout(180):
+        while True:
+            response = await client.get(path + "/changes")
+            assert response.status_code == 200, response.text
+            candidate = response.json()
+            if candidate["candidate_status"] != "validating" and not candidate["undo_busy"]:
+                return candidate
+            await asyncio.sleep(.1)
+
+
 @pytest.mark.asyncio
-async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_path, git_exe):
+@pytest.mark.parametrize("undo_all", [False, True], ids=["deliver-revision", "undo-all"])
+async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_path, git_exe, undo_all, monkeypatch):
     notes = "src/notes.txt"
     empty = "src/empty.txt"
     user_text = "用户选入的草稿\n" + "保留这行\n" * 8 + "待修改"
     final_text = user_text.replace("待修改", "已修正")
+    reviews = [review_response()]
+    if not undo_all:
+        reviews.append(review_response(approve=False))
+    reviews.append(review_response())
     case = await make_loop_case(tmp_path, git_exe, implement=[
-        patch(), patch(user_text, final_text, notes), create_file(empty, ""), done()])
+        patch(), patch(user_text, final_text, notes), create_file(empty, ""), done()],
+        reviews=reviews)
     (case.root / notes).write_bytes(user_text.encode())
+    source_index = git(git_exe, case.root, "ls-files", "--stage", "-z")
     analyst = AnalysisProvider(case, test_declarations=[(["src/value.cpp", notes, empty], False)])
     gateway = analysis_gateway(case, analyst)
-    validator = ValidationService(case.manager, case.validator.profile, build_root=case.validator.guard.root,
-        oracle=case.validator.oracle, generator="Visual Studio 17 2022", architecture="x64")
+    workspace = case.manager
     def factory(events):
-        return DeliveryWorkflow(events, case.manager, gateway, validator=validator)
+        validator = ValidationService(workspace, case.validator.profile, build_root=case.validator.guard.root,
+            oracle=case.validator.oracle, generator="Visual Studio 17 2022", architecture="x64")
+        return DeliveryWorkflow(events, workspace, gateway, validator=validator)
     app = create_app(lambda trace: None, store=case.events, mission_factory=factory)
     try:
-        async with app.router.lifespan_context(app):
+        async with AsyncExitStack() as server:
+            await server.enter_async_context(app.router.lifespan_context(app))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
                 source = {"repository_path": str(case.root), "baseline_paths": [notes]}
                 preview = await client.post("/api/v2/missions/preview", json=source)
@@ -402,6 +423,107 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                     assert missing.status_code == 404, missing.text
                 assert (await client.get(path + "/changes", params={"scope": "node"})).status_code == 422
                 assert (case.root / notes).read_bytes() == user_text.encode()
+                entries = {f["path"]: f for f in listing["files"]}
+                endpoint = path + "/changes/decision"
+                keep = {"action": "keep", "path": empty, "version_id": entries[empty]["version_id"]}
+                assert (await client.post(endpoint, json={**keep, "version_id": "0" * 64})).status_code == 409
+                original = case.manager.inspect_task(tid)
+                kept = await client.post(endpoint, json=keep)
+                assert kept.status_code == 200, kept.text
+                assert [f["path"] for f in kept.json()["files"] if f["kept"]] == [empty]
+                assert case.manager.inspect_task(tid) == original
+                reports = (await client.get(path + "/validation")).json()["items"]
+                assert len(reports) == 1
+                mission = (await client.get(path)).json()
+                prior = await client.post(path + "/delivery", json={"expected_revision": mission["current_revision"]})
+                assert prior.status_code == 200, prior.text
+                stale = prior.json()["delivery"]["token"]
+                undone = await client.post(endpoint, json={"action": "undo", "path": notes,
+                                                           "version_id": entries[notes]["version_id"]})
+                assert undone.status_code == 200, undone.text
+                assert undone.json()["candidate_status"] == "validating"
+                assert [f["path"] for f in undone.json()["files"] if f["kept"]] == [empty]
+                assert (await client.get(path + "/validation")).json()["latest"] is None
+                mission = (await client.get(path)).json()
+                assert (await client.post(path + "/delivery", json={"mode": "patch", "token": stale,
+                        "expected_revision": mission["current_revision"]})).status_code == 409
+                assert (await client.post(endpoint, json={"action": "undo",
+                        "candidate_id": listing["candidate_id"]})).status_code == 409
+                fresh = await settled_candidate(client, path)
+                if not undo_all:
+                    assert fresh["candidate_status"] == "failed"
+                    validation = (await client.get(path + "/validation")).json()["latest"]
+                    assert validation["content"]["status"] == "passed"
+                    artifacts = (await client.get(path + "/artifacts")).json()["items"]
+                    rejected, = [a for a in artifacts if a["artifact_type"] == "ReviewReport"
+                                 and a["content"]["verdict"] == "request_changes"]
+                    assert validation["artifact_id"] in rejected["parent_artifact_ids"]
+                    assert len([a for a in artifacts if a["artifact_type"] == "DeliveryBundle"]) == 1
+                    mission = (await client.get(path)).json()
+                    blocked = await client.post(path + "/delivery", json={"expected_revision": mission["current_revision"]})
+                    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "invalid_state"
+                    retry = await client.post(path + "/changes/revalidate", json={"candidate_id": fresh["candidate_id"]})
+                    assert retry.status_code == 200 and retry.json()["candidate_status"] == "validating", retry.text
+                    fresh = await settled_candidate(client, path)
+                    assert fresh["candidate_id"] == retry.json()["candidate_id"]
+                assert fresh["candidate_status"] == "ready", case.events.missions.review_revision(tid)
+                assert {f["path"] for f in fresh["files"]} == {"src/value.cpp", empty}
+                assert (await client.get(path + "/validation")).json()["latest"]["artifact_id"] != reports[0]["artifact_id"]
+                historical = await assert_file_comparison(client, path, notes, user_text, final_text,
+                                                          scope="node", node_id="implementer", attempt=1)
+                assert not historical["can_keep"] and not historical["can_undo"]
+                archived_bundle = await assert_file_comparison(client, path, notes, user_text, final_text,
+                                                               scope="node", node_id="delivery_bundle", attempt=1)
+                assert not archived_bundle["can_keep"] and not archived_bundle["can_undo"]
+                if undo_all:
+                    from forgepilot import file_access
+
+                    bulk = await client.post(endpoint, json={"action": "keep", "candidate_id": fresh["candidate_id"]})
+                    assert all(f["kept"] for f in bulk.json()["files"])
+                    # Paths are restored in order. Interrupt after unlinking the
+                    # new empty file, before replacing the modified source.
+                    def interrupt_replace(repo, file_path, stream, content, *, expected_sha256):
+                        assert file_path == "src/value.cpp"
+                        raise OSError("interrupted review")
+
+                    with monkeypatch.context() as crash:
+                        crash.setattr(file_access, "atomic_replace", interrupt_replace)
+                        request = {"action": "undo", "candidate_id": fresh["candidate_id"]}
+                        interrupted = await client.post(endpoint, json=request)
+                        assert interrupted.is_error and interrupted.json()["error"]["code"] == "file_access"
+                    await server.aclose()
+                    case.events.close()
+                    workspace = WorkspaceManager(case.manager.root, git_executable=git_exe)
+                    store = SqliteEventStore(case.events.path, artifact_root=case.events.artifacts.root,
+                                             workspace_backend=workspace)
+                    server.callback(store.close)
+                    restarted = create_app(lambda trace: None, store=store, mission_factory=factory)
+                    await server.enter_async_context(restarted.router.lifespan_context(restarted))
+                    client = await server.enter_async_context(httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=restarted), base_url="http://127.0.0.1"))
+                    partial = (await client.get(path + "/changes")).json()
+                    assert partial["undo_pending"] and not partial["empty_candidate"]
+                    assert [(f["path"], f["kept"]) for f in partial["files"]] == [("src/value.cpp", True)]
+                    worktree = Path(workspace.record(tid)["worktree_path"])
+                    assert not (worktree / empty).exists()
+                    assert (worktree / "src/value.cpp").read_text(encoding="utf-8") == FIXED
+                    assert (await client.post(endpoint, json=request)).status_code == 409
+                    result = await client.post(endpoint, json={"action": "undo", "candidate_id": partial["candidate_id"]})
+                    assert result.status_code == 200, result.text
+                    assert result.json()["empty_candidate"] and result.json()["files"] == []
+                    assert (await client.get(path + "/changes")).json() == result.json()
+                    assert (await client.get(path + "/diff")).json()["patch"] == ""
+                    assert (await client.get(path + "/validation")).json()["latest"] is None
+                    assert len((await client.get(path + "/validation")).json()["items"]) == 2
+                    assert (case.root / notes).read_bytes() == user_text.encode()
+                    assert (worktree / notes).read_bytes() == user_text.encode()
+                    assert (worktree / "src/value.cpp").read_text(encoding="utf-8") == ORIGINAL
+                    assert not (worktree / empty).exists()
+                    assert git(git_exe, case.root, "ls-files", "--stage", "-z") == source_index
+                    return
+                diff = (await client.get(path + "/diff")).json()["patch"]
+                assert notes not in diff and empty in diff and "src/value.cpp" in diff
+                mission = (await client.get(path)).json()
                 for mode in ("patch", "bundle"):
                     preview = await client.post(path + "/delivery", json={
                         "expected_revision": mission["current_revision"], "mode": mode})
@@ -416,6 +538,11 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                     assert artifact_bytes(case.manager, result["patch"]).decode() == diff
                     if mode == "bundle":
                         bundle = json.loads(artifact_bytes(case.manager, result["bundle"]))
+                        approved = (await client.get(path + "/artifacts/" + bundle["review_report_artifact_id"])).json()
+                        assert approved["artifact_id"] != rejected["artifact_id"] and approved["content"]["verdict"] == "approve"
+                        latest = (await client.get(path + "/validation")).json()["latest"]["artifact_id"]
+                        assert latest == bundle["validation_report_artifact_id"] and latest != validation["artifact_id"]
+                        assert {latest, bundle["change_set_artifact_id"]} <= set(approved["parent_artifact_ids"])
                         assert bundle["commit"] == preview.json()["delivery"]["head_commit"]
                         assert bundle["patch_path"] == result["patch"]["path"]
                         assert json.loads(artifact_bytes(case.manager, result["manifest"]))["lineage_verified"]

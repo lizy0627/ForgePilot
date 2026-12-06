@@ -5,7 +5,7 @@ flags and snapshots are supplied by the application after a human decision.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -36,6 +36,7 @@ MESSAGES = {
     "plan_approved": "forgepilot(checkpoint): approved execution plan",
     "implementation": "forgepilot(checkpoint): implementation",
     "validated": "forgepilot(checkpoint): validated result",
+    "review": "forgepilot(checkpoint): reviewed file reversion",
 }
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _HASH = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -438,6 +439,93 @@ class WorkspaceManager(DeliveryMixin):
             self._save(state)
             return self.checkpoint_commit(task_id, kind="implementation", expected=after,
                                           checkpoint_id=checkpoint_id)
+
+    def revert_review_files(self, task_id: str, *, expected: WorkspaceSnapshot, paths: Iterable[str],
+                            checkpoint_id: str, resume: bool = False,
+                            on_admitted: Callable[[], None] | None = None) -> WorkspaceSnapshot:
+        """Restore selected paths from the frozen delivery base, then checkpoint the result.
+
+        The durable intent precedes all writes. Each path is either its exact
+        preimage or its baseline version after a crash. Only this same review
+        can resume and checkpoint those bytes.
+        """
+        from .file_access import atomic_replace, pinned_file
+
+        checkpoint_id = _id(checkpoint_id)
+        with self._operation(task_id, recover=resume) as state:
+            current = self._snapshot(state)
+            repo = Repository(Path(state["worktree_path"]), "")
+            paths = sorted({repo.normalize_plan_path(path) for path in paths})
+            if not paths or expected.workspace_id != current.workspace_id or expected.task_id != task_id:
+                raise ForgePilotError("workspace_changed", "Review does not identify this candidate")
+            git = self._git(state)
+            baseline = self._tree_bytes(git, state["base_ref"])
+            final = dict(expected.file_hashes)
+            for path in paths:
+                if path in baseline:
+                    final[path] = sha256(baseline[path]).hexdigest()
+                else:
+                    final.pop(path, None)
+                if final.get(path) == expected.file_hashes.get(path):
+                    raise ForgePilotError("workspace_changed", "Reviewed file has no change from the frozen baseline")
+            target = WorkspaceSnapshot(current.workspace_id, task_id, expected.head_commit, final)
+            review = {"operation": "review", "checkpoint_id": checkpoint_id, "paths": paths,
+                      "parent": expected.head_commit, "input_digest": sha256(_json(dict(expected.file_hashes))).hexdigest()}
+            pending = state.get("intent")
+            if resume and pending and pending.get("operation") == "checkpoint" and pending["checkpoint_id"] == checkpoint_id:
+                if pending["parent"] != expected.head_commit or pending["files"] != final or pending["message"] != MESSAGES["review"]:
+                    raise ForgePilotError("checkpoint_integrity", "Pending checkpoint belongs to another review")
+                current = self.recover_task(task_id, approved=True, expected=current)
+                pending = None
+            saved = state["checkpoints"].get(checkpoint_id)
+            if saved:
+                if saved.get("input_head") != expected.head_commit:
+                    raise ForgePilotError("checkpoint_integrity", "Review checkpoint parent changed")
+                self._assert_expected(state, current)
+                return self.checkpoint_commit(task_id, kind="review", expected=target, checkpoint_id=checkpoint_id)
+            if state["status"] != "active" or not state["branch"] or state.get("writer_before"):
+                raise ForgePilotError("workspace_recovery", "File review requires a stable undelivered task")
+            index = self._index_hash(state)
+            if pending:
+                if not resume or pending != review:
+                    raise ForgePilotError("workspace_recovery", "A different workspace operation is pending")
+                if current.head_commit != expected.head_commit or any(
+                    current.file_hashes.get(path) not in (expected.file_hashes.get(path), final.get(path))
+                    for path in current.file_hashes.keys() | expected.file_hashes.keys() | final.keys()
+                ):
+                    raise ForgePilotError("workspace_changed", "Interrupted file review contains unrecognized changes")
+                if index != state["expected_index"]:
+                    # A crash after staging but before persisting the checkpoint intent.
+                    if current != target:
+                        raise ForgePilotError("workspace_changed", "Index changed during interrupted file review")
+                    self._verify_commit(state, git.run(["write-tree"]).stdout.decode().strip(), final)
+            else:
+                self._assert_expected(state, expected)
+                self._check_scope(state, expected, target)
+                if on_admitted is not None:
+                    on_admitted()
+                state["validated_commit"], state["validated_files"] = None, None
+                state.pop("delivery_preview", None)
+                state["intent"] = review
+                self._save(state)
+            for path in paths:
+                seen = current.file_hashes.get(path)
+                if seen == final.get(path):
+                    continue
+                if path not in baseline:
+                    git.guard.unlink(path, seen)
+                else:
+                    with pinned_file(repo, path, create=seen is None, writable=True, replaceable=True) as (stream, created):
+                        if stream is None or created != (seen is None):
+                            raise ForgePilotError("workspace_changed", "Reviewed file was replaced before reversion")
+                        atomic_replace(repo, path, stream, baseline[path], expected_sha256=seen or sha256(b"").hexdigest())
+            if self._snapshot(state) != target or self._index_hash(state) != index:
+                raise ForgePilotError("workspace_changed", "Reverted files differ from the reviewed result")
+            # Leave the review intent on disk until checkpoint_commit publishes its
+            # own durable intent. An interruption anywhere in staging is recoverable.
+            self._set_expected(state, target)
+            state.pop("intent")
+            return self.checkpoint_commit(task_id, kind="review", expected=target, checkpoint_id=checkpoint_id)
 
     def _artifact(self, state, name, data):
         name = validate_relative(name)

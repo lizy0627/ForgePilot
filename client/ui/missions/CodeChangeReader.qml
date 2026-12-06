@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../components" as Controls
 import "../components/Theme.js" as Theme
+import "WorkbenchUi.js" as W
 
 Rectangle {
     id: root
@@ -15,6 +16,9 @@ Rectangle {
     readonly property var changeStarts: lines.changeStarts
     readonly property bool full: review.availability === "full"
     readonly property bool historical: review.availability === "historical_patch_only"
+    readonly property bool taskScope: !review.nodeId
+    readonly property bool hasSelection: !!review.path && !!review.availability
+    readonly property string candidateNotice: review.undoPending ? "撤销尚未完成" : review.emptyCandidate ? "" : W.candidateLabel(review.candidateStatus)
     readonly property bool compact: width < 960
     property bool wideFiles: true
     property bool narrowFiles: false
@@ -147,10 +151,15 @@ Rectangle {
             }
             Label {
                 objectName: "changeReaderScope"
-                text: !root.review.nodeId ? "任务累计" : root.review.attempt
+                text: root.taskScope ? "任务累计变更" : root.review.attempt
                       ? "本轮 · 第 " + root.review.attempt + " 次尝试" : "等待下一次尝试"
                 Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                 font.pixelSize: Theme.fontSizeSm; color: Theme.secondary
+            }
+            Controls.ActionButton {
+                objectName: "changeReaderCurrentTask"
+                visible: !root.taskScope; text: "查看当前任务变更"
+                onClicked: root.review.open("", 0)
             }
             Controls.ActionButton {
                 objectName: "changeReaderToggleFiles"
@@ -161,6 +170,50 @@ Rectangle {
                     if (root.compact) root.narrowFiles = !root.narrowFiles
                     else root.wideFiles = !root.wideFiles
                 }
+            }
+        }
+        Flow {
+            visible: root.taskScope && (root.review.files.length > 0 || root.review.undoPending)
+            Layout.fillWidth: true; Layout.leftMargin: Theme.spaceSm; Layout.rightMargin: Theme.spaceSm
+            Layout.bottomMargin: Theme.spaceSm
+            spacing: Theme.spaceXs
+            Controls.ActionButton {
+                objectName: "changeReaderKeepFile"; text: "保留此文件"
+                enabled: root.review.canKeep && root.hasSelection && !root.review.selectedKept
+                         && !root.review.undoPending && !root.mission.busy
+                onClicked: root.review.decide("keep", false)
+            }
+            Controls.ActionButton {
+                objectName: "changeReaderUndoFile"; text: "撤销此文件"; danger: true
+                enabled: root.review.canUndo && root.hasSelection && !root.review.undoPending && !root.mission.busy
+                onClicked: root.review.decide("undo", false)
+            }
+            Controls.ActionButton {
+                objectName: "changeReaderKeepAll"; text: "全部保留"
+                enabled: root.review.canKeep && !root.review.undoPending && !root.mission.busy
+                         && root.review.files.some(file => !file.kept)
+                onClicked: root.review.decide("keep", true)
+            }
+            Controls.ActionButton {
+                objectName: "changeReaderUndoAll"; text: root.review.undoPending ? "继续撤销" : "全部撤销"; danger: true
+                enabled: root.review.canUndo && !root.mission.busy
+                onClicked: root.review.decide("undo", true)
+            }
+        }
+        RowLayout {
+            visible: root.taskScope && (!!root.review.decisionError || root.review.undoBusy || !!root.candidateNotice)
+            Layout.fillWidth: true; Layout.leftMargin: Theme.spaceSm; Layout.rightMargin: Theme.spaceSm
+            Layout.bottomMargin: Theme.spaceSm
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                text: [root.review.decisionError, root.candidateNotice, root.review.undoBusy ? "本轮执行结束后可撤销" : ""].filter(Boolean).join(" · ")
+                color: root.review.decisionError ? Theme.danger : Theme.secondary
+            }
+            Controls.ActionButton {
+                objectName: "changeReaderRevalidate"; text: "重新验证"
+                visible: ["failed", "interrupted"].indexOf(root.review.candidateStatus) >= 0
+                enabled: root.review.canUndo && !root.mission.busy
+                onClicked: root.review.revalidate()
             }
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
@@ -205,6 +258,10 @@ Rectangle {
                                     text: file.path; textFormat: Text.PlainText; elide: Text.ElideMiddle
                                     Layout.fillWidth: true; Layout.minimumWidth: 0; color: Theme.text
                                 }
+                                Label {
+                                    visible: root.taskScope && !!file.modelData.kept
+                                    text: "已保留"; color: Theme.success; font.pixelSize: Theme.fontSizeSm
+                                }
                             }
                             onClicked: {
                                 root.review.selectFile(path)
@@ -232,6 +289,10 @@ Rectangle {
                         Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideMiddle
                         ToolTip.text: text; ToolTip.visible: truncated && pathHover.hovered
                         HoverHandler { id: pathHover }
+                    }
+                    Label {
+                        visible: root.taskScope && root.review.selectedKept
+                        text: "已保留"; color: Theme.success
                     }
                     Label {
                         visible: root.changeStarts.length > 0
@@ -353,7 +414,8 @@ Rectangle {
                         visible: !root.historical && !root.full
                         horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WrapAnywhere
                         color: root.review.error ? Theme.danger : Theme.secondary; textFormat: Text.PlainText
-                        text: root.review.error || (root.review.loading ? "正在读取代码变更…" : "当前范围没有代码变更。")
+                        text: root.review.error || (root.review.loading ? "正在读取代码变更…"
+                              : root.taskScope && root.review.emptyCandidate ? "无待交付改动" : "当前范围没有代码变更。")
                     }
                 }
                 Row {

@@ -87,6 +87,101 @@ def user_state(git_exe, root):
     }
 
 
+def test_revert_review_restores_selected_frozen_bytes_and_invalidates_delivery(manager, committed_repo, git_exe):
+    source = committed_repo / "source.txt"
+    source.write_bytes(b"staged user bytes\n")
+    git(git_exe, committed_repo, "add", "--", "source.txt")
+    source.write_bytes(b"approved unstaged user bytes\n")
+    original = user_state(git_exe, committed_repo)
+    state = create(manager, committed_repo, dirty_strategy="copy_diff")
+    patch = manager.prepare_baseline("task-1", ["source.txt"])
+    applied = manager.apply_baseline("task-1", patch["sha256"], approved=True, expected=manager.inspect_task("task-1"))
+    base = manager.freeze_source_baseline("task-1", patch["sha256"], approved=True, expected=applied)
+    approve(manager, approved_paths=["source.txt", "new.txt", "data.bin"])
+    with manager.writer("task-1", expected=base) as root:
+        (root / "source.txt").write_bytes(b"agent edit\n")
+        (root / "new.txt").write_bytes(b"new content\n")
+        (root / "data.bin").unlink()
+    candidate = checkpoint(manager)
+    manager.mark_validated("task-1", expected=candidate)
+    preview = manager.delivery_preview("task-1")
+    workspace = Path(state["worktree_path"])
+
+    with pytest.raises(ForgePilotError, match="workspace_changed"):
+        manager.revert_review_files("task-1", expected=base, paths=["source.txt"], checkpoint_id="expired")
+    revised = manager.revert_review_files("task-1", expected=candidate, paths=["source.txt", "data.bin"],
+                                          checkpoint_id="review-selected")
+    assert revised.head_commit != candidate.head_commit
+    assert (workspace / "source.txt").read_bytes() == source.read_bytes()
+    assert (workspace / "data.bin").read_bytes() == b"\x00original\xff"
+    assert git(git_exe, workspace, "diff", "--name-only", base.head_commit, revised.head_commit) == b"new.txt\n"
+    assert not manager.delivery_preview("task-1")["validated"]
+    with pytest.raises(ForgePilotError, match="delivery_approval"):
+        manager.deliver("task-1", "keep_branch", approved=True, token=preview["token"])
+    with pytest.raises(ForgePilotError, match="delivery_validation"):
+        manager.export_validated_patch("task-1")
+
+    empty = manager.revert_review_files("task-1", expected=revised, paths=["new.txt"], checkpoint_id="review-all")
+    assert dict(empty.file_hashes) == dict(base.file_hashes)
+    assert not (workspace / "new.txt").exists()
+    assert user_state(git_exe, committed_repo) == original
+
+
+def test_reopen_interrupted_review_only_accepts_known_before_and_after_bytes(manager, committed_repo, git_exe, monkeypatch):
+    from forgepilot import file_access
+
+    nested = "sub/nested/restore.txt"
+    (committed_repo / nested).parent.mkdir(parents=True)
+    (committed_repo / nested).write_bytes(b"deleted during task\n")
+    git(git_exe, committed_repo, "add", "--", nested)
+    git(git_exe, committed_repo, "commit", "-qm", "nested baseline")
+    state = create(manager, committed_repo)
+    approve(manager, approved_paths=["source.txt", nested, "z-new.txt"])
+    with manager.writer("task-1", expected=manager.inspect_task("task-1")) as root:
+        (root / "source.txt").write_bytes(b"agent edit\n")
+        (root / "z-new.txt").write_bytes(b"agent edit\n")
+        (root / nested).unlink()
+        (root / nested).parent.rmdir()
+        (root / "sub").rmdir()
+    candidate = checkpoint(manager)
+    request = dict(expected=candidate, paths=["source.txt", nested, "z-new.txt"], checkpoint_id="review-42")
+    with monkeypatch.context() as crash:
+        replace_file = file_access.atomic_replace
+        def interrupted(repo, path, stream, content, *, expected_sha256):
+            if path == nested:
+                # The transaction has created its invisible destination file.
+                raise RuntimeError("interrupted nested restore")
+            return replace_file(repo, path, stream, content, expected_sha256=expected_sha256)
+        crash.setattr(file_access, "atomic_replace", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted nested restore"):
+            manager.revert_review_files("task-1", **request)
+    reopened = WorkspaceManager(manager.root, git_executable=manager.git_executable)
+    partial = reopened.inspect_task("task-1")
+    assert partial.file_hashes["source.txt"] == state["initial_files"]["source.txt"]
+    assert nested not in partial.file_hashes and not (root / nested).exists()
+    assert partial.file_hashes["z-new.txt"] == candidate.file_hashes["z-new.txt"]
+    file = Path(state["worktree_path"]) / "z-new.txt"
+    file.write_bytes(b"external bytes")
+    with pytest.raises(ForgePilotError, match="workspace_changed"):
+        reopened.revert_review_files("task-1", resume=True, **request)
+    assert file.read_bytes() == b"external bytes"
+    file.write_bytes(b"agent edit\n")
+    # A second interruption occurs after Git updates the task branch but
+    # before the checkpoint receipt can be published.
+    with monkeypatch.context() as crash:
+        def interrupted_checkpoint(state):
+            raise OSError("interrupted checkpoint")
+        crash.setattr(reopened, "_publish_checkpoint", interrupted_checkpoint)
+        with pytest.raises(OSError, match="interrupted checkpoint"):
+            reopened.revert_review_files("task-1", resume=True, **request)
+    reopened = WorkspaceManager(manager.root, git_executable=manager.git_executable)
+    finished = reopened.revert_review_files("task-1", resume=True, **request)
+    assert dict(finished.file_hashes) == state["initial_files"]
+    assert (root / nested).read_bytes() == b"deleted during task\n"
+    assert reopened.revert_review_files("task-1", resume=True, **request) == finished
+    reopened.verify_checkpoint(reopened.record("task-1"), "review-42", finished.head_commit, finished.file_hashes)
+
+
 def test_twenty_mib_workspace_and_checkpoint_match_each_blob(manager, tmp_path, git_exe):
     root = init_repo(tmp_path, git_exe)
     hashes = {}

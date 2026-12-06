@@ -396,7 +396,7 @@ class ImplementationService:
     def cancel(self, task_id, *, expected_revision):
         return self.runner.cancel(task_id, expected_revision=expected_revision)
 
-    async def _run_worker(self, task_id, operation, *args, **kwargs):
+    async def _run_worker(self, task_id, operation, *args, cancel_graph=True, **kwargs):
         loop = asyncio.get_running_loop()
         if self._loop is not None and self._loop is not loop:
             raise ForgePilotError("implementation_loop", "Service must use one event loop")
@@ -411,7 +411,7 @@ class ImplementationService:
             self._cancel_requested.add(task_id)
             with self.events.missions.consistent_view():
                 snapshot = self.runner.store.snapshot(task_id)
-                if snapshot.status not in {NodeStatus.SUCCEEDED, NodeStatus.FAILED, NodeStatus.CANCELLED}:
+                if cancel_graph and snapshot.status not in {NodeStatus.SUCCEEDED, NodeStatus.FAILED, NodeStatus.CANCELLED}:
                     self.runner.cancel(task_id, expected_revision=snapshot.revision)
             # The writer lease must outlive all asynchronous model/tool activity.
             drain = asyncio.gather(worker, return_exceptions=True)

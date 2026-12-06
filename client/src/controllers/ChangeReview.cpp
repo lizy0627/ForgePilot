@@ -4,19 +4,24 @@
 
 ChangeReview::ChangeReview(MissionApi *api) : m_api(api)
 {
+    // The original execution graph may already have closed its event stream.
+    m_candidateTimer.setInterval(2000);
+    connect(&m_candidateTimer, &QTimer::timeout, this, [this] {
+        if (!m_taskRequest && !m_decision) requestIndex(false);
+    });
     connect(api, &MissionApi::responseReceived, this,
         [this](quint64 id, const QString &, const QString &task, const QJsonObject &body) {
             received(id, task, body);
         });
     connect(api, &MissionApi::requestError, this,
-        [this](quint64 id, const QString &, const QString &, int, const QString &code, const QString &message) {
-            failed(id, code, message);
+        [this](quint64 id, const QString &, const QString &, int status, const QString &code, const QString &message) {
+            failed(id, status, code, message);
         });
 }
 
 int ChangeReview::taskChangeCount() const
 {
-    return m_taskIndex.isEmpty() ? -1 : m_taskIndex.value("files").toArray().size();
+    return m_taskIndex.contains("files") ? m_taskIndex.value("files").toArray().size() : -1;
 }
 
 bool ChangeReview::loading() const
@@ -51,6 +56,9 @@ void ChangeReview::setTask(const QString &task)
     m_api->abortRequest(m_taskRequest);
     m_taskRequest = 0;
     m_taskIndex = {};
+    m_decision = 0;
+    m_decisionError.clear();
+    m_candidateTimer.stop();
     m_task = task;
     m_active = false;
     resetSelection();
@@ -121,7 +129,7 @@ void ChangeReview::open(const QString &node, int attempt)
     m_node = node;
     m_attempt = node.isEmpty() ? 0 : attempt;
     if (node.isEmpty() && !m_taskIndex.isEmpty()) applyIndex(m_taskIndex);
-    else if (!node.isEmpty() || !m_taskRequest) requestIndex(!node.isEmpty());
+    if (!node.isEmpty() || !m_taskRequest) requestIndex(!node.isEmpty());
     emit changed();
 }
 
@@ -136,10 +144,7 @@ void ChangeReview::close()
 void ChangeReview::applyIndex(const QJsonObject &index)
 {
     const auto version = index.value("comparison_id").toString();
-    if (m_version == version && (!m_availability.isEmpty() || m_fileRequest || m_file.isEmpty())) {
-        m_error.clear();
-        return;
-    }
+    const bool sameComparison = m_version == version;
     m_version = version;
     m_error.clear();
     m_files = index.value("files").toArray().toVariantList();
@@ -153,7 +158,13 @@ void ChangeReview::applyIndex(const QJsonObject &index)
     }
     // The comparison ID covers the entire index. Another path can change it
     // while both hashes of the file on screen still match its loaded text.
-    if (selected != m_file || (!m_fileRequest && m_availability != "full"))
+    const bool sameContent = selected.value("path") == m_file.value("path")
+        && selected.value("change_type") == m_file.value("change_type")
+        && selected.value("before_sha256") == m_file.value("before_sha256")
+        && selected.value("after_sha256") == m_file.value("after_sha256");
+    if (sameContent) m_file = selected; // Preserve scroll when only the decision changed.
+    if (!sameContent || (!selected.isEmpty() && !m_fileRequest && m_availability != "full"
+        && (!sameComparison || m_availability.isEmpty())))
         loadFile(selected);
 }
 
@@ -185,10 +196,22 @@ void ChangeReview::selectFile(const QString &path)
 void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &body)
 {
     if (task != m_task) return;
-    if (id == m_taskRequest) {
+    if (id == m_taskRequest || id == m_decision) {
+        const bool decision = id == m_decision;
+        const auto previous = candidateStatus();
+        if (decision) {
+            m_api->abortRequest(m_taskRequest);
+            m_decision = 0;
+        }
         m_taskRequest = 0;
         m_taskIndex = body;
+        const auto status = candidateStatus();
+        if (undoBusy() || status == "validating" || (status == "applying" && !undoPending()))
+            m_candidateTimer.start();
+        else m_candidateTimer.stop();
         if (m_active && m_node.isEmpty()) applyIndex(body);
+        if (decision || (!previous.isEmpty() && previous != status)) emit refreshMission();
+        if (decision) emit submissionChanged();
     } else if (id == m_nodeRequest) {
         m_nodeRequest = 0;
         applyIndex(body);
@@ -214,11 +237,51 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
     emit changed();
 }
 
-void ChangeReview::failed(quint64 id, const QString &code, const QString &message)
+void ChangeReview::decide(const QString &action, bool all)
 {
-    if (id == m_taskRequest) {
+    if (!m_active || !m_node.isEmpty()) return;
+    const bool allowed = (action == "keep" && canKeep() && !undoPending()) || (action == "undo" && canUndo());
+    if (!allowed) return;
+    QJsonObject body{{"action", action}};
+    if (all) {
+        body.insert("candidate_id", m_taskIndex.value("candidate_id"));
+    } else {
+        if (undoPending() || path().isEmpty() || m_availability.isEmpty()) return;
+        body.insert("path", path());
+        body.insert("version_id", m_file.value("version_id").toString());
+    }
+    m_decisionError.clear();
+    m_decision = m_api->decideChanges(m_task, body);
+    emit submissionChanged();
+    emit changed();
+}
+
+void ChangeReview::revalidate()
+{
+    const auto status = candidateStatus();
+    if (m_decision || !m_active || !m_node.isEmpty() || (status != "failed" && status != "interrupted")) return;
+    m_decisionError.clear();
+    m_decision = m_api->revalidateChanges(m_task, m_taskIndex.value("candidate_id").toString());
+    emit submissionChanged();
+    emit changed();
+}
+
+void ChangeReview::failed(quint64 id, int status, const QString &code, const QString &message)
+{
+    if (id == m_decision) {
+        m_decision = 0;
+        m_decisionError = status == 409 ? tr("候选内容或任务状态已变化，请核对刷新后的变更。") : message;
+        // A dropped reply can follow a successful write. Read actual state and never replay the POST.
+        requestIndex(false);
+        emit refreshMission();
+        emit submissionChanged();
+        emit changed();
+        return;
+    } else if (id == m_taskRequest) {
         m_taskRequest = 0;
-        m_taskIndex = {};
+        // A read failure must not fall back to the original graph's delivery summary.
+        if (!candidateStatus().isEmpty()) m_taskIndex = {{"candidate_status", "unavailable"}};
+        else m_taskIndex = {};
         if (!m_active || !m_node.isEmpty()) { emit changed(); return; }
     } else if (id == m_nodeRequest) {
         m_nodeRequest = 0;

@@ -21,6 +21,8 @@ public:
     quint64 getMissionArtifact(const QString &taskId, const QString &artifactId);
     quint64 getMissionDiff(const QString &taskId);
     quint64 getChangeFiles(const QString &taskId, const QString &nodeId, int attempt);
+    quint64 decideChanges(const QString &taskId, const QJsonObject &decision);
+    quint64 revalidateChanges(const QString &taskId, const QString &candidateId);
     quint64 getChangeFile(const QString &taskId, const QString &nodeId, int attempt,
                           const QString &path, const QString &comparisonId);
     quint64 getMissionValidation(const QString &taskId);

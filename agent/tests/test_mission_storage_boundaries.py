@@ -54,6 +54,24 @@ def _admission():
     return record, fields
 
 
+def test_reopening_a_review_revision_keeps_the_original_graph_archived(tmp_path):
+    database = tmp_path / "review.sqlite3"
+    with closing(SqliteEventStore(database)) as store:
+        make_mission(store)
+        assert store.missions.active_count() == 1
+        # A candidate can supersede an idle graph whose validation paused.
+        store.missions.update_graph_run(TASK_ID, previous_revision=store.graphs.snapshot(TASK_ID).revision,
+                                       status="retryable")
+        revision = dict(number=1, checkpoint_id="review-test", paths=["value.cpp"], status="empty")
+        store.missions.save_review_revision(TASK_ID, revision)
+        original = store.graphs.snapshot(TASK_ID)
+    with closing(SqliteEventStore(database)) as reopened:
+        assert reopened.missions.review_revision(TASK_ID) == revision
+        assert reopened.missions.active_count() == 0
+        assert reopened.graphs.snapshot(TASK_ID) == original
+        assert not reopened.graphs.recovery_required(TASK_ID)
+
+
 @pytest.mark.parametrize("event_type", ["task.created", "workspace.created"])
 def test_admission_failure_rolls_back_workspace_skills_and_outbox(pending_mission, qt_draft, event_type):
     store = pending_mission

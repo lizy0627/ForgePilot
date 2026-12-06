@@ -23,6 +23,10 @@ def missing_frozen_config(metadata, snapshot):
 
 
 class MissionQueries:
+    @staticmethod
+    def executable_graph(metadata, snapshot):
+        return snapshot.graph_id not in LEGACY_DELIVERY_GRAPH_IDS and not missing_frozen_config(metadata, snapshot)
+
     def list_page(self, limit: int = 20, before: str | None = None, *,
                   repository_path: str | None = None, status: str | None = None):
         page = self.store.missions.list_page(limit, before, repository_path=repository_path, status=status)
@@ -77,8 +81,7 @@ class MissionQueries:
 
     def graph(self, task_id):
         with self.store.missions.graph_view(task_id) as (metadata, run, snapshot):
-            actionable = (snapshot.graph_id not in LEGACY_DELIVERY_GRAPH_IDS
-                          and not missing_frozen_config(metadata, snapshot))
+            actionable = self.executable_graph(metadata, snapshot) and self.store.missions.review_revision(task_id) is None
             approvals = self._pending_actions(snapshot, run) if actionable else {}
             retries = {}
             if actionable and run["recovery_required"] and snapshot.status is NodeStatus.AWAITING_HUMAN:
@@ -112,18 +115,27 @@ class MissionQueries:
         self._metadata(task_id)
         return self._artifact(self.store.missions.owned_artifact(task_id, artifact_id))
 
+    def _candidate_artifacts(self, task_id, artifact_type):
+        from ..agents.delivery import revision_node_id
+        with self.store.missions.consistent_view():
+            revision = self.store.missions.review_revision(task_id)
+            values = [item for item in self.artifacts(task_id)["items"] if item["artifact_type"] == artifact_type]
+        if revision is None:
+            return values, values[-1] if values else None
+        head = revision.get("head_commit")
+        producer = revision_node_id(head, "validation_0") if head else None
+        current = next((item for item in reversed(values) if item["producer_node"] == producer), None)
+        return values, current
+
     def diff(self, task_id):
-        values = [item for item in self.artifacts(task_id)["items"] if item["artifact_type"] == "ChangeSet"]
-        # Delivery emits the cumulative verified ChangeSet last. Earlier entries
-        # remain available as immutable provenance for implementation/repair.
-        patch = "".join(file["unified_diff"] for file in values[-1]["content"]["files"]) if values else ""
+        values, current = self._candidate_artifacts(task_id, "ChangeSet")
+        patch = "".join(file["unified_diff"] for file in current["content"]["files"]) if current else ""
         return {"task_id": task_id, "patch": patch, "change_sets": values}
 
     def change_files(self, task_id, scope, node_id, attempt):
         with self.store.missions.graph_view(task_id) as view:
             review = MissionChangeReview(self, task_id, scope, node_id, attempt, *view)
-            return dict(task_id=task_id, scope=scope, node_id=node_id, attempt=attempt,
-                        comparison_id=review.comparison_id, files=review.index)
+            return review.listing()
 
     def change_file(self, task_id, scope, node_id, attempt, path, comparison_id):
         with self.store.missions.graph_view(task_id) as view:
@@ -132,8 +144,8 @@ class MissionQueries:
         return review.detail(file, cached)
 
     def validation(self, task_id):
-        values = [item for item in self.artifacts(task_id)["items"] if item["artifact_type"] == "ValidationReport"]
-        return {"task_id": task_id, "items": values, "latest": values[-1] if values else None}
+        values, latest = self._candidate_artifacts(task_id, "ValidationReport")
+        return {"task_id": task_id, "items": values, "latest": latest}
 
     def scope_expansion(self, task_id):
         self._metadata(task_id)
