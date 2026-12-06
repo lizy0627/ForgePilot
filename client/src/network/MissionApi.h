@@ -20,6 +20,9 @@ public:
     quint64 getMissionArtifacts(const QString &taskId);
     quint64 getMissionArtifact(const QString &taskId, const QString &artifactId);
     quint64 getMissionDiff(const QString &taskId);
+    quint64 getChangeFiles(const QString &taskId, const QString &nodeId, int attempt);
+    quint64 getChangeFile(const QString &taskId, const QString &nodeId, int attempt,
+                          const QString &path, const QString &comparisonId);
     quint64 getMissionValidation(const QString &taskId);
     quint64 cancelMission(const QString &taskId, qint64 revision);
     quint64 retryMission(const QString &taskId, qint64 revision, const QString &nodeId = {});

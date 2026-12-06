@@ -533,6 +533,22 @@ bool MissionProtocol::validCmakeSourceDir(const QJsonValue &value) {
 }
 
 bool MissionProtocol::validResponse(const QString &op, const QString &id, const QJsonObject &o) {
+    if (op == "mission.changes/file") {
+        const bool full = o.value("availability") == "full";
+        if ((!full && o.value("availability") != "historical_patch_only")
+            || !text(o.value("path")) || !text(o.value("comparison_id"))
+            || !oneOf(o.value("change_type"), {"added", "deleted", "modified"})
+            || !nullableAnyText(o.value("unified_diff"))) return false;
+        for (const auto &key : {"before", "after"}) {
+            const auto side = o.value(key).toObject();
+            if (!side.value("exists").isBool()) return false;
+            if (side.value("exists").toBool()) {
+                if (!validHash(side.value("sha256")) || !(full ? side.value("text").isString() : nullableAnyText(side.value("text"))))
+                    return false;
+            } else if (!side.value("sha256").isNull() || !side.value("text").isNull()) return false;
+        }
+        return true;
+    }
     if (op == "mission.recommendations") return recommendations(o.value("recommendations"));
     if (op == "mission.discard_preview") return o.value("discarded").isBool() && o.value("discarded").toBool();
     if (op == "mission.preview") {
@@ -571,6 +587,20 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
                                       : delivery(o.value("delivery"), id);
     }
     if (op != "mission.create" && o.value("task_id").toString() != id) return false;
+    if (op == "mission.changes") {
+        if (!text(o.value("comparison_id")) || !o.value("files").isArray()) return false;
+        QSet<QString> paths;
+        for (const auto &entry : o.value("files").toArray()) {
+            const auto file = entry.toObject();
+            const auto path = file.value("path").toString();
+            if (path.isEmpty() || paths.contains(path) || !oneOf(file.value("change_type"), {"added", "deleted", "modified"}))
+                return false;
+            for (const auto &key : {"before_sha256", "after_sha256"})
+                if (!file.value(key).isNull() && !validHash(file.value(key))) return false;
+            paths.insert(path);
+        }
+        return true;
+    }
     if (op == "mission.graph") return validGraph(o);
     if (op == "mission.skills") return missionSkills(o);
     if (op == "mission.scope-expansion") return scopeExpansion(o);
@@ -581,6 +611,11 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
     return validMission(o);
 }
 bool MissionProtocol::validRequest(const QString &op, const QJsonObject &o) {
+    if (op == "mission.changes" || op == "mission.changes/file") {
+        const bool scope = (o.value("scope") == "task" && !o.contains("node_id") && !o.contains("attempt"))
+            || (o.value("scope") == "node" && text(o.value("node_id")) && integer(o.value("attempt"), 1));
+        return scope && (op == "mission.changes" || (text(o.value("path")) && text(o.value("comparison_id"))));
+    }
     if (op == "mission.recommendations") return recommendationRequest(o);
     if (op == "mission.list") return only(o, {"before", "repository_path", "status"})
         && o.value("before").isString() && o.value("repository_path").isString()

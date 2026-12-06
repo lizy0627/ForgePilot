@@ -44,9 +44,11 @@ target_sources(ForgePilotCommunication PRIVATE
     src/models/ArtifactModel.h src/models/ArtifactModel.cpp
     src/models/EvidenceModel.h src/models/EvidenceModel.cpp
     src/models/DiffModel.h src/models/DiffModel.cpp
+    src/models/ChangeLines.h src/models/ChangeLines.cpp
     src/models/ValidationModel.h src/models/ValidationModel.cpp
     src/controllers/ApprovalController.h src/controllers/ApprovalController.cpp
     src/controllers/DeliveryController.h src/controllers/DeliveryController.cpp
+    src/controllers/ChangeReview.h src/controllers/ChangeReview.cpp
     src/controllers/MissionSnapshotLoader.h src/controllers/MissionSnapshotLoader.cpp
     src/controllers/MissionController.h src/controllers/MissionController.cpp)
 # Embed the exported request schema so installed clients need no protocol files.
@@ -80,6 +82,7 @@ qt_add_qml_module(ForgePilotClient URI ForgePilot VERSION 1.0 QML_FILES Main.qml
     ui/components/Theme.js ui/components/DarkPalette.qml ui/components/ActionButton.qml ui/components/AppTextField.qml ui/components/AppTextArea.qml ui/components/AppComboBox.qml ui/components/AppScrollBar.qml ui/components/AppScrollView.qml ui/components/TextMenu.qml ui/components/NavigationTab.qml ui/chat/MemoryDialog.qml
     ui/missions/MissionForm.qml ui/missions/MissionHistory.qml
     ui/missions/WorkflowPage.qml ui/missions/WorkflowGraph.qml ui/missions/WorkflowDetails.qml ui/missions/WorkflowUi.js
+    ui/missions/CodeChangeReader.qml
     ui/missions/SkillDraftPanel.qml ui/missions/SkillDraftEditor.qml
     ui/missions/ActivityTimeline.qml ui/missions/ApprovalPanel.qml ui/missions/DeliveryPanel.qml
     ui/missions/StateNotice.qml ui/missions/WorkbenchUi.js

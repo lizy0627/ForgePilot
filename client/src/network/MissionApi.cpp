@@ -4,6 +4,14 @@
 #include "Protocol.h"
 #include <QTimer>
 
+namespace {
+QJsonObject changeScope(const QString &nodeId, int attempt)
+{
+    if (nodeId.isEmpty()) return {{"scope", "task"}};
+    return {{"scope", "node"}, {"node_id", nodeId}, {"attempt", attempt}};
+}
+}
+
 quint64 MissionApi::previewMission(const MissionDraft &draft)
 {
     return previewRequest(draft.previewRequest());
@@ -52,6 +60,18 @@ quint64 MissionApi::getMissionScopeExpansion(const QString &id) { return sendMis
 quint64 MissionApi::getMissionArtifacts(const QString &id) { return sendMission("mission.artifacts", id); }
 quint64 MissionApi::getMissionArtifact(const QString &id, const QString &artifactId) { return sendMission("mission.artifact", id, {{"artifact_id", artifactId}}); }
 quint64 MissionApi::getMissionDiff(const QString &id) { return sendMission("mission.diff", id); }
+quint64 MissionApi::getChangeFiles(const QString &id, const QString &node, int attempt)
+{
+    return sendMission("mission.changes", id, changeScope(node, attempt));
+}
+quint64 MissionApi::getChangeFile(const QString &id, const QString &node, int attempt,
+                                  const QString &path, const QString &comparisonId)
+{
+    auto query = changeScope(node, attempt);
+    query.insert("path", path);
+    query.insert("comparison_id", comparisonId);
+    return sendMission("mission.changes/file", id, query);
+}
 quint64 MissionApi::getMissionValidation(const QString &id) { return sendMission("mission.validation", id); }
 quint64 MissionApi::cancelMission(const QString &id, qint64 revision) { return sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
 quint64 MissionApi::retryMission(const QString &id, qint64 revision, const QString &nodeId) {
@@ -92,7 +112,7 @@ quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJso
     const auto serial = ++m_next;
     QString path = id.isEmpty() ? QString{} : '/' + id;
     const auto action = op.mid(8);
-    const bool readOnly = QSet<QString>{"get", "list", "graph", "skills", "scope-expansion", "artifacts", "artifact", "diff", "validation"}.contains(action);
+    const bool readOnly = QSet<QString>{"get", "list", "graph", "skills", "scope-expansion", "artifacts", "artifact", "diff", "validation", "changes", "changes/file"}.contains(action);
     if (action == "discard_preview") path += "/previews/" + body.value("preview_token").toString();
     else if (action == "approve") path += "/approvals";
     else if (action == "artifact") path += "/artifacts/" + body.value("artifact_id").toString();
@@ -100,12 +120,13 @@ quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJso
     const auto &base = backend.isEmpty() ? m_base : backend;
     auto url = action == "recommendations" ? base.resolved(QUrl("/api/v2/skills/recommendations"))
                                            : MissionProtocol::endpoint(base, path);
-    if (action == "list") {
-        QStringList query{"limit=20"};
-        for (const auto &key : {"before", "repository_path", "status"}) {
-            const auto value = body.value(key).toString();
+    if (action == "list" || action == "changes" || action == "changes/file") {
+        QStringList query;
+        if (action == "list") query.append("limit=20");
+        for (auto it = body.begin(); it != body.end(); ++it) {
+            const auto value = it.value().toVariant().toString();
             if (!value.isEmpty())
-                query.append(QString::fromLatin1(key) + '=' + QString::fromLatin1(QUrl::toPercentEncoding(value)));
+                query.append(it.key() + '=' + QString::fromLatin1(QUrl::toPercentEncoding(value)));
         }
         url.setQuery(query.join('&'), QUrl::StrictMode);
     }
@@ -126,6 +147,11 @@ quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJso
             else if (response.invalidJson || !MissionProtocol::validResponse(op, id, response.body)
                 || ((action == "recommendations" || action == "skills") && status != 200)
                 || ((action == "create" || action == "approve" || action == "retry" || action == "resume") && status != 202)
+                || (action == "changes" && (response.body.value("scope") != body.value("scope")
+                    || response.body.value("node_id").toString() != body.value("node_id").toString()
+                    || response.body.value("attempt").toInteger() != body.value("attempt").toInteger()))
+                || (action == "changes/file" && (response.body.value("path") != body.value("path")
+                    || response.body.value("comparison_id") != body.value("comparison_id")))
                 || (action == "artifact" && response.body.value("artifact_id") != body.value("artifact_id"))) code = "invalid_response";
             if (!code.isEmpty()) {
                 const bool creationDetail = (action == "preview" || action == "create")

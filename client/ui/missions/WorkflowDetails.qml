@@ -26,10 +26,12 @@ Item {
     readonly property bool approvalNode: node.pendingAction === "execution"
         || (node.status !== "awaiting_human" && nodeId === "execution_approval")
     readonly property bool deliveryNode: nodeId === "delivery_bundle" || node.nodeType === "delivery"
+    readonly property bool writerNode: nodeId === "implementer" || /^repair_\d+$/.test(nodeId)
     readonly property bool pausedNode: mission.status === "awaiting_human" && node.status === "awaiting_human"
         && !approvalNode && node.nodeType !== "human_gate"
     readonly property bool plainPause: pausedNode && !scopePanel.structured
     signal closeRequested()
+    signal openChanges(string nodeId, int attempt)
     signal cancelRequested()
     implicitWidth: 420
     implicitHeight: 640
@@ -255,6 +257,15 @@ Item {
                         : root.visual.needsRepair ? root.visual.description + (root.result.decision_summary ? "\n" + root.result.decision_summary : "")
                         : root.result.decision_summary || Flow.nodeDescription(root.node)
                     maximumHeight: 150
+                }
+                Controls.ActionButton {
+                    objectName: "workflowNodeOpenChanges"
+                    visible: root.writerNode || root.deliveryNode
+                    enabled: root.deliveryNode || root.node.attempt > 0
+                    text: root.deliveryNode ? "查看任务累计代码变更" : "查看本轮代码变更"
+                    icon.source: Theme.icon("document")
+                    onClicked: root.openChanges(root.deliveryNode ? "" : root.nodeId,
+                                                root.deliveryNode ? 0 : root.node.attempt)
                 }
                 Label {
                     objectName: "workflowPauseGuidance"; visible: root.plainPause
@@ -567,7 +578,6 @@ Item {
                                 value: root.text(artifactPanel.file.path) + "\n变更：" + root.text(artifactPanel.file.change_type)
                                     + "\n对应步骤：" + root.list(artifactPanel.file.plan_step_ids) + "\n对应验收：" + root.list(artifactPanel.file.acceptance_criteria_ids)
                             }
-                            PagedText { objectName: "workflowNodeDiff"; Layout.fillWidth: true; heading: "文件差异"; value: artifactPanel.file.unified_diff || "" }
                         }
                         ColumnLayout {
                             visible: artifactPanel.commands.length > 0; Layout.fillWidth: true; spacing: Theme.spaceSm

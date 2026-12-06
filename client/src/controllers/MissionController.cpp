@@ -6,7 +6,7 @@
 #include <QSignalBlocker>
 #include <algorithm>
 
-MissionController::MissionController(QObject *parent) : QObject(parent), m_loader(&m_api), m_approval(&m_api), m_delivery(&m_api)
+MissionController::MissionController(QObject *parent) : QObject(parent), m_loader(&m_api), m_changeReview(&m_api), m_approval(&m_api), m_delivery(&m_api)
 {
     m_skillDrafts.setContext(baseUrl(), m_task);
     const auto updateSkillDraftContext = [this] { m_skillDrafts.setContext(baseUrl(), m_task); };
@@ -284,6 +284,8 @@ void MissionController::clearSelection()
     m_synchronized = false; m_streamSelected = false;
     m_updatingAvailability = false;
     m_task.clear(); m_snapshot = {}; m_recovery = {};
+    m_changeReview.setTask({});
+    if (!current()) return;
     m_missionSkillsRequest = 0; m_missionSkills = {}; m_missionSkillsError.clear();
     m_sse.forgetTask();
     if (!current()) return;
@@ -315,7 +317,9 @@ void MissionController::selectMission(const QString &taskId)
     clearSelection();
     if (!guard || m_generation != nextGeneration) return;
     const auto current = continuation();
-    m_task = taskId; m_loader.selectTask(taskId); emit missionChanged();
+    m_task = taskId; m_loader.selectTask(taskId); m_changeReview.setTask(taskId);
+    if (!current()) return;
+    emit missionChanged();
     if (current()) refresh();
 }
 void MissionController::releaseCreationPreview()
@@ -606,6 +610,8 @@ void MissionController::received(quint64 request, const QString &task, const QJs
         if (!current()) return;
         m_mutation = 0; m_task = body.value("task_id").toString();
         m_loader.selectTask(m_task);
+        m_changeReview.setTask(m_task);
+        if (!current()) return;
         emit missionCreated();
         if (!current()) return;
         refreshMissions();
@@ -639,6 +645,8 @@ void MissionController::commitSnapshot(const MissionSnapshot &snapshot)
     m_evidence.setSnapshot(snapshot.artifacts);
     if (!current()) return;
     m_diff.setSnapshot(snapshot.diff);
+    if (!current()) return;
+    m_changeReview.refresh(snapshot.graph.value("nodes").toArray());
     if (!current()) return;
     m_validation.setSnapshot(snapshot.validation);
     if (!current()) return;

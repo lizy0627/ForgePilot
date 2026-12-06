@@ -9,6 +9,7 @@
 #include "models/ArtifactModel.h"
 #include "models/EvidenceModel.h"
 #include "models/DiffModel.h"
+#include "models/ChangeLines.h"
 #include "models/ValidationModel.h"
 #include "network/MissionProtocol.h"
 
@@ -76,11 +77,32 @@ private slots:
     void malformedAndLateSnapshotsAreAtomic();
     void evidenceKeepsBundleIdentity();
     void diffUsesCumulativeChangeSet();
+    void newlineChangesKeepRealLineNumbers();
     void validationCommandsAndEmptyReport();
     void backendArtifactsMatchModels();
     void signalsMayDestroyModels();
     void reentrantMissionSwitchSerializesModelChanges();
 };
+
+void WorkbenchModelTests::newlineChangesKeepRealLineNumbers()
+{
+    ChangeLines lines;
+    QAbstractItemModelTester tester(&lines, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    lines.setTexts("a\r\n\r\nb", "a\r\n\r\nb\r\n");
+    QCOMPARE(lines.count(), 3);
+    QCOMPARE(lines.changeStarts(), QList<int>{2});
+    const auto roles = lines.roleNames();
+    const auto last = lines.index(2);
+    QCOMPARE(last.data(roles.key("oldText")).toString(), "b");
+    QCOMPARE(last.data(roles.key("newNumber")).toInt(), 3);
+    QVERIFY(last.data(roles.key("oldChanged")).toBool());
+    QVERIFY(last.data(roles.key("newChanged")).toBool());
+
+    lines.setTexts("\n", {});
+    QCOMPARE(lines.count(), 1);
+    QCOMPARE(lines.index(0).data(roles.key("oldNumber")).toInt(), 1);
+    QCOMPARE(lines.index(0).data(roles.key("newNumber")).toInt(), 0);
+}
 
 void WorkbenchModelTests::missionRowsPreserveRevisionAndNotify()
 {

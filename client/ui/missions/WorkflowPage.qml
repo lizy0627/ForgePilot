@@ -29,6 +29,7 @@ Item {
     property var nodeArtifacts: []
     property var selectedNode: ({})
     readonly property bool hasTask: !!mission.taskId
+    readonly property bool readingChanges: mission.changeReview.active
     readonly property bool demandCollapsed: hasTask && !taskCenterExpanded
     readonly property string indexRepositoryPath: demandCollapsed ? (mission.snapshot.repository_path || "") : taskCenter.draftRepositoryPath
     readonly property bool compactHistory: width < 1080
@@ -97,7 +98,7 @@ Item {
         nodeRecords = Flow.nodes(mission.graph)
         var nextStages = Flow.buildStages(mission.graph, mission.artifacts)
         if (JSON.stringify(stages) !== JSON.stringify(nextStages)) stages = nextStages
-        if (!selectionPinned || !nodeRecords.some(function(n) { return n.nodeId === selectedNodeId }))
+        if ((!selectionPinned && !readingChanges) || !nodeRecords.some(function(n) { return n.nodeId === selectedNodeId }))
             selectedNodeId = Flow.activeNodeId(mission.graph)
         updateDetails()
         viewRevision = mission.graph.revision
@@ -119,6 +120,11 @@ Item {
     function closeDetails() {
         detailsVisible = false
         Qt.callLater(function() { graph.focusNode(root.selectedNodeId) })
+    }
+    function closeChanges() {
+        mission.changeReview.close()
+        if (detailsVisible) detailView.focusHeader()
+        else changesButton.forceActiveFocus(Qt.OtherFocusReason)
     }
     function followProgress() {
         selectionPinned = false
@@ -215,6 +221,7 @@ Item {
     }
     ColumnLayout {
         id: workspace
+        visible: !root.readingChanges
         anchors.fill: parent
         anchors.leftMargin: root.historyVisible && !root.compactHistory ? historyPanel.width : 0
         spacing: 0
@@ -404,6 +411,15 @@ Item {
                         font.pixelSize: Theme.fontSizeSm
                     }
                     Controls.ActionButton {
+                        id: changesButton
+                        objectName: "workflowOpenChanges"
+                        readonly property int fileCount: root.mission.changeReview.taskChangeCount
+                        text: fileCount < 0 ? "代码变更" : "代码变更 · " + fileCount
+                        icon.source: Theme.icon("document")
+                        Accessible.name: fileCount < 0 ? text : "查看任务累计代码变更，" + fileCount + " 个文件"
+                        onClicked: root.mission.changeReview.open("", 0)
+                    }
+                    Controls.ActionButton {
                         text: "活动"; icon.source: Theme.icon("history"); flat: true
                         Accessible.name: "查看活动时间线"
                         onClicked: activityDialog.open()
@@ -436,15 +452,29 @@ Item {
                     recoveryAvailable: root.currentView && !root.terminalTask && (root.selectedNodeId === root.attentionNodeId
                         ? root.previewRecovery : (root.selectedNode.actions || []).indexOf("resume") >= 0)
                     onCloseRequested: root.closeDetails()
+                    onOpenChanges: function(nodeId, attempt) { root.mission.changeReview.open(nodeId, attempt) }
                     onCancelRequested: cancelDialog.open()
                 }
             }
         }
     }
+    Loader {
+        active: root.readingChanges
+        anchors.fill: workspace
+        focus: active
+        sourceComponent: CodeChangeReader {
+            mission: root.mission
+            onClosed: root.closeChanges()
+        }
+    }
     Shortcut {
         sequence: "Escape"
-        enabled: root.visible && root.hasTask && (root.detailsVisible || root.taskCenterExpanded)
-        onActivated: { if (root.detailsVisible) root.closeDetails(); else root.taskCenterExpanded = false }
+        enabled: root.visible && root.hasTask && (root.readingChanges || root.detailsVisible || root.taskCenterExpanded)
+        onActivated: {
+            if (root.readingChanges) root.closeChanges()
+            else if (root.detailsVisible) root.closeDetails()
+            else root.taskCenterExpanded = false
+        }
     }
     SkillDraftPanel {
         id: draftPanel; mission: root.mission

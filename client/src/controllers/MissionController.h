@@ -3,6 +3,7 @@
 #include "network/BuildRepairClient.h"
 #include "network/SseClient.h"
 #include "ApprovalController.h"
+#include "ChangeReview.h"
 #include "DeliveryController.h"
 #include "MissionSnapshotLoader.h"
 #include "models/MissionListModel.h"
@@ -58,6 +59,7 @@ class MissionController : public QObject {
     Q_PROPERTY(ArtifactModel* artifacts READ artifacts CONSTANT)
     Q_PROPERTY(EvidenceModel* evidence READ evidence CONSTANT)
     Q_PROPERTY(DiffModel* diff READ diff CONSTANT)
+    Q_PROPERTY(ChangeReview* changeReview READ changeReview CONSTANT)
     Q_PROPERTY(ValidationModel* validation READ validation CONSTANT)
     Q_PROPERTY(ApprovalController* approval READ approval CONSTANT)
     Q_PROPERTY(DeliveryController* delivery READ delivery CONSTANT)
@@ -106,6 +108,7 @@ public:
     ArtifactModel *artifacts() { return &m_artifacts; }
     EvidenceModel *evidence() { return &m_evidence; }
     DiffModel *diff() { return &m_diff; }
+    ChangeReview *changeReview() { return &m_changeReview; }
     ValidationModel *validation() { return &m_validation; }
     ApprovalController *approval() { return &m_approval; }
     DeliveryController *delivery() { return &m_delivery; }
@@ -184,6 +187,7 @@ private:
     ArtifactModel m_artifacts;
     EvidenceModel m_evidence;
     DiffModel m_diff;
+    ChangeReview m_changeReview;
     ValidationModel m_validation;
     ApprovalController m_approval;
     DeliveryController m_delivery;

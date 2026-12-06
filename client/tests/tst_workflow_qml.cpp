@@ -106,6 +106,20 @@ QJsonObject nodeResult(const QJsonArray &artifacts, const QString &route = {})
         {"metrics", QJsonObject{{"duration_ms", 12}, {"model_calls", 1}, {"tool_calls", 2}, {"total_tokens", 30}}}};
 }
 
+QJsonObject reviewDetail(const QString &path, const QString &before, const QString &after)
+{
+    auto version = [](const QString &text) {
+        QJsonValue hash, body;
+        if (!text.isNull()) {
+            hash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
+            body = text;
+        }
+        return QJsonObject{{"exists", !text.isNull()}, {"sha256", hash}, {"text", body}};
+    };
+    return {{"path", path}, {"change_type", before.isNull() ? "added" : after.isNull() ? "deleted" : "modified"},
+        {"before", version(before)}, {"after", version(after)}, {"availability", "full"}, {"unified_diff", QJsonValue::Null}};
+}
+
 // Real HTTP, MissionController, GraphModel and ArtifactModel projections are used.
 // Only the backend is a deterministic local fixture; no model or Git command runs.
 struct Fixture {
@@ -117,6 +131,8 @@ struct Fixture {
     QList<QJsonObject> creates, approvals, deliveries;
     int previewCount = 0;
     Request pendingConfirmation;
+    QJsonArray reviewDetails{reviewDetail("src/window.cpp", "old", "new")};
+    QString reviewVersion = QString(64, 'a');
     std::function<bool(const Request &)> intercept;
 
     Fixture()
@@ -207,6 +223,7 @@ struct Fixture {
                 Source::stream(request, ": fixture ready\n\n", false);
             } else if (request.path.endsWith("/graph")) Source::json(request, graph());
             else if (request.path.endsWith("/artifacts")) Source::json(request, artifacts);
+            else if (request.path.contains("/changes")) serveReview(request);
             else if (request.path.endsWith("/diff")) {
                 QJsonArray changes;
                 for (const auto &a : artifacts.value("items").toArray())
@@ -230,6 +247,48 @@ struct Fixture {
                     {"token", QString(64, 'f')}, {"mode", "preview"}, {"validated", true}, {"target_clean", true}}}});
             } else Source::json(request, mission);
         };
+    }
+
+    void serveReview(const Request &request) const
+    {
+        const auto url = QUrl::fromEncoded(request.path);
+        const QUrlQuery query(url);
+        if (url.path().endsWith("/changes/file")) {
+            QCOMPARE(query.queryItemValue("comparison_id"), reviewVersion);
+            for (const auto value : reviewDetails) {
+                auto detail = value.toObject();
+                if (detail.value("path") == query.queryItemValue("path", QUrl::FullyDecoded)) {
+                    detail["comparison_id"] = reviewVersion;
+                    Source::json(request, detail);
+                    return;
+                }
+            }
+            QFAIL(qPrintable("Requested a file outside the file list: " + url.toString()));
+        }
+        QJsonArray files;
+        for (const auto value : reviewDetails) {
+            const auto detail = value.toObject();
+            files.append(QJsonObject{{"path", detail.value("path")}, {"change_type", detail.value("change_type")},
+                {"before_sha256", detail.value("before").toObject().value("sha256")},
+                {"after_sha256", detail.value("after").toObject().value("sha256")}});
+        }
+        const auto scope = query.queryItemValue("scope");
+        const bool node = scope == "node";
+        Source::json(request, {{"files", files}, {"task_id", MissionId}, {"comparison_id", reviewVersion}, {"scope", scope},
+            {"node_id", node ? QJsonValue(query.queryItemValue("node_id")) : QJsonValue::Null},
+            {"attempt", node ? QJsonValue(query.queryItemValue("attempt").toInt()) : QJsonValue::Null}});
+    }
+
+    void sendEvent(const QString &kind, const QString &node, const QJsonObject &data = {})
+    {
+        const QJsonObject event{{"event_id", MissionId + ':' + QString::number(revision())}, {"task_id", MissionId},
+            {"task_revision", revision()}, {"timestamp", "2026-11-16T00:00:00Z"}, {"event_type", kind},
+            {"node_id", node}, {"actor", "fixture"}, {"data", data}};
+        const auto frame = "id: " + event.value("event_id").toString().toUtf8() + "\nevent: " + kind.toUtf8() + "\ndata: "
+            + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
+        QVERIFY(!streams.isEmpty() && streams.last().socket);
+        streams.last().socket->write(frame);
+        streams.last().socket->flush();
     }
 
     qint64 revision() const { return mission.value("current_revision").toInteger(); }
@@ -942,21 +1001,14 @@ private slots:
     void productionWorkflowLatencyProfile()
     {
         Fixture fixture;
-        // A realistic large immutable ChangeSet stays open while other nodes advance.
-        const QString largeDiff = QString("+ local offline large diff payload 0123456789\n").repeated(20000);
-        auto artifacts = fixture.artifacts.value("items").toArray();
-        for (int i = 0; i < artifacts.size(); ++i) {
-            auto artifact = artifacts[i].toObject();
-            if (artifact.value("artifact_type") != "ChangeSet") continue;
-            auto content = artifact.value("content").toObject();
-            auto files = content.value("files").toArray();
-            auto file = files.first().toObject(); file["unified_diff"] = largeDiff;
-            files[0] = file; content["files"] = files; artifact["content"] = content;
-            artifact["content_sha256"] = QString::fromLatin1(QCryptographicHash::hash(
-                QJsonDocument(content).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
-            artifacts[i] = artifact;
-        }
-        fixture.artifacts["items"] = artifacts;
+        QStringList before;
+        for (int i = 1; i <= 20000; ++i)
+            before.append(QString("    processLine(%1);").arg(i));
+        QStringList after = before;
+        after[999] = "    processFirstChange();";
+        before[1000] = after[1000] = "    // " + QString(180, 'x');
+        after[17999] = "    processSecondChange();";
+        fixture.reviewDetails = {reviewDetail("src/window.cpp", before.join('\n'), after.join('\n'))};
         fixture.setPhase("running", "reviewer_0");
         Ui ui(fixture);
         QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
@@ -968,9 +1020,6 @@ private slots:
         QVERIFY(ui.expandStage("implementation"));
         QVERIFY(ui.expandStage("verification"));
         QVERIFY(ui.chooseNode("implementer"));
-        QTRY_VERIFY(ui.find("workflowNodeDiff"));
-        auto *diff = ui.find("workflowNodeDiff");
-        QCOMPARE(diff->property("value").toString(), largeDiff);
         auto rawClick = [&](QQuickItem *item) {
             if (!item || !item->isVisible() || !item->isEnabled()) return false;
             QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier,
@@ -1002,15 +1051,58 @@ private slots:
             timer.start(); QVERIFY(rawClick(button));
             QCOMPARE(page->property("selectedNodeId").toString(), node); QVERIFY(render()); nodes.append(measure(timer));
         }
-        diff = ui.find("workflowNodeDiff"); QVERIFY(diff);
+        QVERIFY(ui.click("workflowNodeOpenChanges"));
+        QQuickItem *rows = nullptr;
+        QTRY_VERIFY((rows = ui.find("changeReaderRows")) && rows->property("count").toInt() == 20000);
+        ui.window->resize(860, 640);
+        QVERIFY(render());
+        auto visibleLine = [&](const QString &code) {
+            auto *cell = ui.find("changeReaderNewCell", "code", code);
+            if (!cell || !cell->isVisible()) return false;
+            const qreal top = cell->mapToItem(rows, QPointF()).y();
+            return top >= -1 && top + cell->height() <= rows->height() + 1;
+        };
+        QTRY_VERIFY(visibleLine("    processFirstChange();"));
+        QVERIFY(ui.capture("workflow-code-changes-narrow"));
+        auto *bar = ui.find("changeReaderNewHorizontal");
+        QVERIFY(bar && bar->isVisible());
+        QVERIFY(bar->property("size").toReal() < 0.8);
+        QVERIFY(bar->setProperty("position", 0.2));
+        auto *longLine = ui.find("changeReaderNewCell", "code", after[1000]);
+        QVERIFY(longLine && longLine->property("offset").toReal() > 0);
+        QVERIFY(bar->setProperty("position", 0));
         for (int i = 0; i < 20; ++i) {
-            auto *button = ui.find("workflowNextOutput", {}, {}, diff); QVERIFY(button); ui.reveal(button);
-            const auto offset = diff->property("offset").toInt();
-            timer.start(); QVERIFY(rawClick(button));
-            QCOMPARE(diff->property("offset").toInt(), offset + 12000); QVERIFY(render()); pages.append(measure(timer));
+            auto *jump = ui.find(i % 2 ? "changeReaderPrevious" : "changeReaderNext");
+            QVERIFY(jump);
+            timer.start(); QVERIFY(rawClick(jump));
+            QVERIFY(render()); pages.append(measure(timer));
+            const QString expected = i % 2 ? "    processFirstChange();" : "    processSecondChange();";
+            QTRY_VERIFY(visibleLine(expected));
         }
-        const auto retainedOffset = diff->property("offset").toInt();
-        QPointer<QQuickItem> retainedDiff(diff);
+        // A 20,000-line comparison creates delegates only around the viewport.
+        auto *content = qobject_cast<QQuickItem *>(rows->property("contentItem").value<QObject *>());
+        QVERIFY(content);
+        QVERIFY(content->childItems().size() < 300);
+        QVERIFY(rows->setProperty("contentY", 0));
+        QTRY_VERIFY(visibleLine(before.first()));
+        QVERIFY(rows->setProperty("contentY", rows->property("contentHeight").toReal() - rows->height()));
+        QTRY_VERIFY(visibleLine(before.last()));
+        const auto retainedOffset = rows->property("contentY").toReal();
+        QPointer<QQuickItem> retainedRows(rows);
+        auto otherMission = fixture.mission;
+        otherMission["task_id"] = B;
+        otherMission["last_event_id"] = B + ":8";
+        fixture.intercept = [&](const Request &request) {
+            if (!request.path.startsWith("/api/v2/missions?")) return false;
+            Source::json(request, {{"items", QJsonArray{otherMission, fixture.mission}}, {"total", 2},
+                {"next_cursor", QJsonValue::Null}});
+            return true;
+        };
+        ui.missions.refreshMissions();
+        QTRY_COMPARE(ui.missions.missions()->count(), 2);
+        QCOMPARE(ui.missions.taskId(), MissionId);
+        QCOMPARE(ui.find("changeReaderRows"), retainedRows.data());
+        QCOMPARE(rows->property("contentY").toReal(), retainedOffset);
         for (int i = 0; i < 20; ++i) {
             timer.start(); QVERIFY(QMetaObject::invokeMethod(page, "refreshView"));
             refreshes.append(measure(timer));
@@ -1019,20 +1111,16 @@ private slots:
             const auto revision = 9 + i;
             fixture.setPhase("running", i % 2 ? "validation_1" : "repair_1", revision);
             QTRY_VERIFY(!fixture.streams.isEmpty() && fixture.streams.last().socket);
-            const QJsonObject event{{"event_id", MissionId + ':' + QString::number(revision)}, {"task_id", MissionId},
-                {"task_revision", revision}, {"timestamp", "2026-11-16T00:00:00Z"}, {"event_type", "node.completed"},
-                {"node_id", "reviewer_0"}, {"actor", "fixture"}, {"data", QJsonObject{}}};
-            const auto frame = "id: " + event.value("event_id").toString().toUtf8() + "\nevent: node.completed\ndata: "
-                + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
             const auto requestStart = fixture.source.requests.size();
-            timer.start(); fixture.streams.last().socket->write(frame); fixture.streams.last().socket->flush();
+            timer.start(); fixture.sendEvent("node.completed", "reviewer_0");
             QVERIFY(QTest::qWaitFor([&] { return ui.missions.revision() == revision && ui.missions.synchronized(); }, 10000));
             QVERIFY(render()); updates.append(measure(timer));
             // Each update reads the graph and artifacts between the two Mission reads.
             int detailReads = 0;
             for (int r = requestStart; r < fixture.source.requests.size(); ++r)
                 if (fixture.source.requests[r].method == "GET"
-                        && fixture.source.requests[r].path.startsWith("/api/v2/missions/")) ++detailReads;
+                        && fixture.source.requests[r].path.startsWith("/api/v2/missions/")
+                        && !fixture.source.requests[r].path.contains("/changes?")) ++detailReads;
             QCOMPARE(detailReads, 4);
             const auto records = page->property("nodeRecords").value<QJSValue>().toVariant().toList();
             bool activeVisible = false;
@@ -1042,15 +1130,15 @@ private slots:
                         && node.value("status") == "running") activeVisible = true;
             }
             QVERIFY(activeVisible);
-            QVERIFY(retainedDiff); QCOMPARE(ui.find("workflowNodeDiff"), retainedDiff.data());
-            QCOMPARE(retainedDiff->property("offset").toInt(), retainedOffset);
+            QVERIFY(retainedRows); QCOMPARE(ui.find("changeReaderRows"), retainedRows.data());
+            QCOMPARE(rows->property("contentY").toReal(), retainedOffset);
             QCOMPARE(page->property("selectedNodeId").toString(), QString("implementer"));
         }
         record("mode_switch_to_frame", modes); record("node_selection_to_frame", nodes);
         record("long_diff_page_to_frame", pages); record("unchanged_view_refresh_cpu", refreshes);
         record("sse_to_view_frame", updates);
         results["scope"] = "Real Main.qml / production WorkflowPage, loopback HTTP/SSE fixture, offscreen software renderer; frame readback included except refresh CPU";
-        results["diff_characters"] = largeDiff.size();
+        results["file_lines"] = before.size();
         const auto outputPath = qEnvironmentVariable("FORGEPILOT_WORKFLOW_PROFILE");
         if (!outputPath.isEmpty()) {
             QVERIFY2(!QFileInfo::exists(outputPath), "Profile output already exists; choose a new evidence path");
@@ -2304,40 +2392,20 @@ print(json.dumps(result))
         QVERIFY(!page->property("selectionPinned").toBool());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
-    void unrelatedSnapshotUpdatesPreserveReaderPosition_data()
+    void unrelatedSnapshotUpdatesPreserveCommandPosition()
     {
-        QTest::addColumn<QString>("artifactType");
-        QTest::addColumn<QString>("nodeId");
-        QTest::addColumn<QString>("stageId");
-        QTest::addColumn<QString>("selectorName");
-        QTest::addColumn<QString>("selectionProperty");
-        QTest::addColumn<QString>("outputName");
-        QTest::newRow("selected-file") << QString("ChangeSet") << QString("implementer") << QString("implementation")
-            << QString("workflowFileSelect") << QString("selectedFile") << QString("workflowNodeDiff");
-        QTest::newRow("selected-command") << QString("ValidationReport") << QString("validation_0") << QString("verification")
-            << QString("workflowCommandSelect") << QString("selectedCommand") << QString("workflowNodeCommandOutput");
-    }
-    void unrelatedSnapshotUpdatesPreserveReaderPosition()
-    {
-        QFETCH(QString, artifactType); QFETCH(QString, nodeId); QFETCH(QString, stageId);
-        QFETCH(QString, selectorName); QFETCH(QString, selectionProperty); QFETCH(QString, outputName);
+        const QString nodeId = "validation_0";
         Fixture fixture;
         auto artifacts = fixture.artifacts.value("items").toArray();
         for (int i = 0; i < artifacts.size(); ++i) {
             auto artifact = artifacts[i].toObject();
-            if (artifact.value("artifact_type") != artifactType) continue;
+            if (artifact.value("artifact_type") != "ValidationReport") continue;
             auto content = artifact.value("content").toObject();
-            const auto entriesKey = artifactType == "ChangeSet" ? "files" : "commands";
-            auto entries = content.value(entriesKey).toArray();
+            auto entries = content.value("commands").toArray();
             auto second = entries.first().toObject();
-            if (artifactType == "ChangeSet") {
-                second["path"] = "src/worker.cpp";
-                second["unified_diff"] = QString("+ reader position fixture\n").repeated(1500);
-            } else {
-                second["command_summary"] = "ctest --output-on-failure";
-                second["output_summary"] = QString("reader position fixture\n").repeated(1500);
-            }
-            entries.append(second); content[entriesKey] = entries;
+            second["command_summary"] = "ctest --output-on-failure";
+            second["output_summary"] = QString("reader position fixture\n").repeated(1500);
+            entries.append(second); content["commands"] = entries;
             artifact["content"] = content; artifacts[i] = artifact;
         }
         fixture.artifacts["items"] = artifacts;
@@ -2347,19 +2415,19 @@ print(json.dumps(result))
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionId);
         QTRY_VERIFY(ui.missions.synchronized());
-        QTRY_VERIFY(ui.find("workflowStage", "stageId", stageId));
-        QVERIFY(ui.expandStage(stageId));
+        QTRY_VERIFY(ui.find("workflowStage", "stageId", "verification"));
+        QVERIFY(ui.expandStage("verification"));
         QTRY_VERIFY(ui.find("workflowNode", "nodeId", nodeId));
         QVERIFY(ui.chooseNode(nodeId));
         QPointer<QQuickItem> panel = ui.find("workflowArtifactPanel"); QVERIFY(panel);
-        QPointer<QQuickItem> selector = ui.find(selectorName); QVERIFY(selector);
+        QPointer<QQuickItem> selector = ui.find("workflowCommandSelect"); QVERIFY(selector);
         QTRY_COMPARE(selector->property("count").toInt(), 2);
         QVERIFY(ui.click(selector));
         QTest::keyClick(ui.window, Qt::Key_End);
         QTest::keyClick(ui.window, Qt::Key_Return);
-        QTRY_COMPARE(panel->property(selectionProperty.toUtf8()).toInt(), 1);
+        QTRY_COMPARE(panel->property("selectedCommand").toInt(), 1);
         QCOMPARE(selector->property("currentIndex").toInt(), 1);
-        QPointer<QQuickItem> output = ui.find(outputName); QVERIFY(output);
+        QPointer<QQuickItem> output = ui.find("workflowNodeCommandOutput"); QVERIFY(output);
         const QString fullOutput = output->property("value").toString();
         auto *pageText = ui.find("workflowPagedOutput", {}, {}, output);
         QVERIFY(pageText);
@@ -2402,11 +2470,126 @@ print(json.dumps(result))
             QCOMPARE(ui.find("workflowArtifactPanel"), panel.data());
             QCOMPARE(page->property("selectedNodeId").toString(), nodeId);
             QVERIFY(page->property("selectionPinned").toBool());
-            QCOMPARE(panel->property(selectionProperty.toUtf8()).toInt(), 1);
+            QCOMPARE(panel->property("selectedCommand").toInt(), 1);
             QCOMPARE(selector->property("currentIndex").toInt(), 1);
             QCOMPARE(output->property("offset").toInt(), offset);
             QCOMPARE(viewport->property("contentY").toReal(), 160.0);
         }
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+    void historyOpensFullFilesAndIgnoresLateFileResponse()
+    {
+        Fixture fixture;
+        fixture.setPhase("succeeded", "");
+        fixture.creates.append(QJsonObject{}); // Make this terminal Mission appear in task history.
+        const QString path = "src/window.cpp";
+        const QStringList before{"void Window::refresh() {", "    readLegacy();", "    retry();", "",
+                                 "    updateStatus();", "    renderLegacy();", "}"};
+        const QStringList after{"void Window::refresh() {", "    readCurrent();", "", "    updateStatus();",
+                                "    renderCurrent();", "    notifyReady();", "}"};
+        auto patch = reviewDetail("src/history.cpp", "old", "new");
+        auto unavailable = patch.value("before").toObject();
+        unavailable["text"] = QJsonValue::Null;
+        patch["before"] = unavailable;
+        patch["availability"] = "historical_patch_only";
+        patch["unified_diff"] = "@@ -1 +1 @@\n-old\n+new";
+        fixture.reviewDetails = {reviewDetail(path, before.join('\n') + '\n', after.join('\n') + '\n'),
+            reviewDetail("src/new.cpp", {}, "    init();\n"), reviewDetail("src/empty.cpp", {}, QStringLiteral("")), patch};
+        Request late;
+        fixture.intercept = [&](const Request &r) {
+            if (!r.path.contains("/changes/file?") || QUrlQuery(QUrl::fromEncoded(r.path)).queryItemValue("path", QUrl::FullyDecoded) != "src/new.cpp"
+                    || !late.path.isEmpty()) return false;
+            late = r;
+            return true;
+        };
+        Ui ui(fixture);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        QTRY_VERIFY(ui.find("missionTaskRow", "taskId", MissionId));
+        QVERIFY(ui.click(ui.find("missionTaskRow", "taskId", MissionId)));
+        QTRY_VERIFY(ui.missions.synchronized());
+        QTRY_VERIFY(showsText(ui.find("workflowOpenChanges"), "4"));
+        QVERIFY(ui.click("workflowOpenChanges"));
+        QQuickItem *rows = nullptr;
+        QTRY_VERIFY((rows = ui.find("changeReaderRows")) && rows->property("count").toInt() == 8);
+        const auto cell = [&](int index, bool old) -> QQuickItem * {
+            auto *row = ui.find("changeReaderRow", "index", QString::number(index));
+            return row ? ui.find(old ? "changeReaderOldCell" : "changeReaderNewCell", {}, {}, row) : nullptr;
+        };
+        auto verify = [&](int index, bool old, int number, const QString &code, const QString &marker) {
+            auto *item = cell(index, old); QVERIFY(item);
+            QCOMPARE(item->property("lineNumber").toInt(), number);
+            QCOMPARE(item->property("code").toString(), code);
+            QCOMPARE(item->property("marker").toString().trimmed(), marker);
+            if (!marker.isEmpty()) {
+                const auto fill = item->property("color").value<QColor>();
+                QVERIFY(fill.alpha() > 0);
+                QVERIFY(old ? fill.red() > fill.green() : fill.green() > fill.red());
+            }
+        };
+        verify(0, true, 1, before[0], ""); verify(0, false, 1, after[0], "");
+        verify(1, true, 2, before[1], "−"); verify(1, false, 2, after[1], "+");
+        verify(2, true, 3, before[2], "−"); verify(2, false, 0, "", "");
+        verify(4, true, 5, before[4], ""); verify(4, false, 4, after[3], "");
+        verify(6, true, 0, "", ""); verify(6, false, 6, after[5], "+");
+        verify(7, true, 7, before.last(), ""); verify(7, false, 7, after.last(), "");
+        QVERIFY(cell(1, true) && cell(1, false));
+        QVERIFY(qAbs(cell(1, true)->width() - cell(1, false)->width()) <= 1);
+        QCOMPARE(cell(1, true)->mapToScene(QPointF()).y(), cell(1, false)->mapToScene(QPointF()).y());
+        QVERIFY(ui.capture("workflow-code-changes-wide"));
+
+        const auto select = [&](const QString &file) { return ui.click(ui.find("changeReaderFile", "path", file)); };
+        QVERIFY(select("src/new.cpp"));
+        QTRY_VERIFY(!late.path.isEmpty());
+        QVERIFY(select("src/empty.cpp"));
+        QTRY_VERIFY(showsText(ui.find("workflowCodeChangeReader"), "新增空文件"));
+        fixture.serveReview(late);
+        QTest::qWait(50);
+        QVERIFY(showsText(ui.find("workflowCodeChangeReader"), "新增空文件"));
+        QVERIFY(select("src/new.cpp"));
+        QTRY_VERIFY(showsText(ui.find("workflowCodeChangeReader"), "此前不存在"));
+        QTRY_VERIFY(cell(0, false) && cell(0, false)->property("code") == "    init();");
+        verify(0, true, 0, "", ""); verify(0, false, 1, "    init();", "+");
+        QVERIFY(select("src/history.cpp"));
+        QTRY_VERIFY(showsText(ui.find("changeReaderPatch"), patch.value("unified_diff").toString()));
+        auto *reason = ui.find("changeReaderPatchReason");
+        QVERIFY(reason && reason->isVisible() && !reason->property("text").toString().isEmpty());
+        QVERIFY(ui.click("changeReaderBack"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
+    void reviewEntryUsesNodeOrTaskScope_data()
+    {
+        QTest::addColumn<QString>("node");
+        QTest::addColumn<QString>("stage");
+        QTest::addColumn<QString>("scope");
+        QTest::newRow("implementer") << QString("implementer") << QString("implementation") << QString("node");
+        QTest::newRow("repair") << QString("repair_1") << QString("verification") << QString("node");
+        QTest::newRow("delivery") << QString("delivery_bundle") << QString("delivery") << QString("task");
+    }
+    void reviewEntryUsesNodeOrTaskScope()
+    {
+        QFETCH(QString, node); QFETCH(QString, stage); QFETCH(QString, scope);
+        Fixture fixture;
+        fixture.setPhase("succeeded", "");
+        Ui ui(fixture); QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
+        QVERIFY(ui.expandStage(stage)); QVERIFY(ui.chooseNode(node));
+        QVERIFY(ui.click("workflowNodeOpenChanges"));
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        const auto detail = std::find_if(fixture.source.requests.crbegin(), fixture.source.requests.crend(),
+            [](const Request &r) { return r.path.contains("/changes/file?"); });
+        QVERIFY(detail != fixture.source.requests.crend());
+        const QUrlQuery query(QUrl::fromEncoded(detail->path));
+        QCOMPARE(query.queryItemValue("scope"), scope);
+        if (scope == "node") {
+            QCOMPARE(query.queryItemValue("node_id"), node);
+            QCOMPARE(query.queryItemValue("attempt"), QString("1"));
+        }
+        QVERIFY(ui.click("changeReaderBack"));
+        QCOMPARE(ui.find("workflowPage")->property("selectedNodeId").toString(), node);
+        QVERIFY(ui.find("workflowDetails")->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void pinnedReaderUpdatesWhenNodePublishesAnotherAttempt()
@@ -2416,8 +2599,27 @@ print(json.dumps(result))
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionId); QTRY_VERIFY(ui.missions.synchronized());
         QVERIFY(ui.expandStage("implementation")); QVERIFY(ui.chooseNode("implementer"));
-        QTRY_VERIFY(ui.find("workflowNodeDiff"));
-        QPointer<QQuickItem> previous = ui.find("workflowNodeDiff");
+        QVERIFY(ui.click("workflowNodeOpenChanges"));
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        fixture.setPhase("running", "implementer", 9);
+        fixture.reviewDetails = {reviewDetail("src/window.cpp", "old", "first write")};
+        fixture.reviewVersion = QString(64, 'd');
+        bool conflict = false;
+        fixture.intercept = [&](const Request &request) {
+            if (conflict || !request.path.contains("/changes/file?")) return false;
+            conflict = true;
+            // The next write landed after the index was read and before this file lookup.
+            fixture.reviewVersion = QString(64, 'e');
+            fixture.reviewDetails = {reviewDetail("src/window.cpp", "old", "latest write")};
+            Source::json(request, {{"error", QJsonObject{{"code", "comparison_changed"}, {"message", "Reload the index"},
+                {"task_id", MissionId}, {"details", QJsonArray{}}}}}, 409);
+            return true;
+        };
+        QTRY_VERIFY(!fixture.streams.isEmpty() && fixture.streams.last().socket);
+        fixture.sendEvent("tool.completed", "implementer", {{"tool", "write_file"}, {"operation", "write"},
+            {"success", true}, {"path", "src/window.cpp"}});
+        QTRY_VERIFY(conflict);
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "latest write"));
         auto artifacts = fixture.artifacts.value("items").toArray();
         const QString replacementId = "10000000-0000-4000-a000-000000000036";
         for (const auto &value : fixture.artifacts.value("items").toArray()) {
@@ -2434,12 +2636,24 @@ print(json.dumps(result))
         }
         fixture.artifacts["items"] = artifacts;
         fixture.setOutputs("implementer", QJsonArray{replacementId});
-        fixture.setPhase("running", "validation_1", 9); ui.missions.refresh();
-        QTRY_COMPARE(ui.missions.revision(), 9); QTRY_VERIFY(ui.missions.synchronized());
-        QTRY_VERIFY(!previous);
-        auto *output = ui.find("workflowNodeDiff"); QVERIFY(output);
-        QCOMPARE(output->property("value").toString(), QString("+ corrected next attempt\n"));
-        QCOMPARE(output->property("offset").toInt(), 0);
+        fixture.reviewDetails = {reviewDetail("src/window.cpp", "old", "corrected next attempt")};
+        fixture.reviewVersion = QString(64, 'b');
+        fixture.setPhase("running", "validation_1", 10);
+        for (int i = 0; i < fixture.nodes.size(); ++i) {
+            auto node = fixture.nodes[i].toObject();
+            if (node.value("node_id") == "implementer") {
+                node["attempt"] = 2;
+                fixture.nodes[i] = node;
+            }
+        }
+        ui.missions.refresh();
+        QTRY_COMPARE(ui.missions.revision(), 10); QTRY_VERIFY(ui.missions.synchronized());
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "corrected next attempt"));
+        const auto detail = std::find_if(fixture.source.requests.crbegin(), fixture.source.requests.crend(),
+            [](const Request &r) { return r.path.contains("/changes/file?"); });
+        QVERIFY(detail != fixture.source.requests.crend());
+        QCOMPARE(QUrlQuery(QUrl::fromEncoded(detail->path)).queryItemValue("attempt"), QString("2"));
+        QVERIFY(ui.click("changeReaderBack"));
         auto *page = ui.find("workflowPage"); QVERIFY(page);
         QCOMPARE(page->property("selectedNodeId").toString(), QString("implementer"));
         QVERIFY(page->property("selectionPinned").toBool());
