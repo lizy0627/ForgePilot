@@ -19,7 +19,8 @@ Rectangle {
     readonly property bool historical: review.availability === "historical_patch_only"
     readonly property bool taskScope: !review.nodeId
     readonly property bool hasSelection: !!review.path && !!review.availability
-    readonly property string candidateNotice: review.undoPending ? "撤销尚未完成" : review.emptyCandidate ? "" : W.candidateLabel(review.candidateStatus)
+    readonly property string candidateNotice: review.emptyCandidate ? "" : W.candidateLabel(review.candidateStatus, review.undoPending)
+    readonly property bool waitingToUndo: review.undoBusy && review.candidateStatus !== "applying"
     readonly property bool compact: width < 960
     property bool wideFiles: true
     property bool narrowFiles: false
@@ -130,6 +131,18 @@ Rectangle {
         policy: ScrollBar.AlwaysOn
         onSizeChanged: position = Math.min(position, 1 - size)
     }
+    component DecisionButton: Controls.ActionButton {
+        required property string decision
+        property bool allFiles: false
+        property string pressedVersion: ""
+        // A write can refresh the selection between pointer press and release.
+        onPressed: pressedVersion = root.review.decisionVersion(allFiles)
+        onCanceled: pressedVersion = ""
+        onClicked: {
+            root.review.decide(decision, allFiles, pressedVersion)
+            pressedVersion = ""
+        }
+    }
     Connections {
         target: root.lines
         function onModelAboutToBeReset() {
@@ -156,7 +169,7 @@ Rectangle {
             Label {
                 objectName: "changeReaderScope"
                 text: root.taskScope ? "任务累计变更" : !root.review.attempt ? "等待下一次尝试"
-                      : (root.deliveryNode ? "历史交付" : "本轮") + " · 第 " + root.review.attempt + " 次尝试"
+                      : (root.deliveryNode ? "历史交付" : "本轮") + " · 第 " + root.review.attempt + " 次尝试 · 只读"
                 Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                 font.pixelSize: Theme.fontSizeSm; color: Theme.secondary
             }
@@ -181,36 +194,36 @@ Rectangle {
             Layout.fillWidth: true; Layout.leftMargin: Theme.spaceSm; Layout.rightMargin: Theme.spaceSm
             Layout.bottomMargin: Theme.spaceSm
             spacing: Theme.spaceXs
-            Controls.ActionButton {
+            DecisionButton {
                 objectName: "changeReaderKeepFile"; text: "保留此文件"
+                decision: "keep"
                 enabled: root.review.canKeep && root.hasSelection && !root.review.selectedKept
                          && !root.review.undoPending && !root.mission.busy
-                onClicked: root.review.decide("keep", false)
             }
-            Controls.ActionButton {
+            DecisionButton {
                 objectName: "changeReaderUndoFile"; text: "撤销此文件"; danger: true
+                decision: "undo"
                 enabled: root.review.canUndo && root.hasSelection && !root.review.undoPending && !root.mission.busy
-                onClicked: root.review.decide("undo", false)
             }
-            Controls.ActionButton {
+            DecisionButton {
                 objectName: "changeReaderKeepAll"; text: "全部保留"
+                decision: "keep"; allFiles: true
                 enabled: root.review.canKeep && !root.review.undoPending && !root.mission.busy
                          && root.review.files.some(file => !file.kept)
-                onClicked: root.review.decide("keep", true)
             }
-            Controls.ActionButton {
+            DecisionButton {
                 objectName: "changeReaderUndoAll"; text: root.review.undoPending ? "继续撤销" : "全部撤销"; danger: true
+                decision: "undo"; allFiles: true
                 enabled: root.review.canUndo && !root.mission.busy
-                onClicked: root.review.decide("undo", true)
             }
         }
         RowLayout {
-            visible: root.taskScope && (!!root.review.decisionError || root.review.undoBusy || !!root.candidateNotice)
+            visible: root.taskScope && (!!root.review.decisionError || root.waitingToUndo || !!root.candidateNotice)
             Layout.fillWidth: true; Layout.leftMargin: Theme.spaceSm; Layout.rightMargin: Theme.spaceSm
             Layout.bottomMargin: Theme.spaceSm
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                text: [root.review.decisionError, root.candidateNotice, root.review.undoBusy ? "本轮执行结束后可撤销" : ""].filter(Boolean).join(" · ")
+                text: [root.review.decisionError, root.candidateNotice, root.waitingToUndo ? "本轮执行结束后可撤销" : ""].filter(Boolean).join(" · ")
                 color: root.review.decisionError ? Theme.danger : Theme.secondary
             }
             Controls.ActionButton {

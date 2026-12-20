@@ -30,6 +30,8 @@ Item {
     property var selectedNode: ({})
     readonly property bool hasTask: !!mission.taskId
     readonly property bool readingChanges: mission.changeReview.active
+    readonly property bool revisedCandidate: mission.delivery.hasRevisedCandidate
+    readonly property string candidateNotice: W.candidateLabel(mission.changeReview.candidateStatus, mission.changeReview.undoPending)
     readonly property bool demandCollapsed: hasTask && !taskCenterExpanded
     readonly property string indexRepositoryPath: demandCollapsed ? (mission.snapshot.repository_path || "") : taskCenter.draftRepositoryPath
     readonly property bool compactHistory: width < 1080
@@ -60,7 +62,7 @@ Item {
         && attentionNode.nodeType !== "human_gate" && !attentionProposal.status
     readonly property bool previewRecovery: !attentionProposal.status && ((attentionNode.actions || []).indexOf("resume") >= 0
         || (!!mission.snapshot.recovery_required && !plainPause))
-    readonly property bool needsAttention: hasTask && (mission.status === "awaiting_human" || mission.status === "interrupted"
+    readonly property bool needsAttention: hasTask && !revisedCandidate && (mission.status === "awaiting_human" || mission.status === "interrupted"
         || mission.status === "failed" || mission.snapshot.recovery_required || nodeRecords.some(function(n) { return ["retryable", "interrupted", "failed"].indexOf(n.status) >= 0 }))
     function fallbackText(reasons) {
         var labels = {embedding_unavailable: "Embedding 未配置或不可用", embedding_failed: "Embedding 查询失败",
@@ -246,7 +248,8 @@ Item {
                     }
                     Label { text: "·"; color: Theme.muted }
                     Label {
-                        text: (root.mission.status === "awaiting_human" ? "等待你处理" : Flow.statusLabels[root.mission.status] || W.label(root.mission.status))
+                        text: root.revisedCandidate ? "原执行记录 · " + W.label(root.mission.status)
+                            : (root.mission.status === "awaiting_human" ? "等待你处理" : Flow.statusLabels[root.mission.status] || W.label(root.mission.status))
                             + (root.activeRecord.nodeId && ["running", "awaiting_human"].indexOf(root.mission.status) >= 0 ? " · " + Flow.nodeTitle(root.activeRecord) : "")
                         Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                         color: W.color(root.mission.status); font.pixelSize: Theme.fontSizeSm
@@ -307,7 +310,7 @@ Item {
                     Controls.AppMenuItem {
                         text: "取消任务"
                         danger: true
-                        visible: ["succeeded", "failed", "cancelled"].indexOf(root.mission.status) < 0
+                        visible: !root.revisedCandidate && ["succeeded", "failed", "cancelled"].indexOf(root.mission.status) < 0
                         enabled: visible && root.mission.synchronized && !root.mission.busy
                         onTriggered: cancelDialog.open()
                     }
@@ -329,17 +332,19 @@ Item {
         }
         Rectangle { visible: root.demandCollapsed; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
         RowLayout {
-            visible: root.demandCollapsed && root.terminalTask
+            visible: root.demandCollapsed && (root.terminalTask || root.revisedCandidate)
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceXl; Layout.rightMargin: Theme.spaceLg
             Layout.topMargin: Theme.spaceSm; Layout.bottomMargin: Theme.spaceSm
             Label {
                 Layout.fillWidth: true
-                text: "任务结果 · " + (Flow.statusLabels[root.mission.status] || W.label(root.mission.status))
+                text: "任务结果 · " + (root.candidateNotice || Flow.statusLabels[root.mission.status] || W.label(root.mission.status))
+                wrapMode: Text.WrapAnywhere
                 color: Theme.text; font.weight: Font.DemiBold
             }
             Controls.ActionButton {
                 objectName: "workflowExtractSkillButton"; text: "提炼为技能"
+                visible: root.terminalTask
                 onClicked: draftPanel.showSource()
             }
         }
@@ -449,7 +454,7 @@ Item {
                     anchors.fill: parent
                     mission: root.mission; node: root.selectedNode; artifacts: root.nodeArtifacts; compact: root.compactLayout
                     enabled: root.currentView
-                    recoveryAvailable: root.currentView && !root.terminalTask && (root.selectedNodeId === root.attentionNodeId
+                    recoveryAvailable: root.currentView && !root.revisedCandidate && !root.terminalTask && (root.selectedNodeId === root.attentionNodeId
                         ? root.previewRecovery : (root.selectedNode.actions || []).indexOf("resume") >= 0)
                     onCloseRequested: root.closeDetails()
                     onOpenChanges: function(nodeId, attempt) { root.mission.changeReview.open(nodeId, attempt) }

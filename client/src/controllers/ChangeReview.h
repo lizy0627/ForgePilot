@@ -36,7 +36,8 @@ public:
     Q_INVOKABLE void open(const QString &nodeId, int attempt);
     Q_INVOKABLE void close();
     Q_INVOKABLE void selectFile(const QString &path);
-    Q_INVOKABLE void decide(const QString &action, bool all);
+    Q_INVOKABLE QString decisionVersion(bool all) const;
+    Q_INVOKABLE void decide(const QString &action, bool all, const QString &version);
     Q_INVOKABLE void revalidate();
 
     int taskChangeCount() const;
@@ -82,7 +83,7 @@ private:
     QString m_task, m_node, m_version, m_availability, m_error, m_patch;
     int m_attempt = 0;
     bool m_active = false;
-    quint64 m_taskRequest = 0, m_nodeRequest = 0, m_fileRequest = 0;
+    quint64 m_taskRequest = 0, m_lastTaskRead = 0, m_nodeRequest = 0, m_fileRequest = 0;
     QVariantList m_files;
     QVariantMap m_file;
 };

@@ -71,6 +71,7 @@ struct Fixture {
             }
             else if (r.path.endsWith("/events")) { streams.append(r); Source::stream(r, ": ready\n\n", false); }
             else if (r.path.endsWith("/graph")) Source::json(r, graph(current));
+            else if (r.path.contains("/changes?")) Source::json(r, taskChanges(task.toString()));
             else if (r.path.endsWith("/artifacts")) Source::json(r, {{"task_id", task}, {"items", QJsonArray{}}});
             else if (r.path.endsWith("/diff")) Source::json(r, {{"task_id", task}, {"patch", ""}, {"change_sets", QJsonArray{}}});
             else if (r.path.endsWith("/validation")) Source::json(r, {{"task_id", task}, {"items", QJsonArray{}}, {"latest", QJsonValue::Null}});
@@ -946,7 +947,7 @@ private slots:
     void deliveryRequiresExplicitCurrentPreviewAndNeverRetriesStaleToken()
     {
         Fixture f; f.current = mission(A, 8, "succeeded"); MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A);
-        QTRY_VERIFY(c.synchronized()); QVERIFY(!c.delivery()->canConfirm());
+        QTRY_VERIFY(c.synchronized() && c.delivery()->candidateValidated()); QVERIFY(!c.delivery()->canConfirm());
         f.intercept = [&](const Request &r) {
             if (!r.path.endsWith("/delivery")) return false;
             if (!r.body.contains("token")) Source::json(r, {{"mission", f.current}, {"delivery", QJsonObject{{"task_id", A}, {"token", QString(64, 'f')}}}});
@@ -1062,10 +1063,50 @@ private slots:
         QVERIFY(!c.busy());
         QCOMPARE(f.posts("/resume"), 1);
     }
+    void deliveryWaitsForTheCurrentCandidateOnReopen()
+    {
+        Fixture f; f.current = mission(A, 8, "succeeded");
+        Request held;
+        f.intercept = [&](const Request &r) {
+            if (!r.path.contains("/changes?")) return false;
+            held = r;
+            return true;
+        };
+        MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A);
+        QTRY_VERIFY(c.synchronized() && held.socket);
+        QVERIFY(!c.delivery()->candidateValidated());
+        Source::json(held, conflict("workspace_changed"), 409);
+        QTRY_COMPARE(c.changeReview()->candidateStatus(), "unavailable");
+        QVERIFY(!c.delivery()->candidateValidated());
+        c.delivery()->prepare();
+        QCOMPARE(f.posts("/delivery"), 0);
+        auto index = taskChanges(A);
+        index["candidate_status"] = "ready";
+        index["bundle_id"] = B;
+        f.intercept = [&](const Request &r) {
+            if (r.path.contains("/changes?")) Source::json(r, index);
+            else if (r.path.endsWith("/delivery"))
+                Source::json(r, {{"mission", f.current}, {"delivery", QJsonObject{{"task_id", A}, {"token", QString(64, 'f')}}}});
+            else return false;
+            return true;
+        };
+        c.refresh();
+        QTRY_VERIFY(c.synchronized() && c.delivery()->candidateValidated());
+        c.delivery()->prepare();
+        QTRY_VERIFY(c.delivery()->canConfirm());
+        index["candidate_id"] = QString(64, 'd');
+        index["bundle_id"] = A;
+        c.refresh();
+        QTRY_COMPARE(c.changeReview()->bundleId(), A);
+        QTRY_VERIFY(c.synchronized());
+        QVERIFY(c.delivery()->preview().isEmpty());
+        QVERIFY(!c.delivery()->canConfirm());
+        QCOMPARE(c.revision(), 8);
+    }
     void deliveryPreviewOnlyExpiresOnNewerRevision()
     {
         Fixture f; f.current = mission(A, 8, "succeeded");
-        MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A); QTRY_VERIFY(c.synchronized());
+        MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A); QTRY_VERIFY(c.synchronized() && c.delivery()->candidateValidated());
         f.intercept = [&](const Request &r) {
             if (!r.path.endsWith("/delivery")) return false;
             Source::json(r, {{"mission", f.current}, {"delivery", QJsonObject{{"task_id", A}, {"token", QString(64, 'f')}}}}); return true;
@@ -1074,11 +1115,11 @@ private slots:
         c.delivery()->invalidatePreviewBefore(8); QVERIFY(c.delivery()->canConfirm());
         c.delivery()->invalidatePreviewBefore(9); QVERIFY(!c.delivery()->canConfirm());
         c.delivery()->prepare(); QTRY_VERIFY(c.delivery()->canConfirm());
-        c.delivery()->setCandidateStatus("validating");
+        c.delivery()->setCandidate("validating", QString(64, 'd'));
         QVERIFY(!c.delivery()->canConfirm());
         c.delivery()->prepare();
         QCOMPARE(f.posts("/delivery"), 2);
-        c.delivery()->setCandidateStatus("ready");
+        c.delivery()->setCandidate("ready", QString(64, 'd'));
         QVERIFY(!c.delivery()->canConfirm());
         auto original = f.current;
         original["status"] = "retryable";
@@ -1131,7 +1172,7 @@ private slots:
     {
         Fixture f; f.current = mission(A, 8, "succeeded");
         QPointer<MissionController> c = new MissionController;
-        c->setBaseUrl(f.source.url()); c->selectMission(A); QTRY_VERIFY(c->synchronized());
+        c->setBaseUrl(f.source.url()); c->selectMission(A); QTRY_VERIFY(c->synchronized() && c->delivery()->candidateValidated());
         f.intercept = [&](const Request &r) {
             if (!r.path.endsWith("/delivery")) return false;
             Source::json(r, {{"mission", f.current}, {"delivery", QJsonObject{{"task_id", A}, {"token", QString(64, 'f')}}}});
@@ -1143,7 +1184,7 @@ private slots:
     void deliveryResponseDoesNotExposeOldRevisionDuringChangedSignal()
     {
         Fixture f; f.current = mission(A, 8, "succeeded"); MissionController c;
-        c.setBaseUrl(f.source.url()); c.selectMission(A); QTRY_VERIFY(c.synchronized());
+        c.setBaseUrl(f.source.url()); c.selectMission(A); QTRY_VERIFY(c.synchronized() && c.delivery()->candidateValidated());
         f.intercept = [&](const Request &r) {
             if (!r.path.endsWith("/delivery")) return false;
             if (r.body.contains("token")) f.current = mission(A, 9, "succeeded");

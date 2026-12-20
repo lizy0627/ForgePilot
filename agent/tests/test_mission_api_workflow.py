@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from threading import Event
 
 import httpx
 import pytest
@@ -432,14 +433,24 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                 assert kept.status_code == 200, kept.text
                 assert [f["path"] for f in kept.json()["files"] if f["kept"]] == [empty]
                 assert case.manager.inspect_task(tid) == original
+                worktree = Path(case.manager.record(tid)["worktree_path"])
+                selected = {"path": notes, "version_id": entries[notes]["version_id"]}
+                # Edits outside Mission do not produce a file_changed event.
+                (worktree / notes).write_bytes(b"external edit")
+                for selection in (selected, {"candidate_id": listing["candidate_id"]}):
+                    for action in ("keep", "undo"):
+                        refused = await client.post(endpoint, json={"action": action, **selection})
+                        assert refused.status_code == 409, refused.text
+                assert (worktree / notes).read_bytes() == b"external edit"
+                assert (await client.get(path + "/changes")).json() == kept.json()
+                (worktree / notes).write_bytes(final_text.encode())
                 reports = (await client.get(path + "/validation")).json()["items"]
                 assert len(reports) == 1
                 mission = (await client.get(path)).json()
                 prior = await client.post(path + "/delivery", json={"expected_revision": mission["current_revision"]})
                 assert prior.status_code == 200, prior.text
                 stale = prior.json()["delivery"]["token"]
-                undone = await client.post(endpoint, json={"action": "undo", "path": notes,
-                                                           "version_id": entries[notes]["version_id"]})
+                undone = await client.post(endpoint, json={"action": "undo", **selected})
                 assert undone.status_code == 200, undone.text
                 assert undone.json()["candidate_status"] == "validating"
                 assert [f["path"] for f in undone.json()["files"] if f["kept"]] == [empty]
@@ -464,6 +475,8 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                     assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "invalid_state"
                     retry = await client.post(path + "/changes/revalidate", json={"candidate_id": fresh["candidate_id"]})
                     assert retry.status_code == 200 and retry.json()["candidate_status"] == "validating", retry.text
+                    retry_reports = (await client.get(path + "/validation")).json()
+                    assert retry_reports["latest"] is None and validation in retry_reports["items"]
                     fresh = await settled_candidate(client, path)
                     assert fresh["candidate_id"] == retry.json()["candidate_id"]
                 assert fresh["candidate_status"] == "ready", case.events.missions.review_revision(tid)
@@ -482,14 +495,27 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                     assert all(f["kept"] for f in bulk.json()["files"])
                     # Paths are restored in order. Interrupt after unlinking the
                     # new empty file, before replacing the modified source.
+                    entered, release = Event(), Event()
+
                     def interrupt_replace(repo, file_path, stream, content, *, expected_sha256):
                         assert file_path == "src/value.cpp"
+                        entered.set()
+                        assert release.wait(30)
                         raise OSError("interrupted review")
 
                     with monkeypatch.context() as crash:
                         crash.setattr(file_access, "atomic_replace", interrupt_replace)
                         request = {"action": "undo", "candidate_id": fresh["candidate_id"]}
-                        interrupted = await client.post(endpoint, json=request)
+                        operation = asyncio.create_task(client.post(endpoint, json=request))
+                        try:
+                            assert await asyncio.to_thread(entered.wait, 30)
+                            writing = (await client.get(path + "/changes")).json()
+                            assert writing["candidate_status"] == "applying" and not writing["undo_pending"]
+                            assert writing["undo_busy"] and not writing["can_keep"] and not writing["can_undo"]
+                            assert writing["files"] == bulk.json()["files"]
+                        finally:
+                            release.set()
+                        interrupted = await operation
                         assert interrupted.is_error and interrupted.json()["error"]["code"] == "file_access"
                     await server.aclose()
                     case.events.close()
@@ -512,6 +538,10 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                     assert result.status_code == 200, result.text
                     assert result.json()["empty_candidate"] and result.json()["files"] == []
                     assert (await client.get(path + "/changes")).json() == result.json()
+                    assert (await client.get(path + "/graph")).json()["status"] == "succeeded"
+                    mission = (await client.get(path)).json()
+                    blocked = await client.post(path + "/delivery", json={"expected_revision": mission["current_revision"]})
+                    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "invalid_state"
                     assert (await client.get(path + "/diff")).json()["patch"] == ""
                     assert (await client.get(path + "/validation")).json()["latest"] is None
                     assert len((await client.get(path + "/validation")).json()["items"]) == 2
@@ -539,6 +569,10 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                 diff = (await client.get(path + "/diff")).json()["patch"]
                 assert detail["unified_diff"] in diff
                 assert notes not in diff and empty in diff and "src/value.cpp" in diff
+                mission = (await client.get(path)).json()
+                expired = await client.post(path + "/delivery", json={"mode": "patch", "token": stale,
+                    "expected_revision": mission["current_revision"]})
+                assert expired.status_code == 403 and expired.json()["error"]["code"] == "delivery_approval"
                 mission = (await client.get(path)).json()
                 for mode in ("patch", "bundle"):
                     preview = await client.post(path + "/delivery", json={

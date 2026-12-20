@@ -77,4 +77,10 @@ QJsonObject snapshot(const QString &id=A, const QString &state="waiting_approval
         {"plan",QJsonObject{{"summary","中文方案"}}},{"last_event_id",id+':'+QString::number(sequence)},
         {"updated_at","2026-09-18T00:00:00+00:00"}};
 }
+QJsonObject taskChanges(const QString &task)
+{
+    return {{"task_id", task}, {"scope", "task"}, {"files", QJsonArray{}}, {"comparison_id", QString(64, 'b')},
+        {"candidate_id", QString(64, 'c')}, {"candidate_status", "original"}, {"can_keep", false},
+        {"can_undo", false}, {"undo_busy", false}, {"undo_pending", false}, {"empty_candidate", false}};
+}
 

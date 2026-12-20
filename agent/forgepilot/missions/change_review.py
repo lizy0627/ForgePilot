@@ -46,6 +46,7 @@ class MissionChangeReview:
         self.attempts = []
         self.sources = []
         self.checkpoints = service.store.checkpoints.list_for_task(task_id)
+        self.baseline = next((cp for cp in self.checkpoints if cp.checkpoint_type == "plan_approved"), None)
         workspace = service.graphs.workspace_record(task_id)
         self.repository_path = workspace["repository_path"] if workspace else None
         frozen = metadata.get("source_baseline") or {}
@@ -54,6 +55,7 @@ class MissionChangeReview:
         self.scope, self.node_id, self.attempt = scope, node_id, attempt
         self.executable = service.executable_graph(metadata, run, snapshot)
         self.revision = service.store.missions.review_revision(task_id) if scope == "task" else None
+        self.undo_pending = False
         if run["definition_json"]:
             nodes = GraphDefinition.from_dict(json.loads(run["definition_json"])).nodes
             writers = {node.node_id for node in nodes if recovery_role(node) == "writer"}
@@ -92,8 +94,8 @@ class MissionChangeReview:
         identity = [task_id, scope, node_id, attempt, self.base_commit, self.sources, self.attempts, self.index]
         self.comparison_id = content_sha256(identity)
         candidate = (self.revision["checkpoint_id"], self.revision["status"] == "applying") if self.revision else None
-        self.candidate_id = content_sha256([task_id, scope, self.base_commit, candidate,
-            sorted((p, f.before_sha256, f.after_sha256) for p, f in self.net.items())])
+        self.versions = {(p, f.before_sha256, f.after_sha256) for p, f in self.net.items()}
+        self.candidate_id = content_sha256([task_id, scope, self.base_commit, candidate, sorted(self.versions)])
         kept = service.store.missions.kept_versions(task_id) if scope == "task" else {}
         for entry in self.index:
             version = content_sha256([task_id, scope, self.base_commit, entry])
@@ -103,22 +105,30 @@ class MissionChangeReview:
         revision = self.revision
         self.sources.append(revision["checkpoint_id"])
         self.candidate_commit = revision.get("head_commit") or revision["before_head"]
-        removed = set(revision["paths"])
         if revision["status"] == "applying":
-            # An interrupted batch can contain a mix of its approved preimages
-            # and restored bytes. Only the checkpoint completes the operation.
-            actual = self.service._workspace(self.task_id).inspect_task(self.task_id)
-            before = revision["before_files"]
-            targets = revision["baseline_targets"]
-            if any(actual.file_hashes.get(p) not in (before.get(p), targets.get(p, before.get(p)))
-                   for p in before.keys() | actual.file_hashes.keys() | targets.keys()):
-                raise ForgePilotError("workspace_changed", "撤销中断后工作树另有改动，请检查任务工作树")
-            removed = {p for p in removed if actual.file_hashes.get(p) == revision["baseline_targets"][p]}
-        # Undo only removes paths. Retain the original writer attempts for
-        # snapshot lookup and reuse a patch only for the same two versions.
+            # Never sample a batch between writes. Once interrupted, show only
+            # the preimages or restored bytes actually found in the worktree.
+            versions = self.service._applying_reviews.get(self.task_id)
+            if versions is None:
+                self.undo_pending = True
+                before = revision["before_files"]
+                hashes = self.service._workspace(self.task_id).inspect_task(self.task_id).file_hashes
+                targets = revision["baseline_targets"]
+                if any(hashes.get(p) not in (before.get(p), targets.get(p, before.get(p)))
+                       for p in before.keys() | hashes.keys() | targets.keys()):
+                    raise ForgePilotError("workspace_changed", "撤销中断后工作树另有改动，请检查任务工作树")
+                versions = self.changed_versions(hashes)
+        else:
+            versions = self.changed_versions(revision["file_hashes"])
+        # Recompute against the original approval, even for successive revisions.
+        # Keep historical hunks only when both endpoint hashes still match.
         patches = {(f.path, f.before_sha256, f.after_sha256): f.patch for f in originals}
-        return [FileChange(**item, patch=patches.get((item["path"], item["before_sha256"], item["after_sha256"])))
-                for item in revision["input_changes"] if item["path"] not in removed]
+        return [FileChange(*key, patch=patches.get(key)) for key in versions]
+
+    def changed_versions(self, hashes):
+        base = self.baseline.file_hashes
+        return {(p, base.get(p), hashes.get(p)) for p in base.keys() | hashes.keys()
+                if base.get(p) != hashes.get(p)}
 
     def listing(self):
         task_id, service = self.task_id, self.service
@@ -127,15 +137,20 @@ class MissionChangeReview:
         running = operation is not None and not operation.done()
         if status == "validating" and not running:
             status = "interrupted"
-        approved = any(cp.checkpoint_type == "plan_approved" for cp in self.checkpoints)
-        active = self.scope == "task" and self.executable and approved and not service.store.missions.was_delivered(task_id)
-        pending = status == "applying"
-        checkpointed = any(cp.checkpoint_type in {"implementation", "repair"} for cp in self.checkpoints)
+        active = (self.scope == "task" and self.executable and self.baseline is not None
+                  and not service.store.missions.was_delivered(task_id))
+        applying = status == "applying"
+        busy = running or (applying and not self.undo_pending)
+        # A paused repair can already have an implementation checkpoint.
+        # Its partial writes must first go through the writer's own recovery.
+        completed = {(cp.node_id, cp.attempt) for cp in self.checkpoints
+                     if cp.checkpoint_type in {"implementation", "repair"}}
+        checkpointed = bool(completed) and completed.issuperset(self.attempts)
         return dict(task_id=task_id, scope=self.scope, node_id=self.node_id, attempt=self.attempt,
                     comparison_id=self.comparison_id, candidate_id=self.candidate_id, files=self.index,
-                    can_keep=active and bool(self.files) and not pending,
-                    can_undo=active and (bool(self.files) or pending) and checkpointed and not running,
-                    undo_busy=active and running, undo_pending=pending, candidate_status=status,
+                    can_keep=active and bool(self.files) and not applying,
+                    can_undo=active and not busy and (self.undo_pending or bool(self.files) and checkpointed),
+                    undo_busy=active and busy, undo_pending=self.undo_pending, candidate_status=status,
                     bundle_id=self.revision.get("bundle_id") if status == "ready" else None,
                     empty_candidate=status == "empty")
 
@@ -192,8 +207,7 @@ class MissionChangeReview:
 
         baseline = next((cp for cp in self.checkpoints if cp.head_commit == self.base_commit and cp.head_commit), None)
         if baseline is None:
-            baseline = next((cp for cp in self.checkpoints
-                             if cp.checkpoint_type == "plan_approved" and cp.head_commit), None)
+            baseline = self.baseline
         net = {}
         writer_ids = set()
         unpublished = False

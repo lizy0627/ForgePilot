@@ -38,7 +38,7 @@ void DeliveryController::clear()
 {
     ++m_generation;
     m_request = 0; m_enabled = false; m_mission = {}; m_preview = {}; m_result = {};
-    m_candidateStatus.clear();
+    m_candidateStatus.clear(); m_candidateId.clear();
     m_previewRevision = 0; m_mode.clear(); m_target.clear(); m_error.clear(); emit changed();
 }
 void DeliveryController::invalidatePreview()
@@ -60,16 +60,21 @@ void DeliveryController::setMission(const QJsonObject &mission)
 }
 void DeliveryController::setEnabled(bool enabled)
 { if (m_enabled != enabled) { m_enabled = enabled; emit changed(); } }
-void DeliveryController::setCandidateStatus(const QString &status)
+void DeliveryController::setCandidate(const QString &status, const QString &id)
 {
-    if (m_candidateStatus == status) return;
+    if (m_candidateStatus == status && m_candidateId == id) return;
     m_candidateStatus = status;
+    m_candidateId = id;
+    // Discard a late preview reply as well as an already displayed token.
+    // A submitted confirmation still needs its actual delivery receipt.
+    if (!m_confirming) m_request = 0;
     if (m_preview.isEmpty()) emit changed();
     else invalidatePreview();
 }
 bool DeliveryController::canPreview() const
 {
     return m_api && m_enabled && !busy() && !m_mission.isEmpty()
+        && !m_candidateStatus.isEmpty() && m_candidateStatus != "unavailable"
         && (!m_mission.value("recovery_required").toBool() || hasRevisedCandidate());
 }
 bool DeliveryController::hasRevisedCandidate() const
@@ -79,7 +84,7 @@ bool DeliveryController::hasRevisedCandidate() const
 bool DeliveryController::candidateValidated() const
 {
     return m_candidateStatus == "ready" || (m_mission.value("status") == "succeeded"
-        && (m_candidateStatus.isEmpty() || m_candidateStatus == "original"));
+        && m_candidateStatus == "original");
 }
 bool DeliveryController::canConfirm() const
 {
@@ -92,7 +97,7 @@ bool DeliveryController::canConfirm() const
 }
 QString DeliveryController::abandonBlockReason() const
 {
-    if (m_candidateStatus == "validating")
+    if (m_candidateStatus == "validating" || m_candidateStatus == "applying")
         return tr("候选处理结束后可放弃工作区。");
     if (!m_mission.isEmpty() && !hasRevisedCandidate() && !MissionProtocol::terminal(m_mission.value("status").toString()))
         return MissionProtocol::errorMessage("mission_cancel_required", 409);

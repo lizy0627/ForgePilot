@@ -9,6 +9,7 @@ class DeliveryController : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool canPreview READ canPreview NOTIFY changed)
     Q_PROPERTY(bool candidateValidated READ candidateValidated NOTIFY changed)
+    Q_PROPERTY(bool hasRevisedCandidate READ hasRevisedCandidate NOTIFY changed)
     Q_PROPERTY(bool canConfirm READ canConfirm NOTIFY changed)
     Q_PROPERTY(QString abandonBlockReason READ abandonBlockReason NOTIFY changed)
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
@@ -30,7 +31,7 @@ public:
     QVariantMap result() const { return m_result.toVariantMap(); }
     QString error() const { return m_error; }
     void setMission(const QJsonObject &mission);
-    void setCandidateStatus(const QString &status);
+    void setCandidate(const QString &status, const QString &id);
     void setEnabled(bool enabled);
     void invalidatePreview();
     void invalidatePreviewBefore(qint64 revision);
@@ -46,7 +47,7 @@ private:
     std::function<bool()> continuation();
     QPointer<MissionApi> m_api;
     QJsonObject m_mission, m_preview, m_result;
-    QString m_mode, m_target, m_error, m_candidateStatus;
+    QString m_mode, m_target, m_error, m_candidateStatus, m_candidateId;
     qint64 m_previewRevision = 0;
     quint64 m_request = 0;
     quint64 m_generation = 0;

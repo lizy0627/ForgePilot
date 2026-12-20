@@ -49,6 +49,7 @@ class MissionService(MissionCreation, MissionQueries, MissionControl, MissionDel
         self._previews: dict[str, SourcePreview] = {}
         self._source_lock = asyncio.Lock()
         self._running = {}
+        self._applying_reviews = {}
         self._admissions = set()
         self._operations = set()
         self._controls = WeakValueDictionary()

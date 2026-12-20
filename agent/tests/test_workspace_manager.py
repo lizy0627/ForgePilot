@@ -88,6 +88,12 @@ def user_state(git_exe, root):
 
 
 def test_revert_review_restores_selected_frozen_bytes_and_invalidates_delivery(manager, committed_repo, git_exe):
+    # A deleted tracked file can be ignored by today's rules. Re-adding its
+    # bytes alone on Windows would also lose the executable bit.
+    (committed_repo / ".gitignore").write_bytes(b"data.bin\n")
+    git(git_exe, committed_repo, "add", ".gitignore")
+    git(git_exe, committed_repo, "update-index", "--chmod=+x", "data.bin")
+    git(git_exe, committed_repo, "commit", "-qm", "tracked executable")
     source = committed_repo / "source.txt"
     source.write_bytes(b"staged user bytes\n")
     git(git_exe, committed_repo, "add", "--", "source.txt")
@@ -109,8 +115,14 @@ def test_revert_review_restores_selected_frozen_bytes_and_invalidates_delivery(m
 
     with pytest.raises(ForgePilotError, match="workspace_changed"):
         manager.revert_review_files("task-1", expected=base, paths=["source.txt"], checkpoint_id="expired")
+    targets = {path: base.file_hashes[path] for path in ("source.txt", "data.bin")}
+    with pytest.raises(ForgePilotError, match="comparison_changed"):
+        manager.revert_review_files("task-1", expected=candidate, paths=targets, checkpoint_id="wrong-base",
+                                    baseline_targets={**targets, "data.bin": None},
+                                    on_admitted=lambda: pytest.fail("An unmatched baseline must not start a review"))
+    assert manager.inspect_task("task-1") == candidate
     revised = manager.revert_review_files("task-1", expected=candidate, paths=["source.txt", "data.bin"],
-                                          checkpoint_id="review-selected")
+                                          checkpoint_id="review-selected", baseline_targets=targets)
     assert revised.head_commit != candidate.head_commit
     assert (workspace / "source.txt").read_bytes() == source.read_bytes()
     assert (workspace / "data.bin").read_bytes() == b"\x00original\xff"
@@ -129,6 +141,7 @@ def test_revert_review_restores_selected_frozen_bytes_and_invalidates_delivery(m
 
 def test_reopen_interrupted_review_only_accepts_known_before_and_after_bytes(manager, committed_repo, git_exe, monkeypatch):
     from forgepilot import file_access
+    from forgepilot.git import SafeGit
 
     nested = "sub/nested/restore.txt"
     (committed_repo / nested).parent.mkdir(parents=True)
@@ -160,14 +173,38 @@ def test_reopen_interrupted_review_only_accepts_known_before_and_after_bytes(man
     assert partial.file_hashes["source.txt"] == state["initial_files"]["source.txt"]
     assert nested not in partial.file_hashes and not (root / nested).exists()
     assert partial.file_hashes["z-new.txt"] == candidate.file_hashes["z-new.txt"]
+    with pytest.raises(ForgePilotError, match="workspace_recovery"):
+        reopened.resume_candidate_validation("task-1", expected=partial)
+
+    # A process death leaves an active record after the OS lock is gone.
+    # Retrying a decision may only take over this task's own stale lease.
+    lease = manager.root / "leases" / (state["repository_id"] + ".lock")
+    stale = json.loads(lease.read_bytes()) | {"active": True}
+    other = stale | {"owner": "another-task"}
+    lease.write_text(json.dumps(other), encoding="utf-8")
+    with pytest.raises(ForgePilotError, match="workspace_lease_stale"):
+        reopened.revert_review_files("task-1", resume=True, **request)
+    assert json.loads(lease.read_bytes()) == other
+    lease.write_text(json.dumps(stale), encoding="utf-8")
     file = Path(state["worktree_path"]) / "z-new.txt"
     file.write_bytes(b"external bytes")
     with pytest.raises(ForgePilotError, match="workspace_changed"):
         reopened.revert_review_files("task-1", resume=True, **request)
     assert file.read_bytes() == b"external bytes"
     file.write_bytes(b"agent edit\n")
-    # A second interruption occurs after Git updates the task branch but
-    # before the checkpoint receipt can be published.
+    # The task index can already contain the restored files before the Git
+    # tree or durable checkpoint intent has been created.
+    with monkeypatch.context() as crash:
+        run = SafeGit.run
+        def interrupted_staging(git, args, **kwargs):
+            if args == ["write-tree"]:
+                raise OSError("interrupted staging")
+            return run(git, args, **kwargs)
+        crash.setattr(SafeGit, "run", interrupted_staging)
+        with pytest.raises(OSError, match="interrupted staging"):
+            reopened.revert_review_files("task-1", resume=True, **request)
+    # Interrupt again after Git updates the task branch but before the
+    # checkpoint receipt can be published.
     with monkeypatch.context() as crash:
         def interrupted_checkpoint(state):
             raise OSError("interrupted checkpoint")
@@ -180,6 +217,13 @@ def test_reopen_interrupted_review_only_accepts_known_before_and_after_bytes(man
     assert (root / nested).read_bytes() == b"deleted during task\n"
     assert reopened.revert_review_files("task-1", resume=True, **request) == finished
     reopened.verify_checkpoint(reopened.record("task-1"), "review-42", finished.head_commit, finished.file_hashes)
+    lease.write_text(json.dumps(other), encoding="utf-8")
+    with pytest.raises(ForgePilotError, match="workspace_lease_stale"):
+        reopened.resume_candidate_validation("task-1", expected=finished)
+    assert json.loads(lease.read_bytes()) == other
+    lease.write_text(json.dumps(stale), encoding="utf-8")
+    assert reopened.resume_candidate_validation("task-1", expected=finished) == finished
+    assert not json.loads(lease.read_bytes())["active"]
 
 
 def test_twenty_mib_workspace_and_checkpoint_match_each_blob(manager, tmp_path, git_exe):

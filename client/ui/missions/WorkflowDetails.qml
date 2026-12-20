@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../components" as Controls
 import "../components/Theme.js" as Theme
+import "../components/Ui.js" as Ui
 import "WorkbenchUi.js" as W
 import "WorkflowUi.js" as Flow
 
@@ -26,11 +27,25 @@ Item {
     readonly property bool approvalNode: node.pendingAction === "execution"
         || (node.status !== "awaiting_human" && nodeId === "execution_approval")
     readonly property bool deliveryNode: nodeId === "delivery_bundle" || node.nodeType === "delivery"
-    readonly property bool historicalDelivery: deliveryNode && node.attempt > 0
-        && !!mission.changeReview.candidateStatus && mission.changeReview.candidateStatus !== "original"
+    readonly property bool historicalDelivery: deliveryNode && node.attempt > 0 && mission.delivery.hasRevisedCandidate
         && !!artifactContent("DeliveryBundle").change_set_artifact_id
+    readonly property var candidateReports: deliveryNode && mission.changeReview.candidateStatus === "ready"
+        ? [delivery.bundle.validation_report_artifact_id, delivery.bundle.review_report_artifact_id]
+              .map(id => W.artifactById(mission.artifacts, id)).filter(item => !!item.artifactId)
+        : []
+    readonly property var revisionReports: {
+        if (!deliveryNode || !mission.delivery.hasRevisedCandidate) return []
+        // Failed checks may not have a bundle. Keep them available as records
+        // without treating the most recent report as an approved result.
+        const nodes = new Set(Flow.nodes(mission.graph).map(Flow.idOf))
+        const current = new Set(candidateReports.map(Flow.artifactId))
+        return Flow.list(mission.artifacts).filter(item =>
+            ["ValidationReport", "ReviewReport"].includes(item.artifactType)
+            && !nodes.has(item.producerNode) && !current.has(item.artifactId)).reverse()
+    }
+    readonly property var selectedReport: reportToggle.checked ? revisionReports[reportChoice.currentIndex] : null
     readonly property bool writerNode: nodeId === "implementer" || /^repair_\d+$/.test(nodeId)
-    readonly property bool pausedNode: mission.status === "awaiting_human" && node.status === "awaiting_human"
+    readonly property bool pausedNode: !mission.delivery.hasRevisedCandidate && mission.status === "awaiting_human" && node.status === "awaiting_human"
         && !approvalNode && node.nodeType !== "human_gate"
     readonly property bool plainPause: pausedNode && !scopePanel.structured
     signal closeRequested()
@@ -58,6 +73,10 @@ Item {
         var titles = {TaskSpec:"任务说明", EvidenceBundle:"分析证据", ExecutionPlan:"执行计划", ChangeSet:"代码修改",
             ValidationReport:"构建与测试", ReviewReport:"独立审查", DeliveryBundle:"交付结果"};
         return titles.hasOwnProperty(type) ? titles[type] : "";
+    }
+    function reportLabel(data) {
+        if (data.status) return Ui.status(data.status)
+        return ({approve: "通过", request_changes: "要求修改", reject: "拒绝"})[data.verdict] || "—"
     }
     function sections(artifact) {
         var data = artifact.content || {}, entries = [];
@@ -95,14 +114,14 @@ Item {
             if (data.requires_additional_approval) add("范围变化", "这是该次执行暂停时保存的部分改动。");
             break;
         case "ValidationReport":
-            add("验证结论", text(data.summary) + "\n结果：" + text(data.status) + "\n测试通过：" + (data.tests_passed || 0)
+            add("验证结论", text(data.summary) + "\n结果：" + reportLabel(data) + "\n测试通过：" + (data.tests_passed || 0)
                 + " · 失败：" + (data.tests_failed || 0) + "\n受保护测试：" + text(data.hidden_oracle)
                 + "\n测试完整性：" + text(data.test_integrity) + "\n工作区完整性：" + text(data.workspace_integrity)
                 + "\n修改范围：" + text(data.diff_scope) + "\n失败分类：" + text(data.failure_classification));
             if ((data.compile_errors || []).length) add("编译错误", list(data.compile_errors));
             break;
         case "ReviewReport":
-            add("审查结论", text(data.summary) + "\n结论：" + text(data.verdict) + "\n建议交付：" + flag(data.recommend_delivery));
+            add("审查结论", text(data.summary) + "\n结论：" + reportLabel(data) + "\n建议交付：" + flag(data.recommend_delivery));
             add("验收核对", (data.acceptance_criteria || []).map(function(item) {
                 return item.criterion_id + " · " + item.status + "\n" + item.evidence;
             }).join("\n\n"));
@@ -124,6 +143,7 @@ Item {
     }
 
     onNodeIdChanged: {
+        if (reportToggle) reportToggle.checked = false
         if (detailsScroll && detailsScroll.contentItem) detailsScroll.contentItem.contentY = 0;
     }
 
@@ -248,8 +268,9 @@ Item {
                 width: detailsScroll.availableWidth; spacing: Theme.spaceMd
                 Label {
                     visible: !!root.nodeId
-                    text: root.visual.label
-                        + (root.node.status === "awaiting_human" ? " · 等待你处理" : root.node.agentId ? " · " + root.node.agentId : "")
+                    text: (root.mission.delivery.hasRevisedCandidate ? "原执行记录 · " : "") + root.visual.label
+                        + (root.node.status === "awaiting_human" && !root.mission.delivery.hasRevisedCandidate
+                           ? " · 等待你处理" : root.node.agentId ? " · " + root.node.agentId : "")
                         + (root.node.attempt ? " · 第 " + root.node.attempt + " 次尝试" : " · 尚未执行")
                     color: root.visual.needsRepair ? Theme.warning : W.color(root.status); font.weight: Font.DemiBold
                     Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
@@ -520,13 +541,31 @@ Item {
                     visible: root.deliveryNode && !!value; Layout.fillWidth: true; heading: "使用说明"
                     value: delivery.bundle.usage_instructions || ""
                 }
+                Controls.ActionButton {
+                    id: reportToggle
+                    objectName: "workflowRevisionReports"
+                    visible: root.revisionReports.length > 0; Layout.fillWidth: true; checkable: true
+                    text: (checked ? "收起" : "查看") + "修订报告记录 · " + root.revisionReports.length + " 份"
+                }
+                Controls.AppComboBox {
+                    id: reportChoice
+                    objectName: "workflowRevisionReportChoice"
+                    visible: reportToggle.visible && reportToggle.checked; Layout.fillWidth: true
+                    Accessible.name: "选择只读修订报告"
+                    model: root.revisionReports.map(item => {
+                        const time = Qt.formatDateTime(new Date(item.createdAt), "yyyy-MM-dd HH:mm:ss")
+                        return time + " · " + root.knownArtifactTitle(item.artifactType) + " · " + root.reportLabel(item.content)
+                    })
+                }
                 Repeater {
-                    model: root.approvalNode || root.deliveryNode
-                        ? root.artifacts.filter(function(item) {
+                    model: {
+                        if (!root.approvalNode && !root.deliveryNode) return root.artifacts
+                        const reports = root.selectedReport ? [root.selectedReport].concat(root.candidateReports) : root.candidateReports
+                        return reports.concat(root.artifacts.filter(function(item) {
                             const type = root.artifactType(item)
                             return !root.knownArtifactTitle(type) || (root.historicalDelivery && type === "DeliveryBundle")
-                        })
-                        : root.artifacts
+                        }))
+                    }
                     delegate: Controls.Panel {
                         id: artifactPanel
                         required property var modelData
@@ -545,7 +584,9 @@ Item {
                         objectName: "workflowArtifactPanel"
                         Layout.fillWidth: true
                         readonly property string knownTitle: root.knownArtifactTitle(kind)
-                        title: root.historicalDelivery && kind === "DeliveryBundle" ? "此节点的历史交付包" : knownTitle || kind
+                        title: root.historicalDelivery && kind === "DeliveryBundle" ? "此节点的历史交付包"
+                             : root.selectedReport && artifact.artifactId === root.selectedReport.artifactId ? "修订记录（只读） · " + knownTitle
+                             : root.deliveryNode && knownTitle ? "当前候选 · " + knownTitle : knownTitle || kind
                         subtitle: knownTitle ? "" : "当前客户端暂不支持详情"
                         Controls.ActionButton {
                             objectName: "workflowHistoricalDeliveryChanges"

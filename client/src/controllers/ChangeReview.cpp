@@ -70,6 +70,7 @@ void ChangeReview::requestIndex(bool nodeScope)
     auto &request = nodeScope ? m_nodeRequest : m_taskRequest;
     m_api->abortRequest(request);
     request = m_api->getChangeFiles(m_task, nodeScope ? m_node : QString{}, nodeScope ? m_attempt : 0);
+    if (!nodeScope) m_lastTaskRead = request;
 }
 
 void ChangeReview::fileChanged(const QString &node, int attempt, const QString &path, const QJsonValue &afterHash)
@@ -201,9 +202,16 @@ void ChangeReview::selectFile(const QString &path)
 void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &body)
 {
     if (task != m_task) return;
-    if (id == m_taskRequest || id == m_decision) {
+    if (id == m_decision && id < m_lastTaskRead) {
+        // A writer refreshed the index during a decision. Reconcile the receipt
+        // with the latest bytes instead of reviving an older kept version.
+        m_decision = 0;
+        requestIndex(false);
+        emit submissionChanged();
+    } else if (id == m_taskRequest || id == m_decision) {
         const bool decision = id == m_decision;
         const auto previous = candidateStatus();
+        const auto previousId = decisionVersion(true);
         if (decision) {
             m_api->abortRequest(m_taskRequest);
             m_decision = 0;
@@ -215,7 +223,10 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
             m_candidateTimer.start();
         else m_candidateTimer.stop();
         if (m_active && m_node.isEmpty()) applyIndex(body);
-        if (decision || (!previous.isEmpty() && previous != status)) emit refreshMission();
+        // Keeping a version changes only the review badges. A new ready
+        // candidate can replace a previous ready one even at the same graph revision.
+        if (!previous.isEmpty() && (previous != status || (status == "ready" && previousId != decisionVersion(true))))
+            emit refreshMission();
         if (decision) emit submissionChanged();
     } else if (id == m_nodeRequest) {
         m_nodeRequest = 0;
@@ -245,18 +256,28 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
     emit changed();
 }
 
-void ChangeReview::decide(const QString &action, bool all)
+QString ChangeReview::decisionVersion(bool all) const
+{
+    return all ? m_taskIndex.value("candidate_id").toString() : m_file.value("version_id").toString();
+}
+
+void ChangeReview::decide(const QString &action, bool all, const QString &version)
 {
     if (!m_active || !m_node.isEmpty()) return;
     const bool allowed = (action == "keep" && canKeep() && !undoPending()) || (action == "undo" && canUndo());
     if (!allowed) return;
+    if (version.isEmpty() || version != decisionVersion(all)) {
+        m_decisionError = tr("候选内容已变化，请核对刷新后的变更。");
+        emit changed();
+        return;
+    }
     QJsonObject body{{"action", action}};
     if (all) {
-        body.insert("candidate_id", m_taskIndex.value("candidate_id"));
+        body.insert("candidate_id", version);
     } else {
         if (undoPending() || path().isEmpty() || m_availability.isEmpty()) return;
         body.insert("path", path());
-        body.insert("version_id", m_file.value("version_id").toString());
+        body.insert("version_id", version);
     }
     m_decisionError.clear();
     m_decision = m_api->decideChanges(m_task, body);
@@ -269,7 +290,7 @@ void ChangeReview::revalidate()
     const auto status = candidateStatus();
     if (m_decision || !m_active || !m_node.isEmpty() || (status != "failed" && status != "interrupted")) return;
     m_decisionError.clear();
-    m_decision = m_api->revalidateChanges(m_task, m_taskIndex.value("candidate_id").toString());
+    m_decision = m_api->revalidateChanges(m_task, decisionVersion(true));
     emit submissionChanged();
     emit changed();
 }
@@ -280,6 +301,7 @@ void ChangeReview::failed(quint64 id, int status, const QString &code, const QSt
         m_decision = 0;
         m_decisionError = status == 409 ? tr("候选内容或任务状态已变化，请核对刷新后的变更。") : message;
         // A dropped reply can follow a successful write. Read actual state and never replay the POST.
+        m_taskIndex = {{"candidate_status", "unavailable"}};
         requestIndex(false);
         emit refreshMission();
         emit submissionChanged();
@@ -288,8 +310,7 @@ void ChangeReview::failed(quint64 id, int status, const QString &code, const QSt
     } else if (id == m_taskRequest) {
         m_taskRequest = 0;
         // A read failure must not fall back to the original graph's delivery summary.
-        if (!candidateStatus().isEmpty()) m_taskIndex = {{"candidate_status", "unavailable"}};
-        else m_taskIndex = {};
+        m_taskIndex = {{"candidate_status", "unavailable"}};
         if (!m_active || !m_node.isEmpty()) { emit changed(); return; }
     } else if (id == m_nodeRequest) {
         m_nodeRequest = 0;

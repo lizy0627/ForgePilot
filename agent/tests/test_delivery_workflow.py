@@ -147,8 +147,18 @@ async def test_cross_file_feature_first_pass_delivery_with_new_test(tmp_path, gi
             paths=["tests/feature.cpp", "CMakeLists.txt"], checkpoint_id="review-edits")
         with pytest.raises(ForgePilotError):
             case.manager.deliver(case.task_id, "patch", approved=True, token=preview["token"])
-        bundle_id = await case.service.revalidate_candidate(case.task_id, checkpoint_id="review-edits",
-            head_commit=revision.head_commit, file_hashes=revision.file_hashes)
+        candidate = dict(checkpoint_id="review-edits", head_commit=revision.head_commit,
+                         file_hashes=revision.file_hashes)
+        # A successor must respect the same execution policy as the original graph.
+        update_policy = "UPDATE task_graph_runs SET policy_hash=? WHERE task_id=?"
+        with case.events.transaction() as db:
+            db.execute(update_policy, ("0" * 64, case.task_id))
+        with pytest.raises(ForgePilotError, match="graph_policy_changed"):
+            await case.service.revalidate_candidate(case.task_id, **candidate)
+        assert len(case.artifacts("ValidationReport")) == 1
+        with case.events.transaction() as db:
+            db.execute(update_policy, (case.service.runner.policy.definition_hash, case.task_id))
+        bundle_id = await case.service.revalidate_candidate(case.task_id, **candidate)
         successor = case.events.artifacts.get(bundle_id)
         assert set(successor.content.changed_files) == {"src/value.cpp", "src/range.hpp"}
         assert successor.content.commit == revision.head_commit

@@ -593,14 +593,19 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
     }
     if (op != "mission.create" && o.value("task_id").toString() != id) return false;
     if (op == "mission.changes" || op == "mission.changes/decision" || op == "mission.changes/revalidate") {
-        if (op != "mission.changes" && (o.value("scope") != "task" || !validHash(o.value("candidate_id"))))
-            return false;
+        if (op != "mission.changes" && o.value("scope") != "task") return false;
+        if (!validHash(o.value("candidate_id"))
+            || !oneOf(o.value("candidate_status"), {"original", "applying", "validating", "failed", "ready", "empty", "interrupted"})
+            || (o.value("candidate_status") == "ready" && !validId(o.value("bundle_id").toString()))) return false;
+        for (const auto &key : {"can_keep", "can_undo", "undo_busy", "undo_pending", "empty_candidate"})
+            if (!o.value(key).isBool()) return false;
         if (!text(o.value("comparison_id")) || !o.value("files").isArray()) return false;
         QSet<QString> paths;
         for (const auto &entry : o.value("files").toArray()) {
             const auto file = entry.toObject();
             const auto path = file.value("path").toString();
-            if (path.isEmpty() || paths.contains(path) || !oneOf(file.value("change_type"), {"added", "deleted", "modified"}))
+            if (path.isEmpty() || paths.contains(path) || !validHash(file.value("version_id"))
+                || !file.value("kept").isBool() || !oneOf(file.value("change_type"), {"added", "deleted", "modified"}))
                 return false;
             for (const auto &key : {"before_sha256", "after_sha256"})
                 if (!file.value(key).isNull() && !validHash(file.value(key))) return false;

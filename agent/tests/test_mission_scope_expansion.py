@@ -269,6 +269,8 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
                 await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, PARTIAL + USES_HELPER)
             preview, before = await pending(client, path, "repair_1")
             assert preview["partial_change_set_artifact_id"] and PARTIAL.strip() in preview["partial_patch"]
+            paused = (await client.get(path + "/changes")).json()
+            assert paused["can_keep"] and not paused["can_undo"]
             attempt = await assert_file_comparison(client, path, "src/value.cpp", USES_HELPER, PARTIAL + USES_HELPER, **first)
             integrity = case.validator.guard.root / task_id / "integrity.json"
             first_baseline = integrity.read_bytes()
@@ -281,6 +283,7 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
             await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, USES_HELPER,
                                          scope="node", node_id="implementer", attempt=1)
             persisted, nodes = await pending(client, path, "repair_1")
+            assert not (await client.get(path + "/changes")).json()["can_undo"]
             await assert_pause_has_no_generic_resume(client, path, (await client.get(path)).json(), nodes, "repair_1")
             assert persisted["revision"] > preview["revision"]
             assert persisted == {**preview, "revision": persisted["revision"]}
@@ -305,6 +308,7 @@ async def test_repair_partial_replayed_after_restart_with_original_budget_and_ba
                 **first, "attempt": 2, "comparison_id": attempt["comparison_id"], "path": HELPER})
             assert stale.status_code == 409, stale.text
             cumulative = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, repaired)
+            assert not cumulative["can_keep"] and not cumulative["can_undo"]
             assert {item["path"] for item in cumulative["files"]} == {"src/value.cpp", HELPER}
             assert (await client.get(path + "/changes", params={**first, "attempt": 3})).status_code == 404
     finally:

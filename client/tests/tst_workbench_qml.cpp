@@ -127,6 +127,7 @@ struct Fixture {
             if (m.isEmpty()) { Source::json(r, {{"error", QJsonObject{{"code", "unknown_mission"}, {"message", "Unknown"}, {"details", QJsonArray{}}, {"task_id", QJsonValue::Null}}}}, 404); return; }
             if (r.path.endsWith("/events")) { streams.append(r); Source::stream(r, ": ready\n\n", false); return; }
             if (r.path.endsWith("/graph")) { Source::json(r, graph(m)); return; }
+            if (r.path.contains("/changes?")) { Source::json(r, taskChanges(id)); return; }
             if (r.path.endsWith("/artifacts")) {
                 Source::json(r, id == MissionA ? artifacts : QJsonObject{{"task_id", id}, {"items", QJsonArray{}}}); return;
             }
@@ -801,6 +802,7 @@ private slots:
         QTRY_VERIFY(ui.missions.synchronized());
         QVERIFY(ui.openNode("delivery_bundle"));
         auto *panel = ui.find("deliveryPanel"); QVERIFY(panel);
+        QTRY_VERIFY(ui.missions.delivery()->candidateValidated());
         ui.missions.delivery()->prepare(mode);
         QTRY_VERIFY(ui.missions.delivery()->canConfirm());
         ui.missions.delivery()->confirm();
@@ -876,7 +878,7 @@ private slots:
         QVERIFY(modeInput->setProperty("currentIndex", modeIndex));
         QVERIFY(targetInput->setProperty("text", targetBranch));
         auto *previewButton = ui.find("missionDeliveryPreviewButton"); QVERIFY(previewButton);
-        QVERIFY(previewButton->isEnabled());
+        QTRY_VERIFY(previewButton->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(previewButton, "clicked"));
         QTRY_VERIFY(ui.missions.delivery()->canConfirm());
         QCOMPARE(deliveryPosts.size(), 1);
@@ -969,6 +971,7 @@ private slots:
         ui.missions.selectMission(MissionA);
         QTRY_VERIFY(ui.missions.synchronized());
         QVERIFY(ui.openNode("delivery_bundle"));
+        QTRY_VERIFY(ui.missions.delivery()->candidateValidated());
         ui.missions.delivery()->prepare(mode, mode == "squash" ? "release/delivery" : "");
         QTRY_VERIFY(ui.missions.delivery()->canConfirm());
         auto *confirmButton = ui.find("missionDeliveryConfirmButton"); QVERIFY(confirmButton);

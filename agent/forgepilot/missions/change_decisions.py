@@ -1,4 +1,5 @@
 """Version-bound workbench decisions and validation of the resulting task candidate."""
+import asyncio
 from functools import partial
 from uuid import uuid4
 
@@ -34,12 +35,24 @@ class MissionChangeDecisions:
                 if action == "keep":
                     if not listing["can_keep"]:
                         raise ForgePilotError("invalid_state", "当前候选不可保留")
-                    self.store.missions.keep_versions(task_id, selected)
-                    return self.change_files(task_id, "task", None, None)
+                    if listing["undo_busy"]:
+                        self.store.missions.keep_versions(task_id, selected)
+                        return self.change_files(task_id, "task", None, None)
+            workspace = self._workspace(task_id)
+            if action == "keep":
+                # The task control lock excludes a new execution. Check for edits
+                # outside the writer without holding SQLite during Git I/O.
+                actual = await asyncio.to_thread(workspace.inspect_task, task_id)
+                if path is None:
+                    if review.changed_versions(actual.file_hashes) != review.versions:
+                        raise _changed()
+                elif actual.file_hashes.get(path) != selected[0]["after_sha256"]:
+                    raise _changed()
+                self.store.missions.keep_versions(task_id, selected)
+                return self.change_files(task_id, "task", None, None)
             if not listing["can_undo"] or (listing["undo_pending"] and path is not None):
                 raise ForgePilotError("invalid_state", "本轮执行结束后可撤销" if listing["undo_busy"]
                                       else "当前候选不可撤销")
-            workspace = self._workspace(task_id)
             revision = review.revision
             on_admitted = None
             if listing["undo_pending"]:
@@ -50,40 +63,37 @@ class MissionChangeDecisions:
                 head = revision["head_commit"] if revision else checkpoint.head_commit
                 hashes = revision["file_hashes"] if revision else checkpoint.file_hashes
                 expected = WorkspaceSnapshot(checkpoint.workspace_id, task_id, head, hashes)
-                baseline = next(cp for cp in review.checkpoints if cp.checkpoint_type == "plan_approved")
-                changed = {p for p in baseline.file_hashes.keys() | hashes.keys()
-                           if baseline.file_hashes.get(p) != hashes.get(p)}
-                if changed != review.net.keys() or any(
-                        f.before_sha256 != baseline.file_hashes.get(p) or f.after_sha256 != hashes.get(p)
-                        for p, f in review.net.items()):
+                if review.changed_versions(hashes) != review.versions:
                     raise _changed()
                 paths = [entry["path"] for entry in selected]
                 revision = dict(number=revision["number"] + 1 if revision else 1, status="applying",
                     checkpoint_id="review-" + uuid4().hex, workspace_id=expected.workspace_id,
                     before_head=head, before_files=dict(hashes), paths=paths,
-                    baseline_targets={p: baseline.file_hashes.get(p) for p in paths},
-                    input_changes=[dict(path=f.path, before_sha256=f.before_sha256, after_sha256=f.after_sha256)
-                                   for f in review.net.values()])
+                    baseline_targets={p: review.baseline.file_hashes.get(p) for p in paths})
                 on_admitted = partial(self.store.missions.save_review_revision, task_id, revision)
-            after = await self._git_operation(workspace.revert_review_files, task_id, expected=expected,
-                paths=revision["paths"], checkpoint_id=revision["checkpoint_id"], resume=listing["undo_pending"],
-                on_admitted=on_admitted)
-            revision.pop("before_files")
-            empty = len(revision["paths"]) == len(revision["input_changes"])
-            revision.update(status="empty" if empty else "validating", head_commit=after.head_commit,
-                            file_hashes=dict(after.file_hashes))
-            self.store.missions.save_review_revision(task_id, revision)
-            if not empty:
-                self._launch_candidate_validation(task_id, revision)
+            # Readers follow the last confirmed view, including on a resumed batch.
+            self._applying_reviews[task_id] = review.versions
+            try:
+                after = await self._git_operation(workspace.revert_review_files, task_id, expected=expected,
+                    paths=revision["paths"], baseline_targets=revision["baseline_targets"],
+                    checkpoint_id=revision["checkpoint_id"], resume=listing["undo_pending"], on_admitted=on_admitted)
+                revision.pop("before_files")
+                empty = after.file_hashes == review.baseline.file_hashes
+                revision.update(status="empty" if empty else "validating", head_commit=after.head_commit,
+                                file_hashes=dict(after.file_hashes))
+                self._publish_candidate(task_id, revision)
+            finally:
+                del self._applying_reviews[task_id]
             return self.change_files(task_id, "task", None, None)
 
-    def _launch_candidate_validation(self, task_id, revision):
+    def _publish_candidate(self, task_id, revision):
         async def validate():
             self.capacity.acquire("mission_candidate", task_id, message="Mission capacity reached")
             try:
                 workflow = self._workflow(task_id)
                 bundle = await workflow.revalidate_candidate(task_id, checkpoint_id=revision["checkpoint_id"],
-                    head_commit=revision["head_commit"], file_hashes=revision["file_hashes"])
+                    head_commit=revision["head_commit"], file_hashes=revision["file_hashes"],
+                    attempt=revision.get("validation_attempt", 1))
             finally:
                 self.capacity.release("mission_candidate", task_id)
             self.store.missions.save_review_revision(task_id, {**revision, "status": "ready", "bundle_id": bundle})
@@ -91,7 +101,12 @@ class MissionChangeDecisions:
         def failed(code):
             self.store.missions.save_review_revision(task_id, {**revision, "status": "failed", "error_code": code})
 
-        self._launch(task_id, validate(), on_failure=failed)
+        # A reader must not see "validating" without its worker and mistake
+        # the transition for an interrupted validation.
+        with self.store.missions.consistent_view():
+            self.store.missions.save_review_revision(task_id, revision)
+            if revision["status"] == "validating":
+                self._launch(task_id, validate(), on_failure=failed)
 
     async def revalidate_changes(self, task_id, candidate_id):
         return await self.runtime.submit(self._execute_control(self._retry_candidate, task_id, candidate_id))
@@ -104,7 +119,7 @@ class MissionChangeDecisions:
             if listing["candidate_status"] not in {"failed", "interrupted"} or not listing["can_undo"]:
                 raise ForgePilotError("invalid_state", "当前候选不可重新验证")
             revision = self.store.missions.review_revision(task_id)
-            revision.update(status="validating", error_code=None)
-            self.store.missions.save_review_revision(task_id, revision)
-            self._launch_candidate_validation(task_id, revision)
+            revision.update(status="validating", error_code=None,
+                            validation_attempt=revision.get("validation_attempt", 1) + 1)
+            self._publish_candidate(task_id, revision)
             return self.change_files(task_id, "task", None, None)

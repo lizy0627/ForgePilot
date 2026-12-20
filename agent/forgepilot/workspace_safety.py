@@ -16,6 +16,7 @@ import re
 import stat
 import threading
 import time
+from typing import Literal
 import uuid
 
 from .errors import ForgePilotError
@@ -686,9 +687,11 @@ class WriterLease:
 
     Lock files are never unlinked: deleting/recreating them would split owners
     across inodes. An unlocked file marked active is a stale lease and requires
-    explicit recover=True, even when the previous process appears dead.
+    explicit recovery, even when the previous process appears dead.
+    recover="owner" is limited to retries by the original task.
     """
-    def __init__(self, data_root: str | Path, repository_id: str, owner: str, *, recover: bool = False):
+    def __init__(self, data_root: str | Path, repository_id: str, owner: str, *,
+                 recover: bool | Literal["owner"] = False):
         if not _IDENTIFIER.fullmatch(repository_id) or not _IDENTIFIER.fullmatch(owner):
             raise ValueError("Invalid lease repository or owner")
         self.guard = Guard(data_root, create=True)
@@ -805,8 +808,11 @@ class WriterLease:
                 except (ValueError, UnicodeError):
                     raise ForgePilotError("workspace_lease_stale", "Lease metadata is corrupt; inspect before recovery") from None
                 self.previous = previous
-                if previous and previous.get("active") and not self.recover:
-                    raise ForgePilotError("workspace_lease_stale", "Previous writer did not release; explicit recovery is required")
+                if previous and previous.get("active"):
+                    if self.recover == "owner" and previous.get("owner") != self.owner:
+                        raise ForgePilotError("workspace_lease_stale", "Another task has an interrupted writer")
+                    if not self.recover:
+                        raise ForgePilotError("workspace_lease_stale", "Previous writer did not release; explicit recovery is required")
                 self._record(True)
                 return self
             except BaseException:

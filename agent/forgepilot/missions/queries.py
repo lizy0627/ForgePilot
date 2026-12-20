@@ -131,8 +131,13 @@ class MissionQueries:
             values = [item for item in self.artifacts(task_id)["items"] if item["artifact_type"] == artifact_type]
         if revision is None:
             return values, values[-1] if values else None
+        if revision["status"] == "ready":
+            bundle = self.store.missions.owned_artifact(task_id, revision["bundle_id"]).content
+            published = (bundle.change_set_artifact_id if artifact_type == "ChangeSet"
+                         else bundle.validation_report_artifact_id)
+            return values, next((item for item in values if item["artifact_id"] == published), None)
         head = revision.get("head_commit")
-        producer = revision_node_id(head, "validation_0") if head else None
+        producer = revision_node_id(head, "validation_0", revision.get("validation_attempt", 1)) if head else None
         current = next((item for item in reversed(values) if item["producer_node"] == producer), None)
         return values, current
 

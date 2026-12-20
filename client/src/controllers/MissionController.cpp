@@ -84,7 +84,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
     connect(&m_loader, &MissionSnapshotLoader::snapshotReady, this, &MissionController::commitSnapshot);
     connect(&m_changeReview, &ChangeReview::submissionChanged, this, &MissionController::updateAvailability);
     connect(&m_changeReview, &ChangeReview::changed, this, [this] {
-        m_delivery.setCandidateStatus(m_changeReview.candidateStatus());
+        m_delivery.setCandidate(m_changeReview.candidateStatus(), m_changeReview.decisionVersion(true));
     });
     connect(&m_changeReview, &ChangeReview::refreshMission, this, [this] {
         m_delivery.invalidatePreview();

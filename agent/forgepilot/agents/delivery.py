@@ -21,9 +21,11 @@ from ..models.accounting import ModelBudget
 from ..models.errors import category_of
 from ..models.profiles import legacy_configuration_payload
 from ..orchestration.frozen_graph import read_frozen_graph
+from ..orchestration.graph import validate_graph
 from ..orchestration.node_handlers import NodeContext
 from ..orchestration.models import (EdgeCondition, EdgeDefinition, FailureKind, GraphDefinition, NodeMetrics,
                                     NodeDefinition, NodeResult, NodeStatus, NodeType, _plain_json)
+from ..orchestration.workspace import WorkspaceSnapshot
 from ..repair import MAX_REPAIR_ROUNDS
 from ..validation_evidence import validation_passed
 from .implementation import ImplementationService
@@ -40,8 +42,10 @@ _PUBLIC_VALIDATION_GRAPH_IDS = frozenset({
 })
 
 
-def revision_node_id(head_commit, node_id):
-    return f"candidate_{head_commit}_{node_id}"
+def revision_node_id(head_commit, node_id, attempt=1):
+    # Keep published first-attempt IDs readable after upgrading.
+    suffix = f"_retry_{attempt}" if attempt > 1 else ""
+    return f"candidate_{head_commit}{suffix}_{node_id}"
 
 
 class DeliveryWorkflow(ImplementationService):
@@ -368,28 +372,31 @@ class DeliveryWorkflow(ImplementationService):
             raise ForgePilotError("artifact_scope", "Validation must bind one observed final ChangeSet")
         return matches[0]
 
-    async def revalidate_candidate(self, task_id, *, checkpoint_id, head_commit, file_hashes):
+    async def revalidate_candidate(self, task_id, *, checkpoint_id, head_commit, file_hashes, attempt=1):
         """Run a successor validation and review on the approved worktree, preserving graph history."""
         try:
             return await self._run_worker(task_id, self._validate_revision, task_id,
-                checkpoint_id, head_commit, file_hashes, cancel_graph=False)
+                checkpoint_id, head_commit, file_hashes, attempt, cancel_graph=False)
         except ArtifactStorageError as exc:
             raise ForgePilotError("graph_storage", "候选验证记录未能保存") from exc
 
-    def _validate_revision(self, task_id, checkpoint_id, head_commit, file_hashes):
+    def _validate_revision(self, task_id, checkpoint_id, head_commit, file_hashes, attempt):
         graph = self.load_frozen_graph(task_id)
+        snapshot = self.runner.store.snapshot(task_id)
+        self.runner.assert_definition(snapshot, validate_graph(graph))
         record = self.workspace.record(task_id)
         self.workspace.verify_checkpoint(record, checkpoint_id, head_commit, file_hashes)
-        current = self.workspace.inspect(record)
-        if current.head_commit != head_commit or current.file_hashes != file_hashes:
+        current = WorkspaceSnapshot(record["workspace_id"], task_id, head_commit, file_hashes)
+        if attempt > 1:
+            self.workspace.resume_candidate_validation(task_id, expected=current)
+        elif self.workspace.inspect(record) != current:
             raise ForgePilotError("comparison_changed", "Candidate checkpoint changed before validation")
-        snapshot = self.runner.store.snapshot(task_id)
         gate = next(node for node in snapshot.nodes if node.node_id == "execution_approval")
         inputs = self._approved_inputs(task_id, gate.result.output_artifact_ids)
 
         def context(node_id, extra=()):
             node = graph.node(node_id)
-            revision_node = replace(node, node_id=revision_node_id(head_commit, node_id),
+            revision_node = replace(node, node_id=revision_node_id(head_commit, node_id, attempt),
                                     settings=_plain_json(node.settings))
             ids = tuple(dict.fromkeys((*inputs, *extra)))
             return NodeContext(task_id, revision_node, 1, ids,

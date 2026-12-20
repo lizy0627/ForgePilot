@@ -88,17 +88,26 @@ def bundle_for(snapshot):
     )
 
 
-def test_squash_uses_fixed_identity_single_parent_and_keeps_task_branch(delivery_repo):
+@pytest.mark.parametrize("undo_existing", [False, True], ids=["both-files", "only-addition"])
+def test_squash_uses_fixed_identity_single_parent_and_keeps_task_branch(delivery_repo, undo_existing):
     manager, source, task = delivery_repo
     before = git(source, "rev-parse", "HEAD").strip()
     snapshot = change_and_validate(manager, task, new_file=True)
+    if undo_existing:
+        snapshot = manager.revert_review_files(task, expected=snapshot, paths=["file.txt"],
+                                               checkpoint_id="review-existing")
+        assert (source / "file.txt").read_bytes() == b"base\n"
+        assert not (source / "nested").exists()
+        manager.mark_validated(task, expected=snapshot)
     result = manager.deliver(task, "squash", approved=True, token=preview(manager, task))
     assert result["commit"].encode() == git(source, "rev-parse", "HEAD").strip()
     assert git(source, "show", "-s", "--format=%P", "HEAD").strip() == before
     assert git(source, "show", "-s", "--format=%an|%ae|%cn|%ce|%s", "HEAD").strip() == (
         b"ForgePilot|forgepilot@localhost|ForgePilot|forgepilot@localhost|forgepilot(delivery): squash validated result")
     assert not git(source, "status", "--porcelain=v1", "--untracked-files=all")
-    assert (source / "file.txt").read_bytes() == b"task\n"
+    assert (source / "file.txt").read_bytes() == (b"base\n" if undo_existing else b"task\n")
+    if undo_existing:
+        assert git(source, "diff", "--name-only", "HEAD^", "HEAD") == b"nested/new/result.txt\n"
     assert (source / "nested" / "new" / "result.txt").read_bytes() == b"new directory tree\n"
     assert manager.inspect_task(task) == snapshot
 

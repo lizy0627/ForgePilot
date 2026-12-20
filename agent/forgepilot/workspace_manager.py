@@ -5,7 +5,7 @@ flags and snapshots are supplied by the application after a human decision.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -18,7 +18,7 @@ from typing import TypedDict
 from uuid import uuid4
 
 from .errors import ForgePilotError
-from .path_identity import path_key, path_within, same_path
+from .path_identity import path_within, same_path
 from .git import AUTHOR, EMAIL, GIT_OUTPUT_LIMIT, SafeGit, repository_id_for
 from .process import executable
 from .repository import Repository, excluded
@@ -442,6 +442,7 @@ class WorkspaceManager(DeliveryMixin):
 
     def revert_review_files(self, task_id: str, *, expected: WorkspaceSnapshot, paths: Iterable[str],
                             checkpoint_id: str, resume: bool = False,
+                            baseline_targets: Mapping[str, str | None] | None = None,
                             on_admitted: Callable[[], None] | None = None) -> WorkspaceSnapshot:
         """Restore selected paths from the frozen delivery base, then checkpoint the result.
 
@@ -452,7 +453,7 @@ class WorkspaceManager(DeliveryMixin):
         from .file_access import atomic_replace, pinned_file
 
         checkpoint_id = _id(checkpoint_id)
-        with self._operation(task_id, recover=resume) as state:
+        with self._operation(task_id, recover="owner" if resume else False) as state:
             current = self._snapshot(state)
             repo = Repository(Path(state["worktree_path"]), "")
             paths = sorted({repo.normalize_plan_path(path) for path in paths})
@@ -468,6 +469,8 @@ class WorkspaceManager(DeliveryMixin):
                     final.pop(path, None)
                 if final.get(path) == expected.file_hashes.get(path):
                     raise ForgePilotError("workspace_changed", "Reviewed file has no change from the frozen baseline")
+            if baseline_targets is not None and {path: final.get(path) for path in paths} != baseline_targets:
+                raise ForgePilotError("comparison_changed", "撤销目标与任务批准的基线不符，请刷新任务变更")
             target = WorkspaceSnapshot(current.workspace_id, task_id, expected.head_commit, final)
             review = {"operation": "review", "checkpoint_id": checkpoint_id, "paths": paths,
                       "parent": expected.head_commit, "input_digest": sha256(_json(dict(expected.file_hashes))).hexdigest()}
@@ -498,7 +501,10 @@ class WorkspaceManager(DeliveryMixin):
                     # A crash after staging but before persisting the checkpoint intent.
                     if current != target:
                         raise ForgePilotError("workspace_changed", "Index changed during interrupted file review")
-                    self._verify_commit(state, git.run(["write-tree"]).stdout.decode().strip(), final)
+                    tree = git.run(["write-tree"]).stdout.decode().strip()
+                    # write-tree can populate the index's cache-tree extension.
+                    index = self._index_hash(state)
+                    self._verify_commit(state, tree, final)
             else:
                 self._assert_expected(state, expected)
                 self._check_scope(state, expected, target)
@@ -525,7 +531,15 @@ class WorkspaceManager(DeliveryMixin):
             # own durable intent. An interruption anywhere in staging is recoverable.
             self._set_expected(state, target)
             state.pop("intent")
-            return self.checkpoint_commit(task_id, kind="review", expected=target, checkpoint_id=checkpoint_id)
+            return self.checkpoint_commit(task_id, kind="review", expected=target, checkpoint_id=checkpoint_id,
+                                          review_paths=paths)
+
+    def resume_candidate_validation(self, task_id: str, *, expected: WorkspaceSnapshot) -> WorkspaceSnapshot:
+        """Release this task's stale lease without replaying a workspace operation."""
+        with self._operation(task_id, recover="owner") as state:
+            if state["status"] != "active" or state.get("intent") or state.get("writer_before"):
+                raise ForgePilotError("workspace_recovery", "Candidate validation requires a stable undelivered task")
+            return self._assert_expected(state, expected)
 
     def _artifact(self, state, name, data):
         name = validate_relative(name)
@@ -795,7 +809,7 @@ class WorkspaceManager(DeliveryMixin):
                        env={"GIT_AUTHOR_NAME": AUTHOR, "GIT_AUTHOR_EMAIL": EMAIL,
                             "GIT_COMMITTER_NAME": AUTHOR, "GIT_COMMITTER_EMAIL": EMAIL}).stdout.decode().strip()
 
-    def checkpoint_commit(self, task_id, *, kind, expected, repair_round=None, checkpoint_id=None):
+    def checkpoint_commit(self, task_id, *, kind, expected, repair_round=None, checkpoint_id=None, review_paths=()):
         self.policy.require(self.principal, Capability.COMMIT)
         message = self._message(kind, repair_round)
         checkpoint_id = _id(checkpoint_id or "cp-" + uuid4().hex)
@@ -817,10 +831,15 @@ class WorkspaceManager(DeliveryMixin):
             if state["branch"] is None:
                 raise ForgePilotError("workspace_approval", "Plan approval is required before checkpoint commits")
             git = self._git(state)
-            if "starter_source" in state:
-                starters = state["starter_source"]["files"]
-                if any(current.file_hashes.get(path) != digest for path, digest in starters.items()):
-                    raise ForgePilotError("workspace_scope", "The plan must preserve the confirmed starter files")
+            starters = state.get("starter_source", {}).get("files")
+            if starters is not None and any(current.file_hashes.get(path) != digest for path, digest in starters.items()):
+                raise ForgePilotError("workspace_scope", "The plan must preserve the confirmed starter files")
+            if review_paths:
+                # The path form of reset updates only the task index. Reuse the
+                # exact approved blobs and modes, even for now-ignored files.
+                git.run(["reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", state["base_ref"]],
+                        data=b"".join(b":(literal)" + path.encode() + b"\0" for path in review_paths))
+            elif starters is not None:
                 # Keep the exact original blobs even if clean filters would normalize their bytes.
                 tracked = self._stage_entries(git)
                 generated = sorted((tracked.keys() | current.file_hashes.keys()) - starters.keys())
