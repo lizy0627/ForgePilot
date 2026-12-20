@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+from functools import partial
 from uuid import uuid4
 
 from ..errors import ForgePilotError
@@ -88,13 +89,14 @@ class MissionControl:
     async def _approve(self, task_id, fields):
         async with self._control(task_id):
             revision = fields["expected_revision"]
-            self._check_execution_revision(task_id, revision)
             decision_type = fields.get("approval_type", "execution")
             if (decision_type not in ("execution", "scope_expansion")
                     or fields.get("decision") not in ("approved", "rejected")):
                 raise ForgePilotError("invalid_request", "Unknown mission approval type or decision")
             if decision_type == "scope_expansion":
+                self._check_revision(task_id, revision)
                 return await self._decide_scope_expansion(task_id, fields)
+            self._check_execution_revision(task_id, revision)
             self._idle(task_id)
             workflow = self._workflow(task_id)
             definition = workflow.load_frozen_graph(task_id)
@@ -140,11 +142,24 @@ class MissionControl:
         if running is not None and not running.done():
             await asyncio.shield(running)
         approved = fields["decision"] == "approved"
+        candidate = self.store.missions.review_revision(task_id)
+        if candidate and (candidate["status"] != "awaiting_scope" or candidate["writer_node"] != proposal["node_id"]):
+            raise _approval_conflict()
         workflow = self._workflow(task_id) if approved else None
+        before_approve = None
+        if approved:
+            before_approve = (partial(workflow.approve_candidate_scope, revision=candidate)
+                              if candidate else workflow.restore_scope_checkpoint)
         await asyncio.to_thread(self.scope_expansions.decide, task_id,
             **{name: fields[name] for name in ("expected_revision", "task_spec_hash", "plan_hash", "scope_hash")},
-            approved=approved, before_approve=workflow.restore_scope_checkpoint if approved else None)
-        if approved:
+            approved=approved, before_approve=before_approve)
+        if candidate:
+            if approved:
+                candidate.update(status="editing", attempt=candidate["attempt"] + 1)
+            else:
+                candidate.update(status="edit_failed", error_code="scope_rejected")
+            self._publish_candidate(task_id, candidate)
+        elif approved:
             self._launch(task_id, workflow.run(task_id))
         return self.get(task_id)
 

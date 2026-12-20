@@ -84,7 +84,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
     connect(&m_loader, &MissionSnapshotLoader::snapshotReady, this, &MissionController::commitSnapshot);
     connect(&m_changeReview, &ChangeReview::submissionChanged, this, &MissionController::updateAvailability);
     connect(&m_changeReview, &ChangeReview::changed, this, [this] {
-        m_delivery.setCandidate(m_changeReview.candidateStatus(), m_changeReview.decisionVersion(true));
+        m_delivery.setCandidate(m_changeReview.candidateStatus(), m_changeReview.candidateId());
     });
     connect(&m_changeReview, &ChangeReview::refreshMission, this, [this] {
         m_delivery.invalidatePreview();
@@ -600,6 +600,7 @@ void MissionController::scheduleRefresh(int delay)
     const auto current = continuation();
     m_synchronized = false; updateAvailability();
     if (!current()) return;
+    m_loader.setCandidateScopeNode(m_changeReview.pendingScopeNode());
     m_loader.refresh(delay);
 }
 void MissionController::received(quint64 request, const QString &task, const QJsonObject &body)
@@ -691,7 +692,9 @@ void MissionController::commitSnapshot(const MissionSnapshot &snapshot)
     if (!current()) return;
     updateAvailability();
     if (!current()) return;
-    if (MissionProtocol::terminal(status())) { m_streamSelected = false; m_sse.disconnect(); return; }
+    if (MissionProtocol::terminal(status()) && m_changeReview.candidateStatus() != "editing") {
+        m_streamSelected = false; m_sse.disconnect(); return;
+    }
     const auto cursor = mission.value("last_event_id").toString();
     if (!m_streamSelected || m_sse.connectionState() == "disconnected" || m_sse.connectionState() == "ended" || m_sse.connectionState() == "error") {
         m_streamSelected = true; m_sse.connectToMission(m_task, cursor, revision());

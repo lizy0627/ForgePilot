@@ -3341,6 +3341,10 @@
             "title": "Can Keep",
             "type": "boolean"
           },
+          "can_revise": {
+            "title": "Can Revise",
+            "type": "boolean"
+          },
           "can_undo": {
             "title": "Can Undo",
             "type": "boolean"
@@ -3358,7 +3362,10 @@
               "failed",
               "ready",
               "empty",
-              "interrupted"
+              "interrupted",
+              "editing",
+              "awaiting_scope",
+              "edit_failed"
             ],
             "title": "Candidate Status",
             "type": "string"
@@ -3370,6 +3377,13 @@
           "empty_candidate": {
             "title": "Empty Candidate",
             "type": "boolean"
+          },
+          "feedback_history": {
+            "items": {
+              "$ref": "#/components/schemas/MissionSelectionRecord"
+            },
+            "title": "Feedback History",
+            "type": "array"
           },
           "files": {
             "items": {
@@ -3389,6 +3403,18 @@
               }
             ],
             "title": "Node Id"
+          },
+          "pending_scope_node": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Scope Node"
           },
           "scope": {
             "enum": [
@@ -3421,6 +3447,9 @@
           "candidate_id",
           "can_keep",
           "can_undo",
+          "can_revise",
+          "pending_scope_node",
+          "feedback_history",
           "undo_busy",
           "undo_pending",
           "candidate_status",
@@ -4292,6 +4321,143 @@
           "acceptance_criteria_ids"
         ],
         "title": "MissionScopeFile",
+        "type": "object"
+      },
+      "MissionSelectionFeedback": {
+        "additionalProperties": false,
+        "description": "Right-hand source coordinates. Lines are one-based, columns count UTF-16\ncode units from zero and the end position is exclusive.",
+        "properties": {
+          "candidate_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "end_column": {
+            "minimum": 0.0,
+            "title": "End Column",
+            "type": "integer"
+          },
+          "end_line": {
+            "minimum": 1.0,
+            "title": "End Line",
+            "type": "integer"
+          },
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "requirement": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Requirement",
+            "type": "string"
+          },
+          "start_column": {
+            "minimum": 0.0,
+            "title": "Start Column",
+            "type": "integer"
+          },
+          "start_line": {
+            "minimum": 1.0,
+            "title": "Start Line",
+            "type": "integer"
+          },
+          "version_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id",
+          "version_id",
+          "path",
+          "start_line",
+          "start_column",
+          "end_line",
+          "end_column",
+          "requirement"
+        ],
+        "title": "MissionSelectionFeedback",
+        "type": "object"
+      },
+      "MissionSelectionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "end_column": {
+            "minimum": 0.0,
+            "title": "End Column",
+            "type": "integer"
+          },
+          "end_line": {
+            "minimum": 1.0,
+            "title": "End Line",
+            "type": "integer"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "requirement": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Requirement",
+            "type": "string"
+          },
+          "selected_text": {
+            "title": "Selected Text",
+            "type": "string"
+          },
+          "start_column": {
+            "minimum": 0.0,
+            "title": "Start Column",
+            "type": "integer"
+          },
+          "start_line": {
+            "minimum": 1.0,
+            "title": "Start Line",
+            "type": "integer"
+          },
+          "task_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "version_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id",
+          "version_id",
+          "path",
+          "start_line",
+          "start_column",
+          "end_line",
+          "end_column",
+          "requirement",
+          "task_id",
+          "number",
+          "selected_text"
+        ],
+        "title": "MissionSelectionRecord",
         "type": "object"
       },
       "MissionSkills": {
@@ -13950,6 +14116,147 @@
           }
         },
         "summary": "Revalidate Changes"
+      }
+    },
+    "/api/v2/missions/{task_id}/changes/revise": {
+      "post": {
+        "description": "Continue from the displayed candidate. Reselect after a 409 comparison_changed.",
+        "operationId": "revise_changes_api_v2_missions__task_id__changes_revise_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissionSelectionFeedback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionChangeFiles"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissionErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Revise Changes"
       }
     },
     "/api/v2/missions/{task_id}/delivery": {

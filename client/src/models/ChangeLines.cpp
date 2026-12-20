@@ -159,6 +159,17 @@ QVariant ChangeLines::data(const QModelIndex &index, int role) const
     }
 }
 
+QString ChangeLines::selectedText(int startLine, int startColumn, int endLine, int endColumn) const
+{
+    // TextInput and QString use UTF-16 offsets. Use the original lines so the
+    // selected range includes real line endings but no alignment placeholders.
+    if (startLine < 1 || endLine < startLine || endLine > m_new.size()) return {};
+    if (startLine == endLine) return m_new.at(startLine - 1).mid(startColumn, endColumn - startColumn);
+    auto text = m_new.at(startLine - 1).mid(startColumn);
+    for (int i = startLine; i < endLine - 1; ++i) text += m_new.at(i);
+    return text + m_new.at(endLine - 1).left(endColumn);
+}
+
 void ChangeLines::setTexts(const QString &before, const QString &after)
 {
     beginResetModel();

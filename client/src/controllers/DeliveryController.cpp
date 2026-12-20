@@ -97,7 +97,9 @@ bool DeliveryController::canConfirm() const
 }
 QString DeliveryController::abandonBlockReason() const
 {
-    if (m_candidateStatus == "validating" || m_candidateStatus == "applying")
+    if (m_candidateStatus == "awaiting_scope")
+        return tr("请先批准或拒绝扩围申请。");
+    if (m_candidateStatus == "validating" || m_candidateStatus == "applying" || m_candidateStatus == "editing")
         return tr("候选处理结束后可放弃工作区。");
     if (!m_mission.isEmpty() && !hasRevisedCandidate() && !MissionProtocol::terminal(m_mission.value("status").toString()))
         return MissionProtocol::errorMessage("mission_cancel_required", 409);

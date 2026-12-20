@@ -52,6 +52,16 @@ void ApprovalController::setSnapshot(const MissionSnapshot &snapshot)
     m_executionPending = m_scopePending = false;
     m_scopeExpansion = {};
     const auto &scope = snapshot.scopeExpansion;
+    // A selection writer can request more files after the original graph finished.
+    // The candidate identifies the writer, the snapshot fence binds its proposal.
+    if (!snapshot.candidateScopeNode.isEmpty() || mission.value("status") != "awaiting_human") {
+        if (scope.value("node_id") == snapshot.candidateScopeNode && scope.value("status") == "pending") {
+            m_scopeExpansion = scope;
+            m_scopePending = true;
+        }
+        m_stale = false; emit changed();
+        return;
+    }
     for (const auto &entry : snapshot.graph.value("nodes").toArray()) {
         const auto node = entry.toObject();
         if (node.value("status") != "awaiting_human") continue;
@@ -74,8 +84,7 @@ void ApprovalController::setEnabled(bool enabled)
 { if (m_enabled != enabled) { m_enabled = enabled; emit changed(); } }
 bool ApprovalController::canDecide() const
 {
-    return m_api && m_enabled && !m_stale && !busy()
-        && m_mission.value("status") == "awaiting_human";
+    return m_api && m_enabled && !m_stale && !busy();
 }
 bool ApprovalController::available() const
 {

@@ -143,6 +143,7 @@ struct Fixture {
     int previewCount = 0;
     Request pendingConfirmation;
     QJsonArray reviewDetails{reviewDetail("src/window.cpp", "old", "new")};
+    QJsonArray feedbackHistory;
     QString reviewVersion = QString(64, 'a');
     QSet<QString> keptPaths;
     QString candidateStatus = "original";
@@ -292,11 +293,14 @@ struct Fixture {
                     ? detail.value("after").toObject().value("sha256") : detail.value("before").toObject().value("sha256")}});
         }
         const bool applying = candidateStatus == "applying";
-        const bool busy = mission.value("status") == "running" || candidateStatus == "validating" || (applying && !undoPending);
+        const bool busy = mission.value("status") == "running" || candidateStatus == "validating"
+            || candidateStatus == "editing" || (applying && !undoPending);
         Source::json(request, {{"files", files}, {"task_id", MissionId}, {"comparison_id", reviewVersion}, {"scope", scope},
             {"candidate_id", reviewVersion}, {"candidate_status", candidateStatus}, {"undo_pending", undoPending},
+            {"pending_scope_node", candidateStatus == "awaiting_scope" ? QJsonValue("candidate_1_implementer") : QJsonValue::Null},
             {"bundle_id", candidateStatus == "ready" ? QJsonValue(B) : QJsonValue::Null},
             {"can_keep", !node && !files.isEmpty() && !applying}, {"can_undo", !node && !busy && (undoPending || !files.isEmpty())},
+            {"can_revise", !node && !busy && !applying && !files.isEmpty()}, {"feedback_history", feedbackHistory},
             {"undo_busy", busy}, {"empty_candidate", candidateStatus == "empty"},
             {"node_id", node ? QJsonValue(query.queryItemValue("node_id")) : QJsonValue::Null},
             {"attempt", node ? QJsonValue(query.queryItemValue("attempt").toInt()) : QJsonValue::Null}});
@@ -2654,6 +2658,119 @@ print(json.dumps(result))
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void feedbackUsesRightSourcePositionsAndKeepsDraftAcrossWrites()
+    {
+        Fixture fixture;
+        fixture.setPhase("running", "repair_1");
+        const QString path = "src/window.cpp";
+        const QString before = "begin\r\nremoved\r\nanchor\r\nold\r\n\r\nend();\r\nreturn;\r\n";
+        const QString after = "begin\r\nanchor\r\n// 中文🚀 input\r\n\r\nfinish(é);\r\nreturn;\r\n";
+        const QString updated = QString(after).replace("input", "value");
+        const QString selected = "value\r\n\r\nfinish(é)";
+        const QString requirement = "空输入时直接返回";
+        fixture.reviewDetails = {reviewDetail(path, before, after)};
+        Request feedback;
+        fixture.intercept = [&](const Request &r) {
+            if (!r.path.endsWith("/changes/revise")) return false;
+            feedback = r;
+            auto entry = r.body;
+            entry["number"] = 1;
+            entry["task_id"] = MissionId;
+            entry["selected_text"] = selected;
+            fixture.feedbackHistory.append(entry);
+            fixture.candidateStatus = "editing";
+            fixture.serveReview(r);
+            return true;
+        };
+        Ui ui(fixture, 860, 640);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QVERIFY(ui.click("agentWorkbenchModeButton"));
+        ui.missions.selectMission(MissionId);
+        QTRY_VERIFY(ui.missions.synchronized() && !fixture.streams.isEmpty());
+        QVERIFY(ui.click("workflowOpenChanges"));
+        auto *review = ui.missions.changeReview();
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "// 中文🚀 input"));
+        auto *action = ui.find("changeReaderRevise");
+        QVERIFY(action && !action->isEnabled());
+        const auto source = [&](int line) {
+            auto *cell = ui.find("changeReaderNewCell", "lineNumber", QString::number(line));
+            return cell ? ui.find("changeReaderSource", {}, {}, cell) : nullptr;
+        };
+        const auto point = [&](int line, int column) {
+            auto *text = source(line);
+            QRectF rect;
+            if (!text || !QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, rect),
+                                                    Q_ARG(int, column))) return QPoint();
+            return text->mapToScene(QPointF(rect.x(), text->height() / 2)).toPoint();
+        };
+        const auto drag = [&](QPoint start, QPoint end) {
+            QVERIFY(!start.isNull() && !end.isNull());
+            QTest::mousePress(ui.window, Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(ui.window, end);
+            QTest::mouseRelease(ui.window, Qt::LeftButton, Qt::NoModifier, end);
+        };
+        QTRY_VERIFY(source(0) && source(3) && source(5));
+        drag(point(0, 0), point(3, 3)); // A left-only deletion cannot start a selection.
+        QVERIFY(!action->isEnabled());
+        const int column = QString("// 中文🚀 ").size();
+        drag(point(3, 3), point(3, column - 1));
+        QTRY_VERIFY(action->isEnabled());
+        QCOMPARE(source(3)->property("selectedText").toString(), QString("中文🚀"));
+        QVERIFY(ui.click(action));
+        QTRY_VERIFY(showsText(ui.find("feedbackLines"), "第 3 行"));
+        QCOMPARE(ui.find("feedbackCode")->property("text").toString(), QString("中文🚀"));
+        auto *editor = ui.find("feedbackRequirement");
+        QVERIFY(editor && editor->isEnabled());
+        editor->setProperty("text", requirement);
+        QVERIFY(!ui.find("feedbackSubmit")->isEnabled());
+        QVERIFY(showsText(ui.find("feedbackNotice"), "本轮执行结束"));
+        fixture.reviewVersion = QString(64, 'b');
+        fixture.reviewDetails = {reviewDetail(path, before, updated)};
+        fixture.setPhase("running", "repair_1", 9);
+        const auto digest = fixture.reviewDetails.first().toObject().value("after").toObject().value("sha256");
+        fixture.sendEvent("workspace.file_changed", "repair_1", {{"path", path}, {"after_sha256", digest}, {"attempt", 1}});
+        QTRY_VERIFY(showsText(ui.find("feedbackNotice"), "重新确认选区"));
+        QCOMPARE(editor->property("text").toString(), requirement);
+        QVERIFY(!ui.find("feedbackSubmit")->isEnabled());
+        QVERIFY(ui.capture("workflow-feedback-stale"));
+        QVERIFY(ui.click("feedbackReselect"));
+        QTRY_VERIFY(!action->isEnabled());
+        QVERIFY(feedback.path.isEmpty());
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "// 中文🚀 value"));
+        drag(point(5, 9), point(3, column)); // Reverse drag through a real blank line.
+        QVERIFY(action->isEnabled());
+        QVERIFY(ui.capture("workflow-feedback-selection"));
+        QVERIFY(ui.click(action));
+        QTRY_VERIFY(showsText(ui.find("feedbackPath"), path));
+        QVERIFY(showsText(ui.find("feedbackLines"), "第 3–5 行"));
+        QCOMPARE(ui.find("feedbackCode")->property("text").toString(), QString(selected).replace("\r\n", "\n"));
+        QCOMPARE(editor->property("text").toString(), requirement);
+        fixture.setPhase("succeeded", "", 10);
+        review->refresh({});
+        QTRY_VERIFY(ui.find("feedbackSubmit")->isEnabled());
+        QVERIFY(ui.capture("workflow-feedback-submit"));
+        QVERIFY(ui.click("feedbackSubmit"));
+        QTRY_COMPARE(review->candidateStatus(), QString("editing"));
+        QCOMPARE(feedback.path, "/api/v2/missions/" + MissionId.toUtf8() + "/changes/revise");
+        QCOMPARE(feedback.body, QJsonObject({{"candidate_id", QString(64, 'b')}, {"version_id", digest}, {"path", path},
+            {"start_line", 3}, {"start_column", column}, {"end_line", 5}, {"end_column", 9}, {"requirement", requirement}}));
+        fixture.reviewVersion = QString(64, 'c');
+        fixture.reviewDetails = {reviewDetail(path, before, QString(updated).replace("finish(é);", "if (empty) return;"))};
+        fixture.candidateStatus = "ready";
+        review->refresh({});
+        QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "if (empty) return;"));
+        QCOMPARE(ui.find("changeReaderRevise"), action);
+        QVERIFY(!action->isEnabled());
+        QVERIFY(ui.click("changeReaderFeedbackHistory"));
+        QTRY_VERIFY(showsText(ui.find("feedbackHistoryRequirement"), requirement));
+        QVERIFY(showsText(ui.find("feedbackCode"), "finish(é)"));
+        QVERIFY(ui.capture("workflow-feedback-history"));
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.find("feedbackHistoryRequirement") || !ui.find("feedbackHistoryRequirement")->isVisible());
+        QVERIFY(ui.find("workflowCodeChangeReader"));
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
+
     void reviewEntryUsesNodeOrTaskScope_data()
     {
         QTest::addColumn<QString>("node");
@@ -3415,15 +3532,25 @@ print(json.dumps(result))
         QCOMPARE(source.requests.size(), 1);
         QCOMPARE(source.requests.first().method, "GET");
     }
+    void scopePanelFollowsExplicitActionOnCustomNode_data()
+    {
+        QTest::addColumn<bool>("selection");
+        QTest::newRow("plan") << false;
+        QTest::newRow("selection") << true;
+    }
     void scopePanelFollowsExplicitActionOnCustomNode()
     {
+        QFETCH(bool, selection);
         Fixture fixture;
-        const QString writer = "apply_changes";
-        fixture.nodes.append(QJsonObject{{"node_id", writer}, {"node_type", "agent"},
-            {"pending_action", "scope_expansion"}, {"result", QJsonValue::Null}});
-        fixture.definitions.append(QJsonObject{{"node_id", writer}, {"node_type", "agent"},
-            {"handler", "apply_patch"}, {"dependencies", QJsonArray{}}, {"agent_id", "writer.v1"},
-            {"agent_definition_hash", QJsonValue::Null}, {"settings", QJsonObject{}}});
+        const QString writer = selection ? "candidate_1_implementer" : "apply_changes";
+        if (selection) fixture.candidateStatus = "awaiting_scope";
+        else {
+            fixture.nodes.append(QJsonObject{{"node_id", writer}, {"node_type", "agent"},
+                {"pending_action", "scope_expansion"}, {"result", QJsonValue::Null}});
+            fixture.definitions.append(QJsonObject{{"node_id", writer}, {"node_type", "agent"},
+                {"handler", "apply_patch"}, {"dependencies", QJsonArray{}}, {"agent_id", "writer.v1"},
+                {"agent_definition_hash", QJsonValue::Null}, {"settings", QJsonObject{}}});
+        }
         auto proposal = fixtureJson("protocol/examples.json").value("mission_scope_expansion_preview").toObject();
         proposal["task_id"] = MissionId; proposal["node_id"] = writer;
         auto items = fixture.artifacts.value("items").toArray();
@@ -3445,8 +3572,14 @@ print(json.dumps(result))
         plan["content"] = content;
         items.append(spec); items.append(plan);
         fixture.artifacts["items"] = items;
-        fixture.setPhase("awaiting_human", writer, proposal.value("revision").toInteger());
+        fixture.setPhase(selection ? "succeeded" : "awaiting_human", writer, proposal.value("revision").toInteger());
         fixture.intercept = [&](const Request &r) {
+            if (selection && r.path.endsWith("/approvals")) {
+                fixture.approvals.append(r.body);
+                fixture.candidateStatus = "editing";
+                Source::json(r, fixture.mission, 202);
+                return true;
+            }
             if (!r.path.endsWith("/scope-expansion")) return false;
             Source::json(r, proposal);
             return true;
@@ -3456,9 +3589,13 @@ print(json.dumps(result))
         QVERIFY(ui.click("agentWorkbenchModeButton"));
         ui.missions.selectMission(MissionId);
         QTRY_VERIFY(ui.missions.approval()->scopeAvailable());
-        QVERIFY(ui.click("workflowAttentionButton"));
-        QTRY_VERIFY(ui.find("workflowScopePanel") && ui.find("workflowScopePanel")->isVisible());
-        auto *approve = ui.find("workflowScopeApprove");
+        if (selection) {
+            QVERIFY(ui.click("workflowOpenChanges"));
+            QTRY_VERIFY(ui.find("changeReaderScopeRequest") && ui.find("changeReaderScopeRequest")->isEnabled());
+            QVERIFY(ui.click("changeReaderScopeRequest"));
+        } else QVERIFY(ui.click("workflowAttentionButton"));
+        QTRY_VERIFY(ui.find("workflowScopePanel", "visible", "true"));
+        auto *approve = ui.find("workflowScopeApprove", "visible", "true");
         QVERIFY(approve && approve->isEnabled());
         QSignalSpy accepted(ui.missions.approval(), &ApprovalController::scopeExpansionApproved);
         QVERIFY(ui.click(approve));
@@ -3470,7 +3607,8 @@ print(json.dumps(result))
         for (const auto key : {"task_spec_hash", "plan_hash", "scope_hash"})
             QCOMPARE(decision.value(key), proposal.value(key));
         QTRY_COMPARE(accepted.size(), 1);
-        QTRY_COMPARE(ui.missions.status(), QString("running"));
+        if (selection) QTRY_COMPARE(ui.missions.changeReview()->candidateStatus(), QString("editing"));
+        else QTRY_COMPARE(ui.missions.status(), QString("running"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void missionSkillsFromMain()

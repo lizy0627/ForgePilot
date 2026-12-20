@@ -76,6 +76,14 @@ bool only(const QJsonObject &o, const QSet<QString> &fields) {
 bool optional(const QJsonObject &o, const QString &name, bool (*check)(const QJsonValue &)) {
     return !o.contains(name) || check(o.value(name));
 }
+bool changeFeedback(const QJsonObject &o) {
+    const auto start = o.value("start_line"), end = o.value("end_line");
+    const auto from = o.value("start_column"), to = o.value("end_column");
+    return MissionProtocol::validHash(o.value("candidate_id")) && MissionProtocol::validHash(o.value("version_id"))
+        && text(o.value("path")) && !o.value("requirement").toString().trimmed().isEmpty()
+        && integer(start, 1) && integer(end, 1) && integer(from) && integer(to)
+        && (start.toInteger() < end.toInteger() || (start == end && from.toInteger() < to.toInteger()));
+}
 bool projectContext(const QJsonValue &value) {
     if (value.isNull()) return true;
     if (!value.isObject()) return false;
@@ -592,11 +600,21 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
                                       : delivery(o.value("delivery"), id);
     }
     if (op != "mission.create" && o.value("task_id").toString() != id) return false;
-    if (op == "mission.changes" || op == "mission.changes/decision" || op == "mission.changes/revalidate") {
+    if (op == "mission.changes" || op == "mission.changes/decision" || op == "mission.changes/revalidate"
+        || op == "mission.changes/revise") {
         if (op != "mission.changes" && o.value("scope") != "task") return false;
         if (!validHash(o.value("candidate_id"))
-            || !oneOf(o.value("candidate_status"), {"original", "applying", "validating", "failed", "ready", "empty", "interrupted"})
+            || !oneOf(o.value("candidate_status"), {"original", "applying", "validating", "failed", "ready", "empty",
+                                                     "interrupted", "editing", "edit_failed", "awaiting_scope"})
             || (o.value("candidate_status") == "ready" && !validId(o.value("bundle_id").toString()))) return false;
+        if (o.contains("can_revise") && !o.value("can_revise").isBool()) return false;
+        if (o.value("candidate_status") == "awaiting_scope" && !text(o.value("pending_scope_node"))) return false;
+        if (!optional(o, "feedback_history", objects)) return false;
+        for (const auto &entry : o.value("feedback_history").toArray()) {
+            const auto feedback = entry.toObject();
+            if (feedback.value("task_id") != id || !integer(feedback.value("number"), 1)
+                || !text(feedback.value("selected_text")) || !changeFeedback(feedback)) return false;
+        }
         for (const auto &key : {"can_keep", "can_undo", "undo_busy", "undo_pending", "empty_candidate"})
             if (!o.value(key).isBool()) return false;
         if (!text(o.value("comparison_id")) || !o.value("files").isArray()) return false;
@@ -623,6 +641,9 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
     return validMission(o);
 }
 bool MissionProtocol::validRequest(const QString &op, const QJsonObject &o) {
+    if (op == "mission.changes/revise")
+        return only(o, {"candidate_id", "version_id", "path", "start_line", "start_column",
+                        "end_line", "end_column", "requirement"}) && changeFeedback(o);
     if (op == "mission.changes/revalidate")
         return only(o, {"candidate_id"}) && validHash(o.value("candidate_id"));
     if (op == "mission.changes/decision") {

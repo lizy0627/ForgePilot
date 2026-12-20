@@ -67,6 +67,8 @@ class MissionChangeReview:
             validators = {cp.node_id for cp in self.checkpoints if cp.checkpoint_type == "validated"}
         deliveries = {node.node_id for node in nodes if node.node_type is NodeType.DELIVERY}
         if scope == "node":
+            writers.update(cp.node_id for cp in self.checkpoints if cp.checkpoint_type == "implementation"
+                           and cp.node_id.startswith("candidate_"))
             if node_id in writers and service.graphs.attempt_record(task_id, node_id, attempt):
                 files, _ = self.writer_files(node_id, attempt)
             elif node_id in deliveries:
@@ -94,6 +96,10 @@ class MissionChangeReview:
         identity = [task_id, scope, node_id, attempt, self.base_commit, self.sources, self.attempts, self.index]
         self.comparison_id = content_sha256(identity)
         candidate = (self.revision["checkpoint_id"], self.revision["status"] == "applying") if self.revision else None
+        if self.revision and "writer_node" in self.revision:
+            # Checkpoint publication alone does not invalidate a draft written
+            # against the final live bytes of this same attempt.
+            candidate = (self.revision["writer_node"], self.revision["attempt"])
         self.versions = {(p, f.before_sha256, f.after_sha256) for p, f in self.net.items()}
         self.candidate_id = content_sha256([task_id, scope, self.base_commit, candidate, sorted(self.versions)])
         kept = service.store.missions.kept_versions(task_id) if scope == "task" else {}
@@ -119,7 +125,17 @@ class MissionChangeReview:
                     raise ForgePilotError("workspace_changed", "撤销中断后工作树另有改动，请检查任务工作树")
                 versions = self.changed_versions(hashes)
         else:
-            versions = self.changed_versions(revision["file_hashes"])
+            # The original graph remains immutable. Follow each completed edit
+            # for its stored bytes, and overlay only this writer's live writes.
+            self.attempts.extend((cp.node_id, cp.attempt) for cp in self.checkpoints
+                                 if cp.checkpoint_type == "implementation" and cp.node_id.startswith("candidate_"))
+            hashes = revision["file_hashes"]
+            if revision["status"] == "editing":
+                writer = revision["writer_node"], revision["attempt"]
+                if writer not in self.attempts:
+                    self.attempts.append(writer)
+                hashes = self.service.store.missions.writer_manifest(self.task_id, *writer, hashes)
+            versions = self.changed_versions(hashes)
         # Recompute against the original approval, even for successive revisions.
         # Keep historical hunks only when both endpoint hashes still match.
         patches = {(f.path, f.before_sha256, f.after_sha256): f.patch for f in originals}
@@ -135,7 +151,7 @@ class MissionChangeReview:
         status = self.revision["status"] if self.revision else "original"
         operation = service._running.get(task_id)
         running = operation is not None and not operation.done()
-        if status == "validating" and not running:
+        if status in {"validating", "editing"} and not running:
             status = "interrupted"
         active = (self.scope == "task" and self.executable and self.baseline is not None
                   and not service.store.missions.was_delivered(task_id))
@@ -145,11 +161,16 @@ class MissionChangeReview:
         # Its partial writes must first go through the writer's own recovery.
         completed = {(cp.node_id, cp.attempt) for cp in self.checkpoints
                      if cp.checkpoint_type in {"implementation", "repair"}}
-        checkpointed = bool(completed) and completed.issuperset(self.attempts)
+        checkpointed = (bool(completed) and completed.issuperset(self.attempts)
+                        and not (self.revision and self.revision["status"] in {"editing", "awaiting_scope"}))
+        stable = active and not busy and bool(self.files) and checkpointed and not applying
         return dict(task_id=task_id, scope=self.scope, node_id=self.node_id, attempt=self.attempt,
                     comparison_id=self.comparison_id, candidate_id=self.candidate_id, files=self.index,
+                    can_revise=stable and any(f.after_sha256 for f in self.files.values()),
+                    pending_scope_node=self.revision["writer_node"] if status == "awaiting_scope" else None,
+                    feedback_history=service.store.missions.feedback_history(task_id) if self.revision else [],
                     can_keep=active and bool(self.files) and not applying,
-                    can_undo=active and not busy and (self.undo_pending or bool(self.files) and checkpointed),
+                    can_undo=stable or (active and not busy and self.undo_pending),
                     undo_busy=active and busy, undo_pending=self.undo_pending, candidate_status=status,
                     bundle_id=self.revision.get("bundle_id") if status == "ready" else None,
                     empty_candidate=status == "empty")

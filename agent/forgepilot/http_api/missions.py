@@ -9,7 +9,7 @@ from ..api_v2_models import (
     MissionDeliveryResponse, MissionDiff, MissionErrorResponse, MissionGraph,
     MissionID, MissionHash, MissionPage, MissionRecoveryResponse, MissionResponse, MissionResume, MissionRetry,
     MissionValidation, PreviewMission, MissionSourcePreview, MissionScopeExpansion,
-    MissionSkills,
+    MissionSelectionFeedback, MissionSkills,
 )
 from ..errors import ForgePilotError
 from .events import mission_events_response
@@ -168,6 +168,11 @@ def register_mission_routes(app, service: MissionService, streams):
     @app.post(prefix + "/{task_id}/changes/revalidate", response_model=MissionChangeFiles, responses=errors)
     async def revalidate_changes(task_id: MissionID, body: MissionCandidateSelection):
         return await service.revalidate_changes(task_id, body.candidate_id)
+
+    @app.post(prefix + "/{task_id}/changes/revise", response_model=MissionChangeFiles, responses=errors)
+    async def revise_changes(task_id: MissionID, body: MissionSelectionFeedback):
+        """Continue from the displayed candidate. Reselect after a 409 comparison_changed."""
+        return await service.revise_changes(task_id, **body.model_dump())
 
     @app.get(prefix + "/{task_id}/scope-expansion", response_model=MissionScopeExpansion, responses=errors)
     def mission_scope_expansion(task_id: MissionID):

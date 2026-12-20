@@ -20,6 +20,11 @@ class ChangeReview : public QObject {
     Q_PROPERTY(QString patch READ patch NOTIFY changed)
     Q_PROPERTY(bool canKeep READ canKeep NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
+    Q_PROPERTY(bool canRevise READ canRevise NOTIFY changed)
+    Q_PROPERTY(bool revising READ revising NOTIFY changed)
+    Q_PROPERTY(QString candidateId READ candidateId NOTIFY changed)
+    Q_PROPERTY(QString fileVersion READ fileVersion NOTIFY changed)
+    Q_PROPERTY(QVariantList feedbackHistory READ feedbackHistory NOTIFY changed)
     Q_PROPERTY(bool undoBusy READ undoBusy NOTIFY changed)
     Q_PROPERTY(bool undoPending READ undoPending NOTIFY changed)
     Q_PROPERTY(bool emptyCandidate READ emptyCandidate NOTIFY changed)
@@ -38,6 +43,8 @@ public:
     Q_INVOKABLE void selectFile(const QString &path);
     Q_INVOKABLE QString decisionVersion(bool all) const;
     Q_INVOKABLE void decide(const QString &action, bool all, const QString &version);
+    Q_INVOKABLE void revise(const QString &candidateId, const QString &version, const QString &path,
+                            int startLine, int startColumn, int endLine, int endColumn, const QString &requirement);
     Q_INVOKABLE void revalidate();
 
     int taskChangeCount() const;
@@ -53,6 +60,12 @@ public:
     QString patch() const { return m_patch; }
     bool canKeep() const { return !m_decision && m_taskIndex.value("can_keep").toBool(); }
     bool canUndo() const { return !m_decision && m_taskIndex.value("can_undo").toBool(); }
+    bool canRevise() const;
+    bool revising() const { return m_revising; }
+    QString candidateId() const { return m_taskIndex.value("candidate_id").toString(); }
+    QString pendingScopeNode() const { return m_taskIndex.value("pending_scope_node").toString(); }
+    QString fileVersion() const { return m_file.value("version_id").toString(); }
+    QVariantList feedbackHistory() const { return m_taskIndex.value("feedback_history").toArray().toVariantList(); }
     bool undoBusy() const { return m_taskIndex.value("undo_busy").toBool(); }
     bool undoPending() const { return m_taskIndex.value("undo_pending").toBool(); }
     bool emptyCandidate() const { return m_taskIndex.value("empty_candidate").toBool(); }
@@ -65,6 +78,7 @@ public:
 signals:
     void changed();
     void submissionChanged();
+    void revisionAccepted();
     void refreshMission();
 private:
     void resetSelection();
@@ -80,6 +94,7 @@ private:
     QTimer m_candidateTimer;
     QString m_decisionError;
     quint64 m_decision = 0;
+    bool m_revising = false;
     QString m_task, m_node, m_version, m_availability, m_error, m_patch;
     int m_attempt = 0;
     bool m_active = false;

@@ -70,7 +70,8 @@ class ScopeExpansionStore:
     def propose(self, context, spec, plan, files, *, repository, partial_change_set_artifact_id,
                 checkpoint_id, budget_usage):
         task_id, node_id = context.task_id, context.node.node_id
-        if node_id != "implementer" and node_id not in {"repair_1", "repair_2", "repair_3"}:
+        candidate = "selection_feedback" in context.node.settings
+        if not candidate and node_id not in {"implementer", "repair_1", "repair_2", "repair_3"}:
             raise ValueError("Only a paused writer may request a scope expansion")
         if not 1 <= len(files) <= 64:
             raise ValueError("Expected a bounded non-empty list of files")
@@ -97,10 +98,23 @@ class ScopeExpansionStore:
                 content=plan_content)
             self.events.artifacts.put(proposed_plan)
             with self.events.transaction() as db:
-                current = db.execute("""SELECT status,attempt FROM graph_node_states
-                    WHERE task_id=? AND node_id=?""", (task_id, node_id)).fetchone()
-                if current is None or tuple(current) != ("running", context.attempt):
-                    raise ForgePilotError("invalid_state", "Writer attempt is no longer running")
+                if candidate:
+                    revision = self.events.missions.review_revision(task_id)
+                    if not revision or (revision.get("writer_node"), revision.get("attempt"), revision["status"],
+                            revision["checkpoint_id"]) != (node_id, context.attempt, "editing", checkpoint_id):
+                        raise ForgePilotError("invalid_state", "Candidate writer is no longer running")
+                    # Undo checkpoints are held by WorkspaceManager without a
+                    # graph node. Register their identity for the proposal FK.
+                    if checkpoint_id.startswith("review-"):
+                        db.execute("""INSERT OR IGNORE INTO checkpoints(checkpoint_id,task_id,checkpoint_type,
+                            status,workspace_id,commit_hash,created_at) VALUES(?,?,'review','completed',?,?,?)""",
+                            (checkpoint_id, task_id, revision["workspace_id"], revision["head_commit"],
+                             datetime.now(timezone.utc).isoformat()))
+                else:
+                    current = db.execute("""SELECT status,attempt FROM graph_node_states
+                        WHERE task_id=? AND node_id=?""", (task_id, node_id)).fetchone()
+                    if current is None or tuple(current) != ("running", context.attempt):
+                        raise ForgePilotError("invalid_state", "Writer attempt is no longer running")
                 db.execute("""INSERT INTO writer_scope_expansions(task_id,node_id,attempt,base_spec_id,
                     base_plan_id,spec_id,plan_id,checkpoint_id,partial_change_set_id,budget_json,status)
                     VALUES(?,?,?,?,?,?,?,?,?,?,'pending')""", (task_id, node_id, context.attempt,
@@ -121,13 +135,18 @@ class ScopeExpansionStore:
                 AND node_id=? AND attempt=? AND status='approved'""", (task_id, node_id, previous_attempt)).fetchone()
             return json.loads(row[0]) if row else None
 
-    @staticmethod
-    def _published_row(db, task_id):
+    def _published_row(self, db, task_id):
         row = db.execute("""SELECT x.*,g.current_revision,g.status AS graph_status,
                 n.status AS node_status,n.attempt AS current_attempt
             FROM writer_scope_expansions x JOIN task_graph_runs g ON x.task_id=g.task_id
-            JOIN graph_node_states n ON n.task_id=x.task_id AND n.node_id=x.node_id
+            LEFT JOIN graph_node_states n ON n.task_id=x.task_id AND n.node_id=x.node_id
             WHERE x.task_id=? ORDER BY x.rowid DESC LIMIT 1""", (task_id,)).fetchone()
+        if row is not None and row["status"] == "pending" and row["node_status"] is None:
+            revision = self.events.missions.review_revision(task_id)
+            if revision and (revision.get("writer_node"), revision.get("attempt"), revision["status"]) == (
+                    row["node_id"], row["attempt"], "awaiting_scope"):
+                return row
+            return None
         if row is not None and row["status"] == "pending" and (
                 row["graph_status"] != "awaiting_human" or row["node_status"] != "awaiting_human"
                 or row["current_attempt"] != row["attempt"]):
@@ -181,7 +200,9 @@ class ScopeExpansionStore:
                 partial_change_set_artifact_id=row["partial_change_set_id"],
                 previous_max_changed_files=base.content.allowed_scope.max_changed_files,
                 max_changed_files=spec.content.allowed_scope.max_changed_files,
-                replay_behavior="Approval restores the task worktree to the checkpoint before this writer. "
+                replay_behavior="任务工作树已恢复至本次选区修改前。批准后将按原修改要求、扩大后的范围和剩余预算重新执行。"
+                    if row["node_status"] is None else
+                    "Approval restores the task worktree to the checkpoint before this writer. "
                     "Its partial changes are discarded from the worktree and remain viewable in the saved diff. "
                     "The same node runs again with the expanded plan. Earlier completed nodes are preserved.")
 
@@ -211,7 +232,11 @@ class ScopeExpansionStore:
                 AND node_id=? AND attempt=? AND status='pending'""", (decision, task_id, node_id, attempt))
             if changed.rowcount != 1:
                 raise ForgePilotError("mission_approval_conflict", "Expansion was already decided")
-            if approved:
+            if approved and node_id.startswith("candidate_"):
+                db.execute("""UPDATE task_graph_runs SET task_spec_artifact_id=?, plan_artifact_id=?,
+                    scope_hash=? WHERE task_id=?""",
+                    (preview["task_spec_artifact_id"], preview["plan_artifact_id"], scope_hash, task_id))
+            elif approved:
                 db.execute("""UPDATE task_graph_runs SET task_spec_artifact_id=?, plan_artifact_id=?,
                     scope_hash=?,status='running',recovery_required=0,recovery_plan_json=NULL WHERE task_id=?""",
                     (preview["task_spec_artifact_id"], preview["plan_artifact_id"], scope_hash, task_id))

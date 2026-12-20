@@ -546,6 +546,19 @@ class MissionRepository:
                 WHERE task_id=? ORDER BY revision DESC LIMIT 1""", (task_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def feedback_history(self, task_id):
+        with self.events.locked_connection() as db:
+            rows = db.execute("""SELECT revision,json_extract(document,'$.feedback')
+                FROM mission_candidate_revisions WHERE task_id=? AND json_type(document,'$.feedback')='object'
+                ORDER BY revision DESC""", (task_id,))
+            redactor = self.events.redactor
+            history = []
+            for number, raw in rows:
+                item = json.loads(raw)
+                if all(redactor.permits_file_text(item[key]) for key in ("path", "selected_text", "requirement")):
+                    history.append(dict(item, number=number))
+            return history
+
     def save_review_revision(self, task_id, revision):
         with self.events.transaction() as db:
             db.execute("""INSERT INTO mission_candidate_revisions(task_id,revision,document) VALUES(?,?,?)
@@ -563,6 +576,19 @@ class MissionRepository:
             return [dict(row) for row in db.execute("""SELECT path,before_sha256,after_sha256
                 FROM mission_review_files WHERE task_id=? AND node_id=? AND attempt=? ORDER BY path""",
                 (task_id, node_id, attempt))]
+
+    def writer_manifest(self, task_id, node_id, attempt, before):
+        """Apply only the confirmed writes of one attempt to its checkpoint."""
+        hashes = dict(before)
+        for row in self.list_review_files(task_id, node_id, attempt):
+            path = row["path"]
+            if hashes.get(path) != row["before_sha256"]:
+                raise ForgePilotError("workspace_changed", "Writer preimage differs from the candidate")
+            if row["after_sha256"] is None:
+                hashes.pop(path, None)
+            else:
+                hashes[path] = row["after_sha256"]
+        return hashes
 
     def legacy_review_checkpoints(self, task_id):
         """Read artifact and commit pairs from checkpoints predating node snapshots."""
@@ -824,7 +850,10 @@ class MissionRepository:
 
     def event_page(self, task_id, after, limit):
         with self.events._lock:
-            run = self.events._db.execute("SELECT status FROM task_graph_runs WHERE task_id=?", (task_id,)).fetchone()
+            run = self.events._db.execute("""SELECT status,
+                (SELECT json_extract(document,'$.status') FROM mission_candidate_revisions r
+                 WHERE r.task_id=g.task_id ORDER BY revision DESC LIMIT 1) AS candidate_status
+                FROM task_graph_runs g WHERE task_id=?""", (task_id,)).fetchone()
             if run is None:
                 raise ForgePilotError("unknown_graph", "Mission does not exist")
             rows = self.events._db.execute("""SELECT e.*,a.agent_id FROM graph_events e
@@ -908,6 +937,7 @@ class MissionRepository:
     def start_node_attempt(self, *, task_id: str, node_id: str, attempt: int,
                            node_type: str, status: str, idempotency_key: str,
                            input_hash: str, agent_id: str | None = None,
+                           input_artifacts=None,
                            started_at: str | None = None) -> dict[str, Any]:
         for value, label in ((task_id, "task ID"), (node_id, "node ID"),
                              (node_type, "node type"), (status, "node status")):
@@ -919,10 +949,11 @@ class MissionRepository:
         try:
             with self.events._transaction():
                 self.events._db.execute("""INSERT INTO task_node_attempts(
-                    task_id,node_id,attempt,node_type,agent_id,status,idempotency_key,input_hash,started_at)
-                    VALUES(?,?,?,?,?,?,?,?,?)""", (
+                    task_id,node_id,attempt,node_type,agent_id,status,idempotency_key,input_hash,started_at,input_artifacts_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""", (
                     task_id, node_id, attempt, node_type, agent_id, status,
                     idempotency_key, input_hash, started_at or _now(),
+                    json.dumps(input_artifacts) if input_artifacts is not None else None,
                 ))
             return self.get_node_attempt(task_id, node_id, attempt)
         except sqlite3.IntegrityError:

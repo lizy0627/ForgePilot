@@ -76,6 +76,10 @@ quint64 MissionApi::decideChanges(const QString &id, const QJsonObject &decision
 {
     return sendMission("mission.changes/decision", id, decision);
 }
+quint64 MissionApi::reviseChanges(const QString &id, const QJsonObject &feedback)
+{
+    return sendMission("mission.changes/revise", id, feedback);
+}
 quint64 MissionApi::revalidateChanges(const QString &id, const QString &candidateId)
 {
     return sendMission("mission.changes/revalidate", id, {{"candidate_id", candidateId}});

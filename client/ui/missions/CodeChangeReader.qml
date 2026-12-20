@@ -32,6 +32,11 @@ Rectangle {
     clip: true
 
     FontMetrics { id: metrics; font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeMd }
+    SelectionFeedbackDialog {
+        id: feedback
+        mission: root.mission
+        onReselect: selection.clear()
+    }
 
     function jump(index) {
         if (index < 0 || index >= changeStarts.length) return
@@ -84,6 +89,7 @@ Rectangle {
         required property bool jumpTarget
         required property bool oldSide
         required property real offset
+        function columnAt(x) { return source.positionAt(x + offset) }
         readonly property string marker: !changed ? "" : oldSide ? "−" : "+"
         color: changed ? (oldSide ? Theme.dangerFill : Theme.accentSubtle) : Theme.input
         clip: true
@@ -106,11 +112,33 @@ Rectangle {
         }
         Item {
             x: root.gutter; width: Math.max(0, parent.width - x); height: parent.height; clip: true
-            Text {
+            TextInput {
+                id: source
+                objectName: cell.oldSide ? "" : "changeReaderSource"
                 x: -cell.offset; height: parent.height
-                text: cell.code; textFormat: Text.PlainText; wrapMode: Text.NoWrap
+                maximumLength: 2147483647
+                text: cell.code; readOnly: true; autoScroll: false
+                selectByMouse: false; activeFocusOnPress: false; activeFocusOnTab: false
+                persistentSelection: true; selectionColor: Theme.accent; selectedTextColor: Theme.onAccent
                 font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeMd
                 verticalAlignment: Text.AlignVCenter; color: Theme.text
+                readonly property bool marked: !cell.oldSide && cell.lineNumber > 0
+                        && cell.lineNumber >= selection.first.line && cell.lineNumber <= selection.last.line
+                readonly property int first: marked && cell.lineNumber === selection.first.line ? selection.first.column : 0
+                readonly property int last: !marked ? 0 : cell.lineNumber === selection.last.line ? selection.last.column : length
+                function highlight() {
+                    if (last > first) select(first, last)
+                    else deselect()
+                }
+                onFirstChanged: highlight()
+                onLastChanged: highlight()
+                onTextChanged: highlight()
+                Rectangle {
+                    visible: source.marked && cell.lineNumber < selection.last.line
+                    x: source.width; width: metrics.advanceWidth(" "); height: source.contentHeight
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.accent
+                }
                 onImplicitWidthChanged: {
                     const bar = cell.oldSide ? oldScroll : newScroll
                     if (bar && implicitWidth > bar.measured) bar.measured = implicitWidth
@@ -146,6 +174,7 @@ Rectangle {
     Connections {
         target: root.lines
         function onModelAboutToBeReset() {
+            selection.clear()
             oldScroll.measured = 0
             newScroll.measured = 0
         }
@@ -177,6 +206,12 @@ Rectangle {
                 objectName: "changeReaderCurrentTask"
                 visible: !root.taskScope; text: "查看当前任务变更"
                 onClicked: root.review.open("", 0)
+            }
+            Controls.ActionButton {
+                objectName: "changeReaderFeedbackHistory"
+                visible: root.taskScope && root.review.feedbackHistory.length > 0
+                text: "修改记录"; flat: true
+                onClicked: feedback.showHistory()
             }
             Controls.ActionButton {
                 objectName: "changeReaderToggleFiles"
@@ -216,6 +251,24 @@ Rectangle {
                 decision: "undo"; allFiles: true
                 enabled: root.review.canUndo && !root.mission.busy
             }
+            Controls.ActionButton {
+                objectName: "changeReaderRevise"
+                text: "让 Agent 修改这里"
+                highlighted: enabled
+                enabled: !!selection.code && !root.review.revising
+                onClicked: feedback.edit(selection.first, selection.last, selection.code)
+            }
+            Label {
+                visible: feedback.hasDraft && !feedback.visible
+                text: selection.code ? "已保留修改要求" : "已保留要求，请在右侧重新选择代码"
+                height: Theme.controlHeight; verticalAlignment: Text.AlignVCenter
+                color: Theme.warning
+            }
+        }
+        SelectionScopePanel {
+            Layout.fillWidth: true
+            mission: root.mission
+            visible: root.taskScope && root.review.candidateStatus === "awaiting_scope"
         }
         RowLayout {
             visible: root.taskScope && (!!root.review.decisionError || root.waitingToUndo || !!root.candidateNotice)
@@ -228,7 +281,7 @@ Rectangle {
             }
             Controls.ActionButton {
                 objectName: "changeReaderRevalidate"; text: "重新验证"
-                visible: ["failed", "interrupted"].indexOf(root.review.candidateStatus) >= 0
+                visible: ["failed", "interrupted", "edit_failed"].indexOf(root.review.candidateStatus) >= 0
                 enabled: root.review.canUndo && !root.mission.busy
                 onClicked: root.review.revalidate()
             }
@@ -371,7 +424,8 @@ Rectangle {
                     ColumnTitle {
                         title: "新文件"; stateName: "changeReaderNewState"
                         stateText: root.review.changeType === "added" && !root.lines.count ? "新增空文件"
-                                   : root.review.changeType === "deleted" ? "文件已删除" : ""
+                                   : root.review.changeType === "deleted" ? "文件已删除"
+                                   : root.taskScope ? "拖选代码后可让 Agent 修改" : ""
                     }
                 }
                 Item {
@@ -383,8 +437,9 @@ Rectangle {
                         anchors.fill: parent; visible: root.full; clip: true
                         model: root.lines; reuseItems: true; boundsBehavior: Flickable.StopAtBounds
                         keyNavigationEnabled: false
-                        ScrollBar.vertical: Controls.AppScrollBar {}
-                        delegate: Row {
+                        ScrollBar.vertical: Controls.AppScrollBar { id: verticalBar }
+                        delegate: CodeRow {}
+                        component CodeRow: Row {
                             required property int index
                             required property int oldNumber
                             required property int newNumber
@@ -393,6 +448,7 @@ Rectangle {
                             required property bool oldChanged
                             required property bool newChanged
                             id: row
+                            function columnAt(x) { return right.columnAt(x) }
                             readonly property bool jumpTarget: root.changeIndex >= 0 && index === root.changeStarts[root.changeIndex]
                             objectName: "changeReaderRow"; height: 23; width: rows.width
                             CodeCell {
@@ -403,11 +459,66 @@ Rectangle {
                                 offset: oldScroll.offset
                             }
                             CodeCell {
+                                id: right
                                 objectName: "changeReaderNewCell"; oldSide: false
                                 width: row.width / 2; height: row.height
                                 lineNumber: row.newNumber; code: row.newText; changed: row.newChanged
                                 jumpTarget: row.jumpTarget
                                 offset: newScroll.offset
+                            }
+                        }
+                    }
+                    // One drag across the viewport, independent of delegate reuse.
+                    // Only actual new-file rows can supply either endpoint.
+                    MouseArea {
+                        id: selection
+                        visible: root.full && root.taskScope
+                        x: rows.width / 2 + root.gutter
+                        width: Math.max(0, rows.width - x - verticalBar.width)
+                        height: rows.height
+                        cursorShape: Qt.IBeamCursor
+                        readonly property var empty: ({ line: 0, column: 0 })
+                        property var anchor: empty
+                        property var cursor: empty
+                        property string code: ""
+                        readonly property bool reverse: anchor.line > cursor.line
+                                || (anchor.line === cursor.line && anchor.column > cursor.column)
+                        readonly property var first: reverse ? cursor : anchor
+                        readonly property var last: reverse ? anchor : cursor
+                        function clear() {
+                            code = ""
+                            anchor = cursor = empty
+                        }
+                        function pointAt(x, y) {
+                            const row = rows.itemAt(0, rows.contentY + Math.max(0, Math.min(height - 1, y))) as CodeRow
+                            if (!row || !row.newNumber) return null
+                            return { line: row.newNumber, column: row.columnAt(x) }
+                        }
+                        function extend() {
+                            if (anchor.line) cursor = pointAt(mouseX, mouseY) || cursor
+                        }
+                        onPressed: mouse => {
+                            clear()
+                            anchor = cursor = pointAt(mouse.x, mouse.y) || empty
+                        }
+                        onPositionChanged: extend()
+                        onReleased: {
+                            if (!anchor.line) return
+                            extend()
+                            const text = root.lines.selectedText(first.line, first.column, last.line, last.column)
+                            if (text.trim()) code = text
+                            else clear()
+                        }
+                        onCanceled: clear()
+                        Timer {
+                            interval: 50; repeat: true
+                            running: selection.pressed && !!selection.anchor.line
+                                     && (selection.mouseY < 0 || selection.mouseY >= selection.height)
+                            onTriggered: {
+                                const bottom = rows.originY + Math.max(0, rows.contentHeight - rows.height)
+                                const y = rows.contentY + (selection.mouseY < 0 ? -23 : 23)
+                                rows.contentY = Math.max(rows.originY, Math.min(bottom, y))
+                                selection.extend()
                             }
                         }
                     }

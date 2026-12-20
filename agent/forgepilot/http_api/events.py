@@ -201,7 +201,9 @@ class MissionSubscription:
                 timestamp=record.timestamp, event_type=_wire_kind(record.event_type, record.state),
                 node_id=record.node_id, actor=record.actor, data=payload))
         end = records[-1].sequence if records else self.after
-        return tuple(events), run["status"] in TERMINAL_MISSION_STATUSES and end >= maximum
+        finished = (run["status"] in TERMINAL_MISSION_STATUSES and end >= maximum
+                    and run.get("candidate_status") != "editing")
+        return tuple(events), finished
 
     async def frames(self, request=None, *, initial=None):
         try:

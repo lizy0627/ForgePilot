@@ -82,7 +82,8 @@ qt_add_qml_module(ForgePilotClient URI ForgePilot VERSION 1.0 QML_FILES Main.qml
     ui/components/Theme.js ui/components/DarkPalette.qml ui/components/ActionButton.qml ui/components/AppTextField.qml ui/components/AppTextArea.qml ui/components/AppComboBox.qml ui/components/AppScrollBar.qml ui/components/AppScrollView.qml ui/components/TextMenu.qml ui/components/NavigationTab.qml ui/chat/MemoryDialog.qml
     ui/missions/MissionForm.qml ui/missions/MissionHistory.qml
     ui/missions/WorkflowPage.qml ui/missions/WorkflowGraph.qml ui/missions/WorkflowDetails.qml ui/missions/WorkflowUi.js
-    ui/missions/CodeChangeReader.qml
+    ui/missions/CodeChangeReader.qml ui/missions/SelectionFeedbackDialog.qml ui/missions/SelectionScopePanel.qml
+    ui/missions/ScopeExpansionPanel.qml ui/missions/ReadableBlock.qml ui/missions/PagedText.qml
     ui/missions/SkillDraftPanel.qml ui/missions/SkillDraftEditor.qml
     ui/missions/ActivityTimeline.qml ui/missions/ApprovalPanel.qml ui/missions/DeliveryPanel.qml
     ui/missions/StateNotice.qml ui/missions/WorkbenchUi.js

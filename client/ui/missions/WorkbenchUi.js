@@ -34,7 +34,9 @@ function lines(list) { return list && list.length ? list.join("、") : "无"; }
 function candidateLabel(status, undoPending) {
     if (undoPending) return "撤销尚未完成"
     return ({applying: "正在恢复基线文件", validating: "正在验证和审查当前候选", ready: "当前候选已通过验证和审查",
-             failed: "当前候选未通过验证或审查", interrupted: "当前候选的验证已中断", empty: "无待交付改动",
+             editing: "Agent 正在按选区要求修改", awaiting_scope: "请确认是否扩大修改范围",
+             edit_failed: "选区修改未完成，请核对当前候选",
+             failed: "当前候选未通过验证或审查", interrupted: "当前候选的处理已中断", empty: "无待交付改动",
              unavailable: "无法读取当前候选，请刷新任务"})[status] || "";
 }
 function isBootstrap(snapshot) {

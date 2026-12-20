@@ -484,6 +484,25 @@ class MissionCandidateSelection(MissionRequest):
     candidate_id: MissionHash
 
 
+class MissionSelectionFeedback(MissionCandidateSelection):
+    """Right-hand source coordinates. Lines are one-based, columns count UTF-16
+    code units from zero and the end position is exclusive.
+    """
+    version_id: MissionHash
+    path: str = Field(min_length=1, max_length=1024)
+    start_line: int = Field(ge=1)
+    start_column: int = Field(ge=0)
+    end_line: int = Field(ge=1)
+    end_column: int = Field(ge=0)
+    requirement: str = Field(min_length=1, max_length=8192, pattern=r"\S")
+
+
+class MissionSelectionRecord(MissionSelectionFeedback):
+    task_id: MissionID
+    number: int
+    selected_text: str
+
+
 class MissionChangedFile(BaseModel):
     path: str
     change_type: MissionChangeType
@@ -502,10 +521,14 @@ class MissionChangeFiles(BaseModel):
     candidate_id: MissionHash
     can_keep: bool
     can_undo: bool
+    can_revise: bool
+    pending_scope_node: MissionNodeID | None
+    feedback_history: list[MissionSelectionRecord]
     undo_busy: bool
     undo_pending: bool
     bundle_id: MissionID | None = None
-    candidate_status: Literal["original", "applying", "validating", "failed", "ready", "empty", "interrupted"]
+    candidate_status: Literal["original", "applying", "validating", "failed", "ready", "empty", "interrupted",
+                              "editing", "awaiting_scope", "edit_failed"]
     empty_candidate: bool
     files: list[MissionChangedFile]
 

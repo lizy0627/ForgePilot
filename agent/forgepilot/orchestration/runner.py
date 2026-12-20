@@ -25,7 +25,7 @@ from .recovery import RecoveryManager, node_retry_action, recovery_role
 from .workspace import WorkspaceSnapshot
 
 
-class _WriterNotCompleted(Exception):
+class WriterNotCompleted(Exception):
     """Exit the lease through its interrupted-writer path without hiding result."""
 
 
@@ -327,8 +327,8 @@ class GraphRunner:
                 result = self._execute_owned(task_id, graph, state, initial_inputs,
                                              expected_revision=expected_revision)
                 if self._node(result, state.node_id).status is not NodeStatus.SUCCEEDED:
-                    raise _WriterNotCompleted()
-        except _WriterNotCompleted:
+                    raise WriterNotCompleted()
+        except WriterNotCompleted:
             pass
         return result
 

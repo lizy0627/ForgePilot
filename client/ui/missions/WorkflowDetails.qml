@@ -147,92 +147,6 @@ Item {
         if (detailsScroll && detailsScroll.contentItem) detailsScroll.contentItem.contentY = 0;
     }
 
-    component ReadableBlock: ColumnLayout {
-        id: block
-        property string heading: ""
-        property string value: ""
-        property bool monospace: false
-        property int maximumHeight: 220
-        spacing: Theme.spaceXs
-        RowLayout {
-            Layout.fillWidth: true
-            Label { text: block.heading; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere; color: Theme.secondary; font.weight: Font.DemiBold; textFormat: Text.PlainText }
-            Controls.ActionButton {
-                text: "复制"; flat: true; icon.source: Theme.icon("copy"); enabled: !!block.value
-                Accessible.name: "复制" + block.heading
-                onClicked: { readableText.selectAll(); readableText.copy(); readableText.deselect() }
-            }
-        }
-        Controls.AppScrollView {
-            id: textScroll
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(block.maximumHeight, Math.max(36, readableText.implicitHeight))
-            clip: true; contentWidth: availableWidth
-            Controls.AppTextArea {
-                id: readableText
-                objectName: "workflowReadableText"
-                width: textScroll.availableWidth
-                text: block.value; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.WrapAnywhere; font.family: block.monospace ? Theme.fontMono : Theme.fontFamily
-                font.pixelSize: Theme.fontSizeMd
-                leftPadding: block.monospace ? Theme.spaceMd : Theme.spaceXs
-                rightPadding: leftPadding
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: block.monospace ? Theme.input : Theme.transparent
-                    border.width: readableText.activeFocus ? 2 : 1
-                    border.color: readableText.activeFocus ? Theme.focusRing : readableText.hovered ? Theme.controlEdge : Theme.transparent
-                }
-                Accessible.name: block.heading
-            }
-        }
-    }
-
-    component PagedText: ColumnLayout {
-        id: paged
-        property string value: ""
-        property string heading: "输出"
-        property int offset: 0
-        readonly property int pageSize: 12000
-        onValueChanged: offset = 0
-        spacing: Theme.spaceXs
-        Label { text: paged.heading; color: Theme.secondary; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText }
-        Controls.AppScrollView {
-            id: outputScroll
-            Layout.fillWidth: true; Layout.preferredHeight: 280; clip: true
-            Controls.AppTextArea {
-                id: pagedOutput; objectName: "workflowPagedOutput"
-                text: paged.value.substring(paged.offset, paged.offset + paged.pageSize)
-                readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.NoWrap
-                font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeSm
-                Accessible.name: paged.heading
-            }
-        }
-        Label {
-            Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.muted; font.pixelSize: Theme.fontSizeSm
-            text: paged.value.length ? "显示 " + (paged.offset + 1) + "–" + Math.min(paged.value.length, paged.offset + paged.pageSize) + " / " + paged.value.length + " 字符" : "无输出"
-        }
-        RowLayout {
-            Layout.fillWidth: true; spacing: Theme.spaceXs
-            Controls.ActionButton { text: "上一段"; enabled: paged.offset > 0; onClicked: paged.offset = Math.max(0, paged.offset - paged.pageSize) }
-            Controls.ActionButton { objectName: "workflowCopyOutput"; text: "复制本段"; enabled: !!paged.value; onClicked: { pagedOutput.selectAll(); pagedOutput.copy(); pagedOutput.deselect() } }
-            Controls.ActionButton { objectName: "workflowNextOutput"; text: "下一段"; enabled: paged.offset + paged.pageSize < paged.value.length; onClicked: paged.offset += paged.pageSize }
-        }
-    }
-
-    component ScopeDecisionButton: Controls.ActionButton {
-        required property bool approve
-        required property var proposal
-        property var pressedProposal: null
-        // A refresh between press and release must not authorize a different revision.
-        onPressed: pressedProposal = Object.assign({}, proposal)
-        onCanceled: pressedProposal = null
-        onClicked: {
-            var reviewed = pressedProposal || proposal
-            pressedProposal = null
-            root.mission.approval.decideScopeExpansion(reviewed, approve)
-        }
-    }
     component BuildRepairButton: Controls.ActionButton {
         required property string operation
         required property var proposal
@@ -444,90 +358,14 @@ Item {
                     color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                 }
                 ApprovalPanel { mission: root.mission; visible: root.approvalNode; Layout.fillWidth: true }
-                Controls.Panel {
+                ScopeExpansionPanel {
                     id: scopePanel
-                    objectName: "workflowScopePanel"
-                    visible: structured
                     Layout.fillWidth: true
-                    readonly property var proposal: Flow.scopeProposal(root.mission, root.node)
-                    readonly property bool structured: !!proposal.status
+                    mission: root.mission
+                    proposal: Flow.scopeProposal(root.mission, root.node)
                     readonly property var reviewedRevision: proposal.revision
                     onReviewedRevisionChanged: {
                         if (reviewedRevision && detailsScroll.contentItem) detailsScroll.contentItem.contentY = 0
-                    }
-                    readonly property bool rejected: proposal.status === "rejected"
-                    readonly property var proposedSpec: W.artifactById(root.mission.artifacts, proposal.task_spec_artifact_id)
-                    readonly property var proposedPlan: W.artifactById(root.mission.artifacts, proposal.plan_artifact_id)
-                    readonly property var originalSpec: W.artifactById(root.mission.artifacts, (proposedSpec.parentArtifactIds || [])[0])
-                    readonly property var originalPlan: W.artifactById(root.mission.artifacts, (proposedPlan.parentArtifactIds || [])[1])
-                    readonly property bool bundleMatches: structured && proposedSpec.contentHash === proposal.task_spec_hash
-                        && proposedPlan.contentHash === proposal.plan_hash && !!originalSpec.content && !!originalPlan.content
-                        && (proposedPlan.parentArtifactIds || [])[0] === proposedSpec.artifactId
-                        && proposedPlan.content.task_spec_artifact_id === proposedSpec.artifactId
-                        && originalPlan.content.task_spec_artifact_id === originalSpec.artifactId
-                    title: rejected ? "扩围申请已拒绝" : "文件扩围审批"
-                    subtitle: structured ? "修订 " + proposal.revision + " · 第 " + proposal.attempt + " 次尝试" : ""
-                    function step(id) {
-                        return ((originalPlan.content || {}).steps || []).find(function(item) { return item.step_id === id }) || {}
-                    }
-                    Label {
-                        visible: scopePanel.rejected || !scopePanel.bundleMatches
-                        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; color: Theme.warning; textFormat: Text.PlainText
-                        text: !root.mission.synchronized ? "正在同步当前节点…"
-                            : scopePanel.rejected ? "任务保持暂停。可继续查看已保存的改动，或取消任务。"
-                            : "原范围或计划尚未核对，请刷新任务后重新审阅。"
-                    }
-                    ReadableBlock {
-                        objectName: "workflowScopeOriginal"; visible: scopePanel.structured; Layout.fillWidth: true
-                        heading: "原文件范围"
-                        value: scopePanel.structured ? (scopePanel.originalSpec.content
-                            ? root.list(scopePanel.originalSpec.content.allowed_scope.path_patterns) : "正在读取原范围…")
-                            + "\n原文件数量上限：" + scopePanel.proposal.previous_max_changed_files
-                            + "\n申请的文件数量上限：" + scopePanel.proposal.max_changed_files : ""
-                    }
-                    ReadableBlock {
-                        objectName: "workflowScopeFiles"; visible: scopePanel.structured; Layout.fillWidth: true
-                        heading: "申请新增的文件"
-                        value: (scopePanel.proposal.files || []).map(function(file) {
-                            var step = scopePanel.step(file.plan_step_id)
-                            return file.path + "\n原因：" + file.reason
-                                + "\n计划步骤：" + file.plan_step_id + (step.action ? " · " + step.action : "")
-                                + (step.expected_files ? "\n步骤原定文件：" + root.list(step.expected_files) : "")
-                                + "\n对应验收：" + root.list(file.acceptance_criteria_ids)
-                        }).join("\n\n")
-                    }
-                    ReadableBlock {
-                        objectName: "workflowScopeReplay"; visible: scopePanel.structured; Layout.fillWidth: true
-                        heading: scopePanel.rejected ? "原申请的检查点" : "批准后的执行方式"
-                        value: scopePanel.rejected ? scopePanel.proposal.checkpoint_id
-                            : scopePanel.structured ? "从进入此节点时的检查点重新执行，保留先前已完成的节点。"
-                            + (scopePanel.proposal.partial_change_set_artifact_id
-                                ? "\n本轮部分改动会从工作区撤回，已保存的差异仍可查看。" : "\n本轮没有已保存的部分改动。")
-                            + "\n检查点：" + scopePanel.proposal.checkpoint_id : ""
-                    }
-                    PagedText {
-                        objectName: "workflowScopeDiff"; visible: !!scopePanel.proposal.partial_change_set_artifact_id
-                        Layout.fillWidth: true; heading: "本轮已保存的差异"; value: scopePanel.proposal.partial_patch || ""
-                    }
-                    Controls.LongText {
-                        visible: scopePanel.structured; Layout.fillWidth: true; title: "后端重做说明"
-                        text: scopePanel.proposal.replay_behavior || ""; monospace: false; maximumHeight: 160
-                    }
-                    Label {
-                        visible: !!text; Layout.fillWidth: true; text: root.mission.approval.error
-                        wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: Theme.warning
-                    }
-                    RowLayout {
-                        visible: scopePanel.proposal.status === "pending"; Layout.fillWidth: true
-                        enabled: scopePanel.bundleMatches && root.mission.approval.scopeAvailable
-                        ScopeDecisionButton {
-                            objectName: "workflowScopeApprove"; text: "批准扩围"; highlighted: true
-                            proposal: scopePanel.proposal; approve: true
-                        }
-                        ScopeDecisionButton {
-                            objectName: "workflowScopeReject"; text: "拒绝扩围"; danger: true
-                            proposal: scopePanel.proposal; approve: false
-                        }
                     }
                 }
                 Controls.ActionButton {

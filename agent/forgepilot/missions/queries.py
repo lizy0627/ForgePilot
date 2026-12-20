@@ -131,6 +131,9 @@ class MissionQueries:
             values = [item for item in self.artifacts(task_id)["items"] if item["artifact_type"] == artifact_type]
         if revision is None:
             return values, values[-1] if values else None
+        if revision["status"] in {"editing", "awaiting_scope", "edit_failed"}:
+            # This is the writer's input HEAD, not a validation of its output.
+            return values, None
         if revision["status"] == "ready":
             bundle = self.store.missions.owned_artifact(task_id, revision["bundle_id"]).content
             published = (bundle.change_set_artifact_id if artifact_type == "ChangeSet"

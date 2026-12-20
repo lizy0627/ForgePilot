@@ -1063,6 +1063,98 @@ private slots:
         QVERIFY(!c.busy());
         QCOMPARE(f.posts("/resume"), 1);
     }
+    void feedbackChecksBothVersionsAndNeverReplaysAfterConflict()
+    {
+        Fixture f; f.current = mission(A, 8, "succeeded");
+        const QString path = "src/main.cpp", hash(64, 'a'), version(64, 'e');
+        auto index = taskChanges(A);
+        index["can_revise"] = true;
+        index["files"] = QJsonArray{QJsonObject{{"path", path}, {"version_id", version}, {"kept", false},
+            {"change_type", "added"}, {"before_sha256", QJsonValue::Null}, {"after_sha256", hash}}};
+        Request held;
+        f.intercept = [&](const Request &r) {
+            if (r.path.contains("/changes?")) Source::json(r, index);
+            else if (r.path.contains("/changes/file?")) Source::json(r, {
+                {"path", path}, {"comparison_id", index.value("comparison_id")}, {"change_type", "added"},
+                {"availability", "full"}, {"unified_diff", QJsonValue::Null},
+                {"before", QJsonObject{{"exists", false}, {"sha256", QJsonValue::Null}, {"text", QJsonValue::Null}}},
+                {"after", QJsonObject{{"exists", true}, {"sha256", hash}, {"text", "run();"}}}});
+            else if (r.path.endsWith("/changes/revise")) held = r;
+            else return false;
+            return true;
+        };
+        MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A);
+        auto *review = c.changeReview();
+        QSignalSpy accepted(review, &ChangeReview::revisionAccepted);
+        review->open("", 0);
+        QTRY_VERIFY(review->canRevise());
+        const auto candidate = review->candidateId();
+        auto submit = [&](const QString &id, const QString &fileVersion) {
+            review->revise(id, fileVersion, path, 1, 0, 1, 3, "空输入时直接返回");
+        };
+        submit(QString(64, 'd'), version);
+        submit(candidate, QString(64, 'b'));
+        QVERIFY(!c.busy() && !review->decisionError().isEmpty());
+        submit(candidate, version);
+        submit(candidate, version);
+        QVERIFY(review->revising() && c.busy() && !review->canRevise());
+        QTRY_VERIFY(held.socket);
+        index["candidate_id"] = QString(64, 'd');
+        Source::json(held, conflict("comparison_changed"), 409);
+        QTRY_VERIFY(review->canRevise() && review->candidateId() != candidate);
+        QCOMPARE(review->fileVersion(), version);
+        QCOMPARE(accepted.count(), 0);
+        QVERIFY(!review->decisionError().isEmpty() && !review->revising());
+        QCOMPARE(f.posts("/changes/revise"), 1);
+    }
+    void candidateScopeAndWriterResumeOnFinishedGraph()
+    {
+        Fixture f; f.current = mission(A, 42, "succeeded");
+        auto proposal = protocolExample("mission_scope_expansion_preview");
+        proposal["node_id"] = "candidate_1_implementer";
+        auto index = taskChanges(A);
+        index["candidate_status"] = "awaiting_scope";
+        index["pending_scope_node"] = proposal.value("node_id");
+        Request held;
+        f.intercept = [&](const Request &r) {
+            if (r.path.contains("/changes?")) Source::json(r, index);
+            else if (r.path.endsWith("/scope-expansion")) Source::json(r, proposal);
+            else if (r.path.endsWith("/approvals")) held = r;
+            else return false;
+            return true;
+        };
+        MissionController c; c.setBaseUrl(f.source.url()); c.selectMission(A);
+        auto *approval = c.approval();
+        QTRY_VERIFY(approval->scopeAvailable());
+        QVERIFY(!approval->available() && !c.delivery()->candidateValidated());
+        QVERIFY(!c.delivery()->abandonBlockReason().isEmpty());
+        approval->decideScopeExpansion(approval->scopeExpansion(), true);
+        QTRY_VERIFY(held.socket);
+        QCOMPARE(held.body.value("approval_type").toString(), "scope_expansion");
+        QCOMPARE(held.body.value("scope_hash"), proposal.value("scope_hash"));
+        f.current = mission(A, 43, "succeeded");
+        proposal["revision"] = 43; proposal["status"] = "approved";
+        index["candidate_status"] = "editing";
+        index["pending_scope_node"] = QJsonValue::Null;
+        Source::json(held, f.current, 202);
+        QTRY_VERIFY(c.connectionState() == "connected" && !approval->scopeAvailable());
+        QSignalSpy events(&c, &MissionController::eventReceived);
+        f.current = mission(A, 44, "succeeded");
+        index["candidate_id"] = QString(64, 'd');
+        const auto cursor = A + ":44";
+        const QJsonObject event{{"event_id", cursor}, {"task_id", A}, {"task_revision", 44},
+            {"timestamp", "2026-10-27T08:00:01Z"}, {"event_type", "workspace.file_changed"},
+            {"node_id", proposal.value("node_id")}, {"actor", "agent"},
+            {"data", QJsonObject{{"path", "src/main.cpp"}, {"attempt", 1}, {"after_sha256", QString(64, 'a')}}}};
+        f.streams.last().socket->write("id: " + cursor.toUtf8() + "\nevent: workspace.file_changed\ndata: "
+            + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n");
+        QTRY_COMPARE(events.count(), 1);
+        QTRY_COMPARE(c.changeReview()->candidateId(), QString(64, 'd'));
+        index["candidate_status"] = "ready";
+        index["bundle_id"] = B;
+        QTRY_VERIFY(c.delivery()->candidateValidated() && c.connectionState() == "disconnected");
+        QCOMPARE(c.changeReview()->bundleId(), B);
+    }
     void deliveryWaitsForTheCurrentCandidateOnReopen()
     {
         Fixture f; f.current = mission(A, 8, "succeeded");

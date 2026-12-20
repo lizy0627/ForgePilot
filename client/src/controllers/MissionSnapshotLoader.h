@@ -7,6 +7,7 @@
 struct MissionSnapshot {
     QJsonObject mission, graph, artifacts, diff, validation, scopeExpansion;
     bool artifactsUnchanged = false;
+    QString candidateScopeNode;
 };
 Q_DECLARE_METATYPE(MissionSnapshot)
 
@@ -19,6 +20,7 @@ public:
     explicit MissionSnapshotLoader(MissionApi *api, QObject *parent = nullptr);
     ~MissionSnapshotLoader() override;
     void selectTask(const QString &task);
+    void setCandidateScopeNode(const QString &node) { m_candidateScopeNode = node; }
     void refresh(int delay = 0);
     void observeRevision(qint64 revision, bool artifactsUnchanged = false);
     // Discard even a final GET already in flight. The caller requests a new read.
@@ -36,7 +38,7 @@ private:
     QPointer<MissionApi> m_api;
     QTimer m_timer;
     QHash<quint64, Pending> m_requests;
-    QString m_task;
+    QString m_task, m_candidateScopeNode;
     QJsonObject m_start;
     MissionSnapshot m_bundle;
     qint64 m_floor = 0;

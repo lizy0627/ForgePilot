@@ -18,6 +18,7 @@ public:
     int maxNewColumns() const { return m_newColumns; }
     QHash<int, QByteArray> roleNames() const override;
     QVariant data(const QModelIndex &index, int role) const override;
+    Q_INVOKABLE QString selectedText(int startLine, int startColumn, int endLine, int endColumn) const;
     void setTexts(const QString &before, const QString &after);
 signals:
     void changed();

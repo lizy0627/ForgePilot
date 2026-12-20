@@ -58,6 +58,8 @@ class MissionDelivery:
             self._reconcile_delivery(task_id, holding_control=True)
             snapshot = self._check_revision(task_id, revision)
             candidate = self.store.missions.review_revision(task_id)
+            if candidate and candidate["status"] == "awaiting_scope":
+                raise ForgePilotError("invalid_state", "请先处理选区修改的扩围申请")
             if mode == "abandon" and not candidate and snapshot.status not in TERMINAL_NODE_STATUSES:
                 raise ForgePilotError("mission_cancel_required", "Cancel the mission before abandoning its workspace")
             self._idle(task_id)

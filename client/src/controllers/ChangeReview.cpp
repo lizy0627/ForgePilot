@@ -57,6 +57,7 @@ void ChangeReview::setTask(const QString &task)
     m_taskRequest = 0;
     m_taskIndex = {};
     m_decision = 0;
+    m_revising = false;
     m_decisionError.clear();
     m_candidateTimer.stop();
     m_task = task;
@@ -202,6 +203,8 @@ void ChangeReview::selectFile(const QString &path)
 void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &body)
 {
     if (task != m_task) return;
+    const bool accepted = id == m_decision && m_revising;
+    if (accepted) m_revising = false;
     if (id == m_decision && id < m_lastTaskRead) {
         // A writer refreshed the index during a decision. Reconcile the receipt
         // with the latest bytes instead of reviving an older kept version.
@@ -211,7 +214,7 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
     } else if (id == m_taskRequest || id == m_decision) {
         const bool decision = id == m_decision;
         const auto previous = candidateStatus();
-        const auto previousId = decisionVersion(true);
+        const auto previousId = candidateId();
         if (decision) {
             m_api->abortRequest(m_taskRequest);
             m_decision = 0;
@@ -219,13 +222,15 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
         m_taskRequest = 0;
         m_taskIndex = body;
         const auto status = candidateStatus();
-        if (undoBusy() || status == "validating" || (status == "applying" && !undoPending()))
+        if (undoBusy() || status == "editing" || status == "validating" || (status == "applying" && !undoPending()))
             m_candidateTimer.start();
         else m_candidateTimer.stop();
         if (m_active && m_node.isEmpty()) applyIndex(body);
-        // Keeping a version changes only the review badges. A new ready
-        // candidate can replace a previous ready one even at the same graph revision.
-        if (!previous.isEmpty() && (previous != status || (status == "ready" && previousId != decisionVersion(true))))
+        // Writers and approvals outside the original graph need a fresh snapshot
+        // even when discovered on reopen. Keeping a file only changes its badge.
+        const bool started = previous.isEmpty() && (status == "editing" || status == "awaiting_scope");
+        const bool replaced = (status == "ready" || status == "awaiting_scope") && previousId != candidateId();
+        if (started || (!previous.isEmpty() && (previous != status || replaced)))
             emit refreshMission();
         if (decision) emit submissionChanged();
     } else if (id == m_nodeRequest) {
@@ -253,12 +258,13 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
             else if (availability != "full") m_rows.setTexts({}, {});
         }
     } else return;
+    if (accepted) emit revisionAccepted();
     emit changed();
 }
 
 QString ChangeReview::decisionVersion(bool all) const
 {
-    return all ? m_taskIndex.value("candidate_id").toString() : m_file.value("version_id").toString();
+    return all ? candidateId() : fileVersion();
 }
 
 void ChangeReview::decide(const QString &action, bool all, const QString &version)
@@ -285,10 +291,37 @@ void ChangeReview::decide(const QString &action, bool all, const QString &versio
     emit changed();
 }
 
+bool ChangeReview::canRevise() const
+{
+    return !m_decision && m_active && m_node.isEmpty() && m_availability == "full"
+        && changeType() != "deleted" && m_taskIndex.value("can_revise").toBool();
+}
+
+void ChangeReview::revise(const QString &candidate, const QString &version, const QString &file,
+                          int startLine, int startColumn, int endLine, int endColumn, const QString &requirement)
+{
+    if (!canRevise()) return;
+    if (candidate != candidateId() || version != fileVersion() || file != path()) {
+        m_decisionError = tr("候选内容已变化，请在新版中重新选择代码。");
+        emit changed();
+        return;
+    }
+    m_decisionError.clear();
+    m_revising = true;
+    m_decision = m_api->reviseChanges(m_task, {
+        {"candidate_id", candidate}, {"version_id", version}, {"path", file},
+        {"start_line", startLine}, {"start_column", startColumn}, {"end_line", endLine},
+        {"end_column", endColumn}, {"requirement", requirement}
+    });
+    emit submissionChanged();
+    emit changed();
+}
+
 void ChangeReview::revalidate()
 {
     const auto status = candidateStatus();
-    if (m_decision || !m_active || !m_node.isEmpty() || (status != "failed" && status != "interrupted")) return;
+    if (m_decision || !m_active || !m_node.isEmpty()
+        || (status != "failed" && status != "interrupted" && status != "edit_failed")) return;
     m_decisionError.clear();
     m_decision = m_api->revalidateChanges(m_task, decisionVersion(true));
     emit submissionChanged();
@@ -299,6 +332,7 @@ void ChangeReview::failed(quint64 id, int status, const QString &code, const QSt
 {
     if (id == m_decision) {
         m_decision = 0;
+        m_revising = false;
         m_decisionError = status == 409 ? tr("候选内容或任务状态已变化，请核对刷新后的变更。") : message;
         // A dropped reply can follow a successful write. Read actual state and never replay the POST.
         m_taskIndex = {{"candidate_status", "unavailable"}};

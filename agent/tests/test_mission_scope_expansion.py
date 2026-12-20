@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from closed_loop_support import ORIGINAL, create, done, make_loop_case, patch, response
+from closed_loop_support import ORIGINAL, create, done, make_loop_case, patch, response, review_response
 from forgepilot.agents.delivery import DeliveryWorkflow
 from forgepilot.api import create_app
 from forgepilot.artifacts import create_artifact
@@ -27,7 +27,7 @@ from forgepilot.orchestration.scope_expansion import ScopeExpansionStore, _revis
 from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.validation import ValidationService
 from forgepilot.workspace_manager import WorkspaceManager
-from test_mission_api_workflow import AnalysisProvider, assert_file_comparison, frames, poll
+from test_mission_api_workflow import AnalysisProvider, assert_file_comparison, frames, poll, settled_candidate
 from test_workspace_manager import git
 
 
@@ -113,9 +113,10 @@ def pause_after_writes(provider, count):
     entered = [Event() for _ in range(count)]
     release = [Event() for _ in entered]
     chat = provider.chat
+    previous = len(provider.seen)
 
     async def pause(messages, tools=None):
-        calls = len(provider.seen)
+        calls = len(provider.seen) - previous
         if 1 <= calls <= count:
             entered[calls - 1].set()
             assert await asyncio.to_thread(release[calls - 1].wait, 30)
@@ -323,6 +324,179 @@ def file_events(store, task_id, cursor=None):
         return writes, events[-1].event_id if events else cursor
     finally:
         subscription.close()
+
+
+@pytest.mark.asyncio
+async def test_selection_feedback_revises_current_candidate_and_preserves_history(tmp_path, git_exe):
+    source = "src/value.cpp"
+    initial = ("int value(int input) {\n    // 💡判断负数\n\n"
+               "    if (input < 0) return 0;\n    return input;\n}\n")
+    updated = initial.replace("input < 0", "input <= 0")
+    final = USES_HELPER.replace("return clamp_input", "if (!input) return 0; return clamp_input")
+    case = await make_loop_case(tmp_path, git_exe, implement=[
+        patch(after=initial), done(), patch(initial, updated), done(),
+        patch(updated, PARTIAL + updated), request_scope(), create(HELPER, HEADER), patch(updated, final), done()],
+        reviews=[review_response() for _ in range(3)])
+    writer = case.providers["implement"]
+    try:
+        async with server(case, tmp_path, git_exe) as client:
+            path, _ = await begin_writer(client, case)
+            mission, _ = await mission_at(client, path, "succeeded")
+            task_id = mission["task_id"]
+            worktree = Path(case.manager.record(task_id)["worktree_path"])
+            initial_candidate = await settled_candidate(client, path)
+            assert initial_candidate["can_revise"]
+            endpoint = path + "/changes/revise"
+            # The light bulb occupies two UTF-16 units. The middle blank line is real source.
+            request = dict(path=source, candidate_id=initial_candidate["candidate_id"],
+                           version_id=initial_candidate["files"][0]["version_id"],
+                           start_line=2, start_column=9, end_line=4, end_column=28, requirement="空输入时直接返回")
+            selection = dict(**request, task_id=task_id, selected_text="判断负数\n\n    if (input < 0) return 0;")
+            for invalid in ({"start_column": 8}, {"end_column": 29}, {"end_line": 2, "end_column": 9},
+                            {"requirement": "   "}, {"selected_text": "forged"}):
+                rejected = await client.post(endpoint, json=request | invalid)
+                assert 400 <= rejected.status_code < 500, rejected.text
+            for key in ("candidate_id", "version_id"):
+                stale = await client.post(endpoint, json=request | {key: "0" * 64})
+                assert stale.status_code == 409 and stale.json()["error"]["code"] == "comparison_changed"
+            # A worktree edit made while the form is open does not change the stored version IDs.
+            external = initial.replace("input < 0", "input > 0").encode()
+            (worktree / source).write_bytes(external)
+            assert (await client.post(endpoint, json=request)).status_code == 409
+            assert (worktree / source).read_bytes() == external
+            (worktree / source).write_bytes(initial.encode())
+            assert len(writer.seen) == 2
+            _, cursor = file_events(case.events, task_id)
+            with pause_after_writes(writer, 1) as wait:
+                accepted = await client.post(endpoint, json=request)
+                assert accepted.status_code == 200 and accepted.json()["candidate_status"] == "editing", accepted.text
+                await wait(0)
+                messages, tools = writer.seen[-1]
+                payload = json.loads(next(m["content"] for m in messages if m["role"] == "user"))
+                assert payload["selection_feedback"] == selection
+                assert payload["allowed_paths"] == [source] and "repository_apply_patch" in tools
+                assert "failure_classification" not in payload
+                event, = file_events(case.events, task_id, cursor)[0]
+                assert event.data["path"] == source and event.data["after_sha256"] == sha256(updated.encode()).hexdigest()
+                # The archived graph is terminal, but the reader still needs
+                # subsequent writes on this stream even after catching up.
+                stream = MissionEventStream(case.events.missions).subscribe(task_id, event.event_id)
+                try:
+                    assert not stream.read()[1]
+                finally:
+                    stream.close()
+                live = await assert_file_comparison(client, path, source, ORIGINAL, updated)
+                assert not live["can_revise"] and not live["can_undo"]
+                current = request | {"candidate_id": live["candidate_id"], "version_id": live["files"][0]["version_id"]}
+                assert (await client.post(endpoint, json=current)).status_code == 409
+                assert (worktree / source).read_bytes() == updated.encode()
+                assert (case.root / source).read_bytes() == ORIGINAL.encode()
+            ready = await settled_candidate(client, path)
+            assert ready["candidate_status"] == "ready" and ready["can_revise"], ready
+            assert ready["candidate_id"] == live["candidate_id"]
+            stale = await client.post(endpoint, json=request)
+            assert stale.status_code == 409 and stale.json()["error"]["code"] == "comparison_changed"
+            assert len(writer.seen) == 4
+
+            # Request a second revision on the new bytes. Replaying a scope approval
+            # must restore this candidate, not the task's first implementation.
+            second = dict(path=source, candidate_id=ready["candidate_id"], version_id=ready["files"][0]["version_id"],
+                          start_line=4, start_column=8, end_line=4, end_column=18, requirement="提取共享的截断函数")
+            fragment = dict(**second, task_id=task_id, selected_text="input <= 0")
+            accepted = await client.post(endpoint, json=second)
+            assert accepted.status_code == 200, accepted.text
+            paused = await settled_candidate(client, path)
+            assert paused["candidate_status"] == "awaiting_scope" and not paused["can_revise"], paused
+            assert (await client.get(path + "/validation")).json()["latest"] is None
+            preview = (await client.get(path + "/scope-expansion")).json()
+            assert preview["files"] == [REQUEST] and PARTIAL.strip() in preview["partial_patch"]
+            assert paused["pending_scope_node"] == preview["node_id"]
+            assert not (worktree / HELPER).exists()
+        async with server(case, tmp_path, git_exe, restart=True) as client:
+            assert (await client.get(path + "/scope-expansion")).json() == preview
+            approved = await client.post(path + "/approvals", json=decide(preview, "approved"))
+            assert approved.status_code == 202, approved.text
+            ready = await settled_candidate(client, path)
+            assert ready["candidate_status"] == "ready", ready
+            replay = json.loads(next(m["content"] for m in writer.seen[-1][0] if m["role"] == "user"))
+            assert replay["selection_feedback"] == fragment and HELPER in replay["allowed_paths"]
+            assert not case.providers["repair"].seen
+            assert not (case.root / HELPER).exists()
+            assert (case.root / source).read_bytes() == ORIGINAL.encode()
+
+        async with server(case, tmp_path, git_exe, restart=True) as client:
+            restored = await assert_file_comparison(client, path, source, ORIGINAL, final)
+            await assert_file_comparison(client, path, HELPER, None, HEADER)
+            assert restored["candidate_id"] == ready["candidate_id"]
+            assert sorted(restored["feedback_history"], key=lambda record: record["number"]) == [
+                selection | {"number": 1}, fragment | {"number": 2}]
+            history = await assert_file_comparison(client, path, source, ORIGINAL, initial,
+                                                   scope="node", node_id="implementer", attempt=1)
+            assert not history["can_revise"]
+            await assert_file_comparison(client, path, source, initial, updated,
+                                         scope="node", node_id="candidate_1_implementer", attempt=1)
+            reports = (await client.get(path + "/validation")).json()
+            assert len(reports["items"]) == 3 and reports["latest"]["content"]["status"] == "passed"
+            bundle = (await client.get(path + "/artifacts/" + restored["bundle_id"])).json()["content"]
+            assert bundle["validation_report_artifact_id"] == reports["latest"]["artifact_id"]
+            assert set(bundle["changed_files"]) == {source, HELPER}
+            assert len(case.providers["review"].seen) == 3
+    finally:
+        await case.gateway.aclose()
+
+
+@pytest.mark.asyncio
+async def test_selection_feedback_shutdown_restores_verified_input_and_allows_new_edit(tmp_path, git_exe, monkeypatch):
+    source = "src/value.cpp"
+    original = ORIGINAL.replace("\n", "\r\n")
+    # The offline Analyst's evidence hash must match the Windows fixture.
+    monkeypatch.setattr("test_mission_api_workflow.ORIGINAL", original)
+    initial = "// 中文💡\r\n\r\nint value(int input) { return input < 0 ? 0 : input; }\r\n"
+    partial = PARTIAL.replace("\n", "\r\n") + initial
+    case = await make_loop_case(tmp_path, git_exe, crlf_source=True, implement=[
+        patch(original, initial), done(), patch(initial, partial), patch(initial, original), done()])
+    writer = case.providers["implement"]
+    try:
+        async with server(case, tmp_path, git_exe) as client:
+            path, _ = await begin_writer(client, case)
+            await mission_at(client, path, "succeeded")
+            current = await settled_candidate(client, path)
+            endpoint = path + "/changes/revise"
+            request = dict(path=source, candidate_id=current["candidate_id"],
+                           version_id=current["files"][0]["version_id"],
+                           start_line=1, start_column=3, end_line=3, end_column=3, requirement="简化注释")
+            # An interrupted delivery owns this same HEAD until it is resolved.
+            record = WorkspaceManager.record
+            with monkeypatch.context() as pending:
+                pending.setattr(WorkspaceManager, "record",
+                    lambda self, task: record(self, task) | {"status": "pending_delivery"})
+                assert (await client.post(endpoint, json=request)).status_code == 409
+                assert (await client.get(path + "/changes")).json() == current
+            blocked = Event()
+
+            def hold_after_patch(count):
+                if count == 4:
+                    writer.block = True
+                    blocked.set()
+
+            writer.hook = hold_after_patch
+            accepted = await client.post(endpoint, json=request)
+            assert accepted.status_code == 200, accepted.text
+            assert accepted.json()["feedback_history"][0]["selected_text"] == "中文💡\r\n\r\nint"
+            assert await asyncio.to_thread(blocked.wait, 60)
+            await assert_file_comparison(client, path, source, original, partial)
+        assert writer.cancelled.is_set()
+        writer.block = False
+        async with server(case, tmp_path, git_exe, restart=True) as client:
+            restored = await assert_file_comparison(client, path, source, original, initial)
+            assert restored["candidate_status"] == "edit_failed" and restored["can_revise"]
+            request.update(candidate_id=restored["candidate_id"], requirement="恢复原实现")
+            assert (await client.post(endpoint, json=request)).status_code == 200
+            empty = await settled_candidate(client, path)
+            assert empty["empty_candidate"] and not empty["files"]
+            assert len(empty["feedback_history"]) == 2
+    finally:
+        await case.gateway.aclose()
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@
 namespace {
 bool shouldReadScopeExpansion(const MissionSnapshot &snapshot)
 {
+    if (!snapshot.candidateScopeNode.isEmpty()) return true;
     const auto &graph = snapshot.graph;
     if (graph.value("status") != "awaiting_human") return false;
     bool pausedWithoutAction = false;
@@ -65,6 +66,7 @@ MissionSnapshotLoader::~MissionSnapshotLoader() { invalidate(); }
 void MissionSnapshotLoader::selectTask(const QString &task)
 {
     invalidate();
+    m_candidateScopeNode.clear();
     m_task = task; m_floor = 0; m_attempts = 0;
 }
 void MissionSnapshotLoader::observeRevision(qint64 revision, bool artifactsUnchanged)
@@ -99,6 +101,7 @@ void MissionSnapshotLoader::begin()
     if (!m_api || m_task.isEmpty() || m_loading) return;
     m_loading = true;
     m_bundle.scopeExpansion = {};
+    m_bundle.candidateScopeNode = m_candidateScopeNode;
     track(m_api->getMission(m_task), Part::Start);
 }
 void MissionSnapshotLoader::received(quint64 request, const QString &task, const QJsonObject &body)
