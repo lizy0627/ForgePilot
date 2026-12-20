@@ -39,7 +39,7 @@ ComboBox {
         color: !control.enabled ? Theme.disabled : control.down ? Theme.pressed : control.hovered ? Theme.raised : Theme.input
         border.width: control.activeFocus ? 2 : 1
         border.color: !control.enabled ? Theme.disabled : control.activeFocus ? Theme.focusRing
-            : control.hovered ? Theme.accentBorder : Theme.border
+            : control.hovered ? Theme.accent : Theme.fieldEdge
     }
     delegate: ItemDelegate {
         id: option
@@ -48,6 +48,7 @@ ComboBox {
         text: control.textAt(index)
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSizeMd
+        leftPadding: Theme.spaceMd
         palette.text: Theme.text
         hoverEnabled: true
         highlighted: control.highlightedIndex === index
@@ -56,7 +57,13 @@ ComboBox {
             radius: Theme.radiusSm
             color: option.highlighted && !option.hovered && !option.down ? Theme.accentSubtle : Theme.buttonFill(option, option.styleRole)
             border.width: option.visualFocus || option.down ? 2 : 1
-            border.color: Theme.buttonBorder(option, option.styleRole)
+            border.color: option.highlighted && !option.hovered ? Theme.focusRing : Theme.buttonBorder(option, option.styleRole)
+            Rectangle {
+                visible: option.styleRole === "selected"
+                anchors { left: parent.left; leftMargin: 4; verticalCenter: parent.verticalCenter }
+                width: 3; height: 14; radius: 1.5
+                color: Theme.accent
+            }
         }
 
     }

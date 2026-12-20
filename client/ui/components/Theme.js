@@ -9,6 +9,7 @@ var input = "#151720";
 var hairline = "#2a2d39";
 var border = "#393d4c";
 var controlEdge = "#505566";
+var fieldEdge = "#6c7389";
 var text = "#f1f2fa";
 var secondary = "#c5c8d8";
 var muted = "#a2a7bc";

@@ -149,8 +149,14 @@ ColumnLayout {
                         font.pixelSize: Theme.fontSizeSm
                         color: root.rag && (root.rag.status === "failed" || !!root.rag.error) ? Theme.danger
                             : root.rag && root.rag.status === "degraded" ? Theme.warning : Theme.muted
-                        text: !root.rag ? "当前无法管理项目索引。" : !root.rag.repositoryPath ? "在聊天中关联项目，或在工作台选择项目目录后，即可管理索引。"
+                        text: !root.rag ? "当前无法管理项目索引。" : !root.rag.repositoryPath ? "请先在当前页面选择仓库。"
                             : RagUi.statusDetail(root.rag.status, root.rag.statusErrorCode, root.rag.reachable, root.rag.statusReadFailed, !!root.rag.repositoryPath, root.rag.busy)
+                    }
+                    Label {
+                        visible: !!root.rag && !root.rag.repositoryPath
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: "在自由聊天中点击「关联项目」，或在工作台中选择项目目录。"
+                        font.pixelSize: Theme.fontSizeSm; color: Theme.secondary
                     }
                     LongText {
                         objectName: "codeIndexStatusFull"; visible: codeIndexDetail.lineCount > 2 || !!(root.rag && root.rag.error)

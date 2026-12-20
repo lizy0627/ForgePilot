@@ -23,7 +23,7 @@ TextArea {
         color: control.enabled ? Theme.input : Theme.disabled
         border.width: control.activeFocus ? 2 : 1
         border.color: !control.enabled ? Theme.disabled : control.activeFocus ? Theme.focusRing
-            : control.hovered ? Theme.accentBorder : Theme.border
+            : control.hovered ? Theme.accent : Theme.fieldEdge
         Behavior on border.color {
             enabled: !control.activeFocus && Theme.motionEnabled(control.Window.window)
             ColorAnimation { duration: Theme.fast }
