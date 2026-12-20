@@ -272,6 +272,61 @@ private slots:
         QCOMPARE(prompt->property("text").toString(),QString("draft on first"));
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
+    void filterAndSuggestionsKeepDraftLocal()
+    {
+        Fixture f;
+        int posts = 0;
+        const QJsonObject first{{"conversation_id", MissionA}, {"title", "CMake build"}};
+        const QJsonObject second{{"conversation_id", MissionB}, {"title", "Qt signals"}};
+        f.intercept = [&](const Request &request) {
+            if (request.method == "POST") ++posts;
+            if (request.path.startsWith("/api/v1/conversations?")) {
+                Source::json(request, {{"items", QJsonArray{first, second}}, {"total", 2}});
+                return true;
+            }
+            if (request.path == "/api/v1/conversations/" + MissionA.toUtf8()) {
+                auto response = first;
+                response["messages"] = QJsonArray{};
+                Source::json(request, response);
+                return true;
+            }
+            return false;
+        };
+        Ui ui(f, 1280, 720);
+        QVERIFY2(ui.load(), qPrintable(ui.warnings.join('\n')));
+        QTRY_COMPARE(ui.conversations.conversationId(), MissionA);
+        auto *history = ui.find("conversationHistory");
+        auto *filter = ui.find("conversationHistorySearch");
+        auto *prompt = ui.find("conversationPrompt");
+        QVERIFY(history && filter && prompt);
+        QTRY_COMPARE(history->property("count").toInt(), 2);
+        QVERIFY(ui.click("conversationHistorySearch"));
+        QTest::keyClick(ui.window, Qt::Key_Q);
+        QTRY_COMPARE(history->property("count").toInt(), 1);
+        QTest::keyClick(ui.window, Qt::Key_Z);
+        QTRY_COMPARE(history->property("count").toInt(), 0);
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(history->property("count").toInt(), 2);
+        prompt->setProperty("text", "local draft");
+        QTRY_VERIFY(ui.find("promptSuggestion_code") && ui.find("promptSuggestion_code")->isVisible());
+        QVERIFY(ui.click("promptSuggestion_code"));
+        QTRY_VERIFY(prompt->hasActiveFocus());
+        const auto draft = prompt->property("text").toString();
+        QVERIFY(draft.startsWith("local draft\n") && draft.size() > 20);
+        QVERIFY(ui.find("sendMessageButton")->isEnabled());
+        ui.window->setProperty("reduceMotion", true);
+        QTRY_VERIFY(!ui.find("sendMessageButton")->property("animate").toBool());
+        ui.window->resize(860, 640);
+        QTRY_VERIFY(ui.find("compactHistoryButton")->isVisible());
+        QVERIFY(ui.click("compactHistoryButton"));
+        QTRY_VERIFY(ui.find("compactNewTaskButton")->isVisible());
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!ui.find("compactNewTaskButton") || !ui.find("compactNewTaskButton")->isVisible());
+        QCOMPARE(prompt->property("text").toString(), draft);
+        QCOMPARE(ui.conversations.conversationId(), MissionA);
+        QCOMPARE(posts, 0);
+        QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
+    }
     void responsiveLayout_data()
     {
         QTest::addColumn<int>("windowWidth");

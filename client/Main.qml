@@ -105,7 +105,7 @@ ApplicationWindow {
         }
         Label {
             text: "ForgePilot"; color: Theme.text
-            font.pixelSize: 20; font.weight: Font.DemiBold
+            font.family: "Segoe UI"; font.pixelSize: 21; font.weight: Font.DemiBold
         }
     }
     component ServiceStatus: RowLayout {
@@ -113,8 +113,10 @@ ApplicationWindow {
         readonly property string status: window.conversations.serverStatus
         spacing: Theme.spaceSm
         Rectangle {
-            implicitWidth: 7; implicitHeight: 7; radius: 4
-            color: service.status === "connected" ? Theme.success : service.status === "checking" ? Theme.muted : Theme.warning
+            implicitWidth: 14; implicitHeight: 14; radius: 7
+            readonly property color ink: service.status === "connected" ? Theme.success : service.status === "checking" ? Theme.muted : Theme.warning
+            color: Qt.alpha(ink, 0.14)
+            Rectangle { anchors.centerIn: parent; width: 7; height: 7; radius: 4; color: parent.ink }
         }
         Label {
             text: service.status === "connected" ? "本机服务已连接" : service.status === "checking" ? "正在连接本机服务…" : "本机服务未连接"
@@ -123,18 +125,37 @@ ApplicationWindow {
     }
     Rectangle {
         id: modeBar; objectName: "mainModeBar"
-        visible: !!window.missions
         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-        height: 60; color: Theme.panel; z: 2
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        height: 60; color: Theme.sidebar; z: 2
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.hairline }
+        Rectangle {
+            visible: !window.compactChat
+            x: Theme.railWidth - 1; width: 1; height: parent.height; color: Theme.hairline
+        }
         RowLayout {
             anchors.fill: parent; anchors.leftMargin: Theme.spaceLg; anchors.rightMargin: Theme.spaceLg
             spacing: Theme.spaceXs
             RowLayout {
-                Layout.preferredWidth: window.compactChat ? 202 : 220
+                Layout.preferredWidth: window.compactChat ? 184 : Theme.railWidth - Theme.spaceLg * 2
+                Layout.rightMargin: Theme.spaceXl
                 Layout.maximumWidth: Layout.preferredWidth
                 Brand {}
                 Item { Layout.fillWidth: true }
+                IconAction {
+                    visible: !window.agentMode
+                    objectName: "sidebarToggle"; icon.source: Theme.icon("sidebar")
+                    text: window.compactChat ? "历史与设置" : window.sidebarShown ? "收起侧栏" : "展开侧栏"
+                    onClicked: {
+                        if (window.compactChat) {
+                            if (compactSidebarPopup.opened) compactSidebarPopup.close()
+                            else compactSidebarPopup.open()
+                        } else {
+                            var show = !window.sidebarShown
+                            if (window.detailsExpanded && window.width < 1280) window.detailsExpanded = false
+                            window.sidebarExpanded = show
+                        }
+                    }
+                }
                 IconAction {
                     id: historyToggle; objectName: "workflowHistoryToggle"
                     visible: window.agentMode && !!workflowLoader.item && typeof workflowLoader.item.toggleHistory === "function"
@@ -144,19 +165,24 @@ ApplicationWindow {
                 }
             }
             ActionButton {
+                visible: !!window.missions
                 objectName: "freeChatModeButton"; text: "自由聊天"
                 icon.source: Theme.icon("chat"); flat: true; checked: !window.agentMode
                 Accessible.name: "自由聊天模式"; Accessible.checkable: true; Accessible.checked: checked
                 onClicked: { window.agentMode = false; window.conversations.mode = "chat" }
             }
             ActionButton {
+                visible: !!window.missions
                 objectName: "agentWorkbenchModeButton"; text: "Agent 工作台"
                 icon.source: Theme.icon("flow"); flat: true; checked: window.agentMode
                 Accessible.name: "Agent 工作台模式"; Accessible.checkable: true; Accessible.checked: checked
                 onClicked: { window.agentMode = true; window.conversations.mode = "chat" }
             }
             Item { Layout.fillWidth: true }
-            ServiceStatus { visible: !window.agentMode }
+            ServiceStatus {
+                visible: !window.agentMode || !window.compactChat
+                Layout.rightMargin: window.agentMode ? Theme.spaceMd : Theme.spaceXs
+            }
             ActionButton {
                 objectName: "workbenchSkillLibraryButton"; text: "本机技能库"
                 icon.source: Theme.icon("library"); flat: true
@@ -172,16 +198,15 @@ ApplicationWindow {
     }
     RowLayout {
         visible: !window.agentMode
-        anchors.top: modeBar.visible ? modeBar.bottom : parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; spacing: 0
+        anchors.top: modeBar.bottom; anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; spacing: 0
         Rectangle {
             id: sidebar; objectName: "conversationSidebar"
             visible: window.sidebarShown
-            Layout.preferredWidth: window.sidebarShown ? 232 : 0; Layout.minimumWidth: 0
+            Layout.preferredWidth: window.sidebarShown ? Theme.railWidth : 0; Layout.minimumWidth: 0
             Layout.fillHeight: true; color: Theme.sidebar
-            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border }
+            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.hairline }
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: Theme.spaceMd; spacing: Theme.spaceMd
-                Brand { visible: !modeBar.visible; Layout.bottomMargin: Theme.spaceSm }
+                anchors.fill: parent; anchors.margins: Theme.spaceLg; spacing: Theme.spaceMd
                 ActionButton {
                     objectName: "newTaskButton"; text: "新对话"; icon.source: Theme.icon("add"); highlighted: true
                     Layout.fillWidth: true; Layout.preferredHeight: 42
@@ -193,52 +218,39 @@ ApplicationWindow {
                     active: !window.compactChat
                     sourceComponent: ConversationHistoryPanel { conversations: window.conversations }
                 }
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
                 RowLayout {
                     Layout.fillWidth: true; spacing: Theme.spaceXs
                     ActionButton { objectName: "settingsButton"; text: "设置"; icon.source: Theme.icon("settings"); flat: true; Layout.fillWidth: true; onClicked: settingsDialog.open() }
                     ActionButton { objectName: "memoryManagerButton"; text: "记忆"; icon.source: Theme.icon("brain"); flat: true; Layout.fillWidth: true; onClicked: memoryDialog.open() }
                 }
-                ServiceStatus { visible: !modeBar.visible; Layout.leftMargin: Theme.spaceSm }
             }
         }
         ColumnLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
             Layout.minimumWidth: 0; Layout.minimumHeight: 0; spacing: 0
             Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 58; color: Theme.background
+                visible: !window.sidebarShown || !!window.conversations.conversationId || window.workMode || conversations.activeMode === "task"
+                Layout.fillWidth: true; Layout.preferredHeight: 54; color: Theme.background
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: Theme.spaceLg; anchors.rightMargin: Theme.spaceLg; spacing: Theme.spaceMd
-                    IconAction {
-                        objectName: "sidebarToggle"; icon.source: Theme.icon("sidebar")
-                        text: window.compactChat ? "历史与设置" : window.sidebarShown ? "收起侧栏" : "展开侧栏"
-                        onClicked: {
-                            if (window.compactChat) {
-                                if (compactSidebarPopup.opened) compactSidebarPopup.close()
-                                else compactSidebarPopup.open()
-                            } else {
-                                var show = !window.sidebarShown
-                                if (window.detailsExpanded && window.width < 1280) window.detailsExpanded = false
-                                window.sidebarExpanded = show
-                            }
-                        }
-                    }
                     Label {
                         id: conversationTitlePreview
                         text: conversations.title || "新对话"
-                        textFormat: Text.PlainText; font.pixelSize: Theme.fontSizeLg; color: Theme.text
+                        textFormat: Text.PlainText; font.pixelSize: Theme.fontSizeMd; color: Theme.secondary
                         font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.minimumWidth: 0
                         wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
                     }
                     ActionButton {
                         objectName: "conversationTitleDetailsButton"
                         text: "标题全文"; icon.source: Theme.icon("document"); flat: true
+                        display: AbstractButton.IconOnly
                         visible: !!conversations.conversationId
                         onClicked: conversationTitleDialog.open()
                     }
-                    ActionButton { objectName: "compactHistoryButton"; text: "历史"; flat: true; visible: window.compactChat; Layout.preferredWidth: 64; horizontalPadding: Theme.spaceSm; onClicked: compactSidebarPopup.open() }
-                    ActionButton { objectName: "compactSettingsButton"; text: "设置"; flat: true; visible: window.compactChat; Layout.preferredWidth: 64; horizontalPadding: Theme.spaceSm; onClicked: settingsDialog.open() }
-                    ActionButton { objectName: "compactMemoryButton"; text: "记忆"; flat: true; visible: window.compactChat; Layout.preferredWidth: 64; horizontalPadding: Theme.spaceSm; onClicked: memoryDialog.open() }
+                    ActionButton { objectName: "compactHistoryButton"; icon.source: Theme.icon("history"); text: "历史"; flat: true; visible: window.compactChat; Layout.preferredWidth: 76; horizontalPadding: Theme.spaceSm; onClicked: compactSidebarPopup.open() }
+                    ActionButton { objectName: "compactSettingsButton"; icon.source: Theme.icon("settings"); text: "设置"; flat: true; visible: window.compactChat; Layout.preferredWidth: 76; horizontalPadding: Theme.spaceSm; onClicked: settingsDialog.open() }
+                    ActionButton { objectName: "compactMemoryButton"; icon.source: Theme.icon("brain"); text: "记忆"; flat: true; visible: window.compactChat; Layout.preferredWidth: 76; horizontalPadding: Theme.spaceSm; onClicked: memoryDialog.open() }
                     IconAction { objectName: "compactNewConversationButton"; text: "新对话"; icon.source: Theme.icon("add"); visible: !window.sidebarShown; enabled: !conversations.busy; onClicked: conversations.newConversation() }
                     ActionButton { objectName: "detailsToggle"; text: window.detailsExpanded ? "收起详情" : "工作详情"; flat: true; visible: window.workMode || conversations.activeMode === "task"; onClicked: window.detailsExpanded = !window.detailsExpanded }
                 }
@@ -354,12 +366,13 @@ ApplicationWindow {
     Popup {
         id: compactSidebarPopup; objectName: "compactSidebarPopup"
         parent: Overlay.overlay
-        x: 0; y: modeBar.visible ? modeBar.height : 0
+        x: 0; y: modeBar.height
         width: Math.min(300, window.width - Theme.spaceLg * 2)
         height: window.height - y
         modal: true; focus: true; padding: Theme.spaceMd
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        background: Rectangle { color: Theme.sidebar; border.color: Theme.border }
+        Overlay.modal: Rectangle { color: Theme.scrim }
+        background: Rectangle { color: Theme.sidebar; border.color: Theme.hairline }
         contentItem: ColumnLayout {
             spacing: Theme.spaceMd
             RowLayout {
@@ -377,13 +390,12 @@ ApplicationWindow {
                 active: window.compactChat
                 sourceComponent: ConversationHistoryPanel { conversations: window.conversations }
             }
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
             RowLayout {
                 Layout.fillWidth: true; spacing: Theme.spaceXs
                 ActionButton { text: "设置"; icon.source: Theme.icon("settings"); flat: true; Layout.fillWidth: true; onClicked: { compactSidebarPopup.close(); settingsDialog.open() } }
                 ActionButton { text: "记忆"; icon.source: Theme.icon("brain"); flat: true; Layout.fillWidth: true; onClicked: { compactSidebarPopup.close(); memoryDialog.open() } }
             }
-            ServiceStatus { visible: !modeBar.visible }
         }
     }
     Loader {

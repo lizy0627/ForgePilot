@@ -1,0 +1,44 @@
+ForgePilot 桌面界面素材来源
+核对日期 2026-12-20
+
+Microsoft Fluent System Icons · Microsoft Corporation
+https://github.com/microsoft/fluentui-system-icons
+MIT · https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE
+本目录 fluent/LICENSE 包含完整版权及许可声明。复制、修改、分发图标
+或实质部分时须一并保留该声明。CMake 将其与图标一起编入客户端。
+
+本次从官方 main 分支获取以下五个 20 px Regular SVG。仅更名，未修改
+图形数据。Qt Quick 在显示时按状态着色。每项额外费用均为 0 元。
+原文件路径以下列地址为前缀
+https://github.com/microsoft/fluentui-system-icons/blob/main/assets/
+
+本地文件                   官方相对路径                                        用途
+fluent/code.svg            Code/SVG/ic_fluent_code_20_regular.svg               提问示例 · 解释代码
+fluent/bug.svg             Bug/SVG/ic_fluent_bug_20_regular.svg                 提问示例 · 排查报错
+fluent/beaker.svg          Beaker/SVG/ic_fluent_beaker_20_regular.svg           提问示例 · 设计测试
+fluent/search.svg          Search/SVG/ic_fluent_search_20_regular.svg           对话历史搜索
+fluent/arrow-up.svg        Arrow%20Up/SVG/ic_fluent_arrow_up_20_regular.svg     发送消息
+
+fluent/ 下其余文件沿用仓库基线 adbf123 的 Microsoft 图标与上述 MIT 声明。
+本次未改动原文件。导航、消息、任务、审批、设置、记忆及工具管理通过
+ui/components/Theme.js、ActionButton.qml 和 Glyph.qml 引用。额外费用 0 元。
+
+系统字体 · Microsoft Corporation
+Microsoft YaHei UI 用于中文界面，Consolas 用于等宽代码，Segoe UI 用于产品名。
+均通过 Windows 已安装字体按名称调用，未下载、修改、转换或打包字体文件。
+字体受 Windows 使用许可约束，不随应用再分发。额外费用 0 元。
+https://learn.microsoft.com/en-us/typography/fonts/font-faq
+
+本项目绘制与实现
+forge-mark.svg 为项目标志的几何重绘，forge-stack.svg 为独立绘制的聊天空状态图。
+按钮、焦点描边、下拉箭头、开关、遮罩和示例反馈均以 Qt Quick 实现。
+未复制外部模板、动画文件或组件源码。额外费用 0 元。
+
+以下仅用于观察交互与布局，均未安装、复制或随应用分发
+Magic UI · Interactive Hover Button
+https://magicui.design/docs/components/interactive-hover-button
+https://github.com/magicuidesign/magicui/blob/main/LICENSE.md
+shadcn/ui · Sidebar、Input Group
+https://ui.shadcn.com/docs/components/base/sidebar
+https://ui.shadcn.com/docs/components/base/input-group
+https://github.com/shadcn-ui/ui/blob/main/LICENSE.md

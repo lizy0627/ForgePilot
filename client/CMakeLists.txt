@@ -74,7 +74,7 @@ qt_add_executable(ForgePilotClient WIN32 main.cpp)
 set_target_properties(ForgePilotClient PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(ForgePilotClient PRIVATE ForgePilotCommunication Qt6::Quick Qt6::Qml Qt6::QuickControls2 Qt6::QuickDialogs2)
 qt_add_qml_module(ForgePilotClient URI ForgePilot VERSION 1.0 QML_FILES Main.qml
-    ui/chat/ConversationPanel.qml ui/chat/ConversationHistoryPanel.qml ui/missions/PlanPanel.qml ui/missions/TracePanel.qml ui/missions/BuildPanel.qml
+    ui/chat/PromptShortcuts.qml ui/chat/ConversationPanel.qml ui/chat/ConversationHistoryPanel.qml ui/missions/PlanPanel.qml ui/missions/TracePanel.qml ui/missions/BuildPanel.qml
     ui/missions/DiffPanel.qml ui/missions/RepositoryPanel.qml ui/missions/TaskHistoryPanel.qml ui/settings/SettingsPanel.qml ui/settings/RuntimeConfigDialog.qml
     ui/settings/McpSettingsPanel.qml ui/settings/McpServerDialog.qml ui/settings/McpToolsDialog.qml
     ui/components/Glyph.qml ui/components/Panel.qml ui/components/StatusBadge.qml ui/components/LongText.qml ui/components/Ui.js ui/components/RagUi.js
@@ -87,7 +87,9 @@ qt_add_qml_module(ForgePilotClient URI ForgePilot VERSION 1.0 QML_FILES Main.qml
     ui/missions/SkillDraftPanel.qml ui/missions/SkillDraftEditor.qml
     ui/missions/ActivityTimeline.qml ui/missions/ApprovalPanel.qml ui/missions/DeliveryPanel.qml
     ui/missions/StateNotice.qml ui/missions/WorkbenchUi.js
-    RESOURCES assets/forge-mark.svg assets/fluent/LICENSE
+    RESOURCES assets/forge-mark.svg assets/forge-stack.svg
+    assets/fluent/code.svg assets/fluent/bug.svg assets/fluent/beaker.svg
+    assets/fluent/search.svg assets/fluent/arrow-up.svg assets/fluent/LICENSE
     assets/fluent/add.svg assets/fluent/arrow-right.svg assets/fluent/brain.svg assets/fluent/chat.svg
     assets/fluent/check.svg assets/fluent/chevron-down.svg assets/fluent/chevron-right.svg
     assets/fluent/copy.svg assets/fluent/delete.svg assets/fluent/dismiss.svg assets/fluent/document.svg

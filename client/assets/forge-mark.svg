@@ -1,5 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <path fill="#a7debf" d="m7 26 28-17 22 6-29 18z"/>
-  <path fill="#73b296" d="m7 30 19 6v11l-9 7-10-4z"/>
-  <path fill="#8cc9a9" d="m30 36 18-11v11L30 47z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="facet" x2="1" y2="1">
+      <stop stop-color="#edf1ff"/><stop offset="1" stop-color="#a39bff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#facet)" d="M2 11 19 1.5a2 2 0 0 1 2 0L38 11 20 21z"/>
+  <path fill="#9289ff" d="m2 14 16.5 9.3v15L4 30a4 4 0 0 1-2-3.5z"/>
+  <path fill="#b7b2ff" d="M21.5 23.3 38 14v7l-16.5 9.2z"/>
+  <path fill="#6760c9" d="m21.5 33.5 8-4.5v5l-8 4.5z"/>
 </svg>

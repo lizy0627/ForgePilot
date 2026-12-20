@@ -11,19 +11,69 @@ ColumnLayout {
     property string viewedTitle: ""
     property string viewedId: ""
     spacing: Theme.spaceSm
+    readonly property string query: filter.text.trim().toLowerCase()
     function showFullTitle(id, title) {
         viewedId = id
         viewedTitle = title
         fullTitle.open()
     }
+    AppTextField {
+        id: filter
+        objectName: "conversationHistorySearch"
+        Layout.fillWidth: true
+        Layout.preferredHeight: 36
+        leftPadding: 36
+        rightPadding: clearSearch.visible ? 34 : Theme.spaceSm
+        placeholderText: "搜索已加载的对话"
+        Accessible.name: placeholderText
+        font.pixelSize: Theme.fontSizeSm + 1
+        Keys.onEscapePressed: event => {
+            event.accepted = text.length > 0
+            if (event.accepted) clear()
+        }
+        onAccepted: {
+            if (history.count === 1 && root.query)
+                root.conversations.selectConversation(history.model[0].conversation_id)
+        }
+        Glyph {
+            anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
+            size: 16; name: "search"; tint: Theme.muted
+        }
+        ActionButton {
+            id: clearSearch
+            objectName: "clearHistorySearchButton"
+            visible: filter.text.length > 0
+            anchors { right: parent.right; rightMargin: 3; verticalCenter: parent.verticalCenter }
+            width: 30; height: 30
+            text: "清空搜索"; flat: true
+            display: AbstractButton.IconOnly; icon.source: Theme.icon("dismiss")
+            onClicked: { filter.clear(); filter.forceActiveFocus() }
+        }
+    }
+    Connections {
+        target: root.conversations
+        function onBackendChanged() { filter.clear() }
+        function onSelectionChanged() {
+            if (root.query && !root.conversations.history.some(
+                    item => item.conversation_id === root.conversations.conversationId))
+                filter.clear()
+        }
+    }
     RowLayout {
         Layout.fillWidth: true
-        Layout.topMargin: Theme.spaceMd
-        Layout.leftMargin: Theme.spaceSm
+        Layout.topMargin: Theme.spaceSm
+        spacing: Theme.spaceSm
+        Glyph { name: "history"; size: 16; tint: Theme.muted }
         Label {
-            text: "最近对话"; color: Theme.secondary; font.weight: Font.DemiBold
-            font.pixelSize: Theme.fontSizeSm; Layout.fillWidth: true
+            text: root.query ? "搜索结果" : "最近对话"
+            color: Theme.secondary; font.weight: Font.DemiBold
+            font.pixelSize: Theme.fontSizeSm + 1
         }
+        Label {
+            visible: history.count > 0
+            text: history.count; color: Theme.muted; font.pixelSize: Theme.fontSizeSm
+        }
+        Item { Layout.fillWidth: true }
         ActionButton {
             objectName: "refreshConversationHistoryButton"
             text: "刷新对话列表"; display: AbstractButton.IconOnly; icon.source: Theme.icon("refresh")
@@ -32,13 +82,25 @@ ColumnLayout {
             onClicked: root.conversations.refreshHistory()
         }
     }
-    Label {
-        text: root.conversations.historyLoading ? "正在加载对话…" : "暂无历史对话"
-        visible: !history.count; color: Theme.muted; font.pixelSize: Theme.fontSizeSm
-        Layout.leftMargin: Theme.spaceSm; Layout.fillWidth: true; wrapMode: Text.Wrap
+    ColumnLayout {
+        visible: !history.count
+        Layout.fillWidth: true; Layout.topMargin: Theme.spaceXl
+        spacing: Theme.spaceSm
+        Glyph {
+            Layout.alignment: Qt.AlignHCenter
+            name: root.query ? "search" : "chat"; tint: Theme.muted; size: 24
+        }
+        Label {
+            text: root.conversations.historyLoading ? "正在加载对话…" : root.query ? "没有匹配的对话" : "暂无历史对话"
+            color: Theme.muted; font.pixelSize: Theme.fontSizeSm
+            Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+        }
     }
     ListView {
-        id: history; objectName: "conversationHistory"; model: root.conversations.history
+        id: history; objectName: "conversationHistory"
+        model: root.query ? root.conversations.history.filter(
+                   entry => (entry.title || "新对话").toLowerCase().includes(root.query))
+            : root.conversations.history
         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: Theme.spaceXs
         delegate: ItemDelegate {
             id: entry; required property var modelData
@@ -61,13 +123,16 @@ ColumnLayout {
                 }
             }
             contentItem: RowLayout {
-                spacing: Theme.spaceXs
+                spacing: Theme.spaceSm
+                Glyph { name: "chat"; size: 16; tint: entry.highlighted ? Theme.accent : Theme.muted }
                 Label {
                     id: titleLabel
                     text: entry.modelData.title || "新对话"; textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
+                    elide: Text.ElideRight
+                    ToolTip.visible: entry.hovered && truncated && !moreButton.hovered
+                    ToolTip.text: text; ToolTip.delay: 650
                     font.pixelSize: Theme.fontSizeMd
-                    verticalAlignment: Text.AlignVCenter; color: entry.highlighted ? Theme.text : Theme.secondary
+                    verticalAlignment: Text.AlignVCenter; color: entry.highlighted ? Theme.accent : Theme.secondary
                     Layout.fillWidth: true; Layout.minimumWidth: 0
                 }
                 ActionButton {
@@ -126,6 +191,7 @@ ColumnLayout {
             ActionButton { objectName: "saveConversationNameButton"; text: "保存"; highlighted: true; enabled: !!nameInput.text.trim(); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
             ActionButton { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
         }
+        onOpened: { nameInput.forceActiveFocus(); nameInput.selectAll() }
         onAccepted: root.conversations.renameConversationById(root.actionId, nameInput.text)
     }
     Connections {
