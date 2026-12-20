@@ -78,6 +78,7 @@ private slots:
     void evidenceKeepsBundleIdentity();
     void diffUsesCumulativeChangeSet();
     void newlineChangesKeepRealLineNumbers();
+    void sparseChangesKeepRepeatedLinesAligned();
     void validationCommandsAndEmptyReport();
     void backendArtifactsMatchModels();
     void signalsMayDestroyModels();
@@ -102,6 +103,25 @@ void WorkbenchModelTests::newlineChangesKeepRealLineNumbers()
     QCOMPARE(lines.count(), 1);
     QCOMPARE(lines.index(0).data(roles.key("oldNumber")).toInt(), 1);
     QCOMPARE(lines.index(0).data(roles.key("newNumber")).toInt(), 0);
+}
+
+void WorkbenchModelTests::sparseChangesKeepRepeatedLinesAligned()
+{
+    ChangeLines lines;
+    const auto middle = QStringLiteral("    step();\n").repeated(19998);
+    lines.setTexts("    start();\n" + middle + "    finish();\n",
+                   "    finish();\n    setup();\n" + middle + "    next();\n");
+    QCOMPARE(lines.count(), 20001);
+    QCOMPARE(lines.changeStarts(), (QList<int>{0, 20000}));
+    const auto roles = lines.roleNames();
+    QCOMPARE(lines.index(1).data(roles.key("oldNumber")).toInt(), 0);
+    for (int row : {2, 10000, 19999}) {
+        const auto index = lines.index(row);
+        QCOMPARE(index.data(roles.key("oldNumber")).toInt(), row);
+        QCOMPARE(index.data(roles.key("newNumber")).toInt(), row + 1);
+        QVERIFY(!index.data(roles.key("oldChanged")).toBool());
+        QVERIFY(!index.data(roles.key("newChanged")).toBool());
+    }
 }
 
 void WorkbenchModelTests::missionRowsPreserveRevisionAndNotify()

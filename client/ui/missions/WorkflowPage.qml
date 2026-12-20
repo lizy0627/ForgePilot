@@ -464,6 +464,7 @@ Item {
         focus: active
         sourceComponent: CodeChangeReader {
             mission: root.mission
+            deliveryNode: detailView.deliveryNode
             onClosed: root.closeChanges()
         }
     }

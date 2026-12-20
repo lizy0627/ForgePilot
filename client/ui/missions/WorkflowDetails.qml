@@ -266,10 +266,9 @@ Item {
                     objectName: "workflowNodeOpenChanges"
                     visible: root.writerNode || root.deliveryNode
                     enabled: root.deliveryNode || (root.node.attempt > 0 && root.node.status !== "ready")
-                    readonly property bool taskView: root.deliveryNode && !root.historicalDelivery
-                    text: taskView ? "查看任务累计代码变更" : root.historicalDelivery ? "查看此交付节点的历史变更" : "查看本轮代码变更"
+                    text: root.deliveryNode ? "查看任务累计代码变更" : "查看本轮代码变更"
                     icon.source: Theme.icon("document")
-                    onClicked: root.openChanges(taskView ? "" : root.nodeId, taskView ? 0 : root.node.attempt)
+                    onClicked: root.openChanges(root.deliveryNode ? "" : root.nodeId, root.deliveryNode ? 0 : root.node.attempt)
                 }
                 Label {
                     objectName: "workflowPauseGuidance"; visible: root.plainPause
@@ -548,6 +547,13 @@ Item {
                         readonly property string knownTitle: root.knownArtifactTitle(kind)
                         title: root.historicalDelivery && kind === "DeliveryBundle" ? "此节点的历史交付包" : knownTitle || kind
                         subtitle: knownTitle ? "" : "当前客户端暂不支持详情"
+                        Controls.ActionButton {
+                            objectName: "workflowHistoricalDeliveryChanges"
+                            visible: root.historicalDelivery && artifactPanel.kind === "DeliveryBundle"
+                            text: "查看此交付包的历史变更"
+                            icon.source: Theme.icon("history")
+                            onClicked: root.openChanges(root.nodeId, root.node.attempt)
+                        }
                         Repeater {
                             model: root.sections(artifactPanel.artifact)
                             delegate: ReadableBlock {

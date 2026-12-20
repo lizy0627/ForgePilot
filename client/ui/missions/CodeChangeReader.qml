@@ -10,6 +10,7 @@ Rectangle {
     id: root
     objectName: "workflowCodeChangeReader"
     required property var mission
+    required property bool deliveryNode
     signal closed()
     readonly property var review: mission.changeReview
     readonly property var lines: review.rows
@@ -34,14 +35,17 @@ Rectangle {
     function jump(index) {
         if (index < 0 || index >= changeStarts.length) return
         changeIndex = index
-        rows.positionViewAtIndex(changeStarts[index], ListView.Beginning)
-    }
-    function resetPosition() {
         oldScroll.position = 0
         newScroll.position = 0
-        changeIndex = -1
+        // Keep the preceding context visible even when the change is far into the file.
+        rows.positionViewAtIndex(Math.max(0, changeStarts[index] - 3), ListView.Beginning)
+    }
+    function resetPosition() {
         if (changeStarts.length) jump(0)
-        else rows.positionViewAtBeginning()
+        else {
+            changeIndex = -1
+            rows.positionViewAtBeginning()
+        }
     }
     Connections {
         target: root.lines
@@ -151,8 +155,8 @@ Rectangle {
             }
             Label {
                 objectName: "changeReaderScope"
-                text: root.taskScope ? "任务累计变更" : root.review.attempt
-                      ? "本轮 · 第 " + root.review.attempt + " 次尝试" : "等待下一次尝试"
+                text: root.taskScope ? "任务累计变更" : !root.review.attempt ? "等待下一次尝试"
+                      : (root.deliveryNode ? "历史交付" : "本轮") + " · 第 " + root.review.attempt + " 次尝试"
                 Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                 font.pixelSize: Theme.fontSizeSm; color: Theme.secondary
             }

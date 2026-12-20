@@ -124,10 +124,13 @@ void ChangeReview::refresh(const QJsonArray &nodes)
 void ChangeReview::open(const QString &node, int attempt)
 {
     if (m_task.isEmpty()) return;
+    const auto selectedPath = path();
     resetSelection();
     m_active = true;
     m_node = node;
     m_attempt = node.isEmpty() ? 0 : attempt;
+    // Keep the selected file when switching from an attempt to the task baseline.
+    if (!selectedPath.isEmpty()) m_file.insert("path", selectedPath);
     if (node.isEmpty() && !m_taskIndex.isEmpty()) applyIndex(m_taskIndex);
     if (!node.isEmpty() || !m_taskRequest) requestIndex(!node.isEmpty());
     emit changed();
@@ -162,10 +165,12 @@ void ChangeReview::applyIndex(const QJsonObject &index)
         && selected.value("change_type") == m_file.value("change_type")
         && selected.value("before_sha256") == m_file.value("before_sha256")
         && selected.value("after_sha256") == m_file.value("after_sha256");
-    if (sameContent) m_file = selected; // Preserve scroll when only the decision changed.
-    if (!sameContent || (!selected.isEmpty() && !m_fileRequest && m_availability != "full"
-        && (!sameComparison || m_availability.isEmpty())))
-        loadFile(selected);
+    // Reuse verified full text, but a pending read or a historical patch belongs
+    // to its comparison. A newer checkpoint may now provide the full file.
+    const bool needDetail = !selected.isEmpty() && m_availability != "full"
+        && (!sameComparison || (!m_fileRequest && m_availability.isEmpty()));
+    if (!sameContent || needDetail) loadFile(selected);
+    else m_file = selected;
 }
 
 void ChangeReview::loadFile(const QVariantMap &file)

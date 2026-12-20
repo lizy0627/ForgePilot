@@ -42,6 +42,43 @@ QString displayLine(const QStringList &lines, int number)
 
 struct Range { int oldBegin, oldEnd, newBegin, newEnd; };
 
+// For sparse edits, follow the shortest edit path before considering rare
+// anchors. A single moved statement must not displace thousands of equal
+// lines. Bound the Myers search so large rewrites fall back to anchors.
+bool matchSparseEdits(const QStringList &before, const QStringList &after, QList<int> &matches)
+{
+    constexpr int limit = 32;
+    if (qAbs(before.size() - after.size()) > limit) return false;
+    struct Path {
+        int removed = 0, added = 0, matched = 0;
+        const Path *previous = nullptr;
+    };
+    Path paths[limit + 1][limit + 1];
+    for (int edits = 0; edits <= limit; ++edits) {
+        for (int removed = 0; removed <= edits; ++removed) {
+            const int added = edits - removed;
+            auto &path = paths[removed][added];
+            path.removed = removed;
+            path.added = added;
+            // With fixed edit counts, only the furthest match can advance the frontier.
+            if (removed) path.previous = &paths[removed - 1][added];
+            if (added && (!path.previous || paths[removed][added - 1].matched > path.previous->matched))
+                path.previous = &paths[removed][added - 1];
+            if (path.previous) path.matched = path.previous->matched;
+            while (removed + path.matched < before.size() && added + path.matched < after.size()
+                   && before.at(removed + path.matched) == after.at(added + path.matched))
+                ++path.matched;
+            if (removed + path.matched != before.size() || added + path.matched != after.size()) continue;
+            for (const auto *p = &path; p; p = p->previous) {
+                for (int i = p->previous ? p->previous->matched : 0; i < p->matched; ++i)
+                    matches[p->removed + i] = p->added + i;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 // Anchor on the least frequent common line, preferring an occurrence near
 // the middle. Code declarations make better anchors than repeated braces.
 // Splitting around anchors keeps both files in order and uses linear storage.
@@ -80,6 +117,7 @@ QPair<int, int> findAnchor(const QStringList &before, const QStringList &after, 
 QList<int> matchingLines(const QStringList &before, const QStringList &after)
 {
     QList<int> matches(before.size(), -1);
+    if (matchSparseEdits(before, after, matches)) return matches;
     QList<Range> pending{{0, int(before.size()), 0, int(after.size())}};
     while (!pending.isEmpty()) {
         auto r = pending.takeLast();
