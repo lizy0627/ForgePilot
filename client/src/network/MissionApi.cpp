@@ -85,6 +85,7 @@ quint64 MissionApi::revalidateChanges(const QString &id, const QString &candidat
     return sendMission("mission.changes/revalidate", id, {{"candidate_id", candidateId}});
 }
 quint64 MissionApi::getMissionValidation(const QString &id) { return sendMission("mission.validation", id); }
+quint64 MissionApi::deleteMission(const QString &id, qint64 revision) { return sendMission("mission.delete", id, {{"expected_revision", revision}}); }
 quint64 MissionApi::cancelMission(const QString &id, qint64 revision) { return sendMission("mission.cancel", id, {{"expected_revision", revision}}); }
 quint64 MissionApi::retryMission(const QString &id, qint64 revision, const QString &nodeId) {
     QJsonObject body{{"expected_revision", revision}};
@@ -128,11 +129,11 @@ quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJso
     if (action == "discard_preview") path += "/previews/" + body.value("preview_token").toString();
     else if (action == "approve") path += "/approvals";
     else if (action == "artifact") path += "/artifacts/" + body.value("artifact_id").toString();
-    else if (action != "create" && action != "get" && action != "list") path += '/' + action;
+    else if (action != "create" && action != "get" && action != "list" && action != "delete") path += '/' + action;
     const auto &base = backend.isEmpty() ? m_base : backend;
     auto url = action == "recommendations" ? base.resolved(QUrl("/api/v2/skills/recommendations"))
                                            : MissionProtocol::endpoint(base, path);
-    if (action == "list" || action == "changes" || action == "changes/file") {
+    if (action == "list" || action == "changes" || action == "changes/file" || action == "delete") {
         QStringList query;
         if (action == "list") query.append("limit=20");
         for (auto it = body.begin(); it != body.end(); ++it) {
@@ -142,9 +143,9 @@ quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJso
         }
         url.setQuery(query.join('&'), QUrl::StrictMode);
     }
-    const QByteArray method = action == "discard_preview" ? "DELETE" : readOnly ? "GET" : "POST";
+    const QByteArray method = action == "discard_preview" || action == "delete" ? "DELETE" : readOnly ? "GET" : "POST";
     auto *reply = JsonHttp::send(m_network, this, method, url,
-        readOnly || action == "discard_preview" ? QJsonObject{} : body, 64 * 1024 * 1024,
+        method == "POST" ? body : QJsonObject{}, 64 * 1024 * 1024,
         [=, this](QNetworkReply *completed, const JsonHttp::Response &response) {
             if (!m_pending.remove(completed)) return;
             m_requests.remove(serial);
@@ -157,7 +158,7 @@ quint64 MissionApi::sendMission(const QString &op, const QString &id, const QJso
                     ? response.body.value("error").toObject().value("code").toString() : "invalid_response";
             } else if (response.networkError != QNetworkReply::NoError) code = "network_error";
             else if (response.invalidJson || !MissionProtocol::validResponse(op, id, response.body)
-                || ((action == "recommendations" || action == "skills") && status != 200)
+                || ((action == "recommendations" || action == "skills" || action == "delete") && status != 200)
                 || ((action == "create" || action == "approve" || action == "retry" || action == "resume") && status != 202)
                 || (action == "changes" && (response.body.value("scope") != body.value("scope")
                     || response.body.value("node_id").toString() != body.value("node_id").toString()

@@ -59,11 +59,12 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
         });
     connect(&m_api, &MissionApi::responseReceived, this,
         [this](quint64 id, const QString &, const QString &, const QJsonObject &body) {
+            if (id == m_deleteRequest) { finishDelete(200, {}); return; }
             if (id != m_historyRequest) return;
             const auto generation = m_historyGeneration;
             QPointer<MissionController> guard(this);
             m_historyRequest = 0; m_historyCursor = body.value("next_cursor").toString();
-            m_historyTotal = body.value("total").toInt(); m_historyLoaded = true; m_historyError.clear();
+            m_historyTotal = body.value("total").toInt(); m_historyLoaded = true;
             auto items = body.value("items").toArray();
             QJsonArray currentItems;
             for (const auto &item : items) {
@@ -77,6 +78,7 @@ MissionController::MissionController(QObject *parent) : QObject(parent), m_loade
         });
     connect(&m_api, &MissionApi::requestError, this,
         [this](quint64 id, const QString &, const QString &, int status, const QString &code, const QString &) {
+            if (id == m_deleteRequest) { finishDelete(status, code); return; }
             if (id != m_historyRequest) return;
             m_historyRequest = 0; m_historyError = MissionProtocol::errorMessage(code, status);
             emit historyChanged();
@@ -218,6 +220,7 @@ void MissionController::setBaseUrl(const QUrl &url)
     QPointer<MissionController> guard(this);
     const auto currentBackend = [guard, url] { return guard && guard->baseUrl() == url; };
     ++m_historyGeneration; m_api.abortRequest(m_historyRequest); m_historyRequest = 0;
+    m_deleteRequest = 0; m_deletingTaskId.clear();
     m_historyCursor.clear(); m_historyError.clear(); m_historyTotal = 0; m_historyLoaded = false;
     // In-flight commands finish at their original backend. clearSelection forgets their IDs.
     m_api.setBaseUrl(url, MissionApi::PendingRequests::Keep);
@@ -277,6 +280,44 @@ void MissionController::requestHistory(bool append)
     m_historyAppend = append; m_historyError.clear();
     m_historyRequest = m_api.listMissions(append ? m_historyCursor : QString{}, m_repositoryFilter, m_statusFilter);
     emit historyChanged();
+}
+void MissionController::deleteMission(const QString &taskId, qint64 revision)
+{
+    if (m_deleteRequest || busy()) return;
+    // Unlike detail commands, this request must survive selecting a different row.
+    m_historyError.clear();
+    m_deletingTaskId = taskId;
+    m_deleteRequest = m_api.deleteMission(taskId, revision);
+    QPointer<MissionController> guard(this);
+    updateAvailability();
+    if (guard) emit historyChanged();
+}
+void MissionController::finishDelete(int status, const QString &code)
+{
+    const auto task = m_deletingTaskId;
+    m_deleteRequest = 0; m_deletingTaskId.clear();
+    QPointer<MissionController> guard(this);
+    const auto backend = baseUrl();
+    if (code.isEmpty() || (status == 404 && code == "unknown_mission")) {
+        if (m_task == task) clearSelection();
+        if (!guard || baseUrl() != backend) return;
+        const auto previousCount = m_missions.count();
+        m_missions.removeMission(task);
+        if (!guard || baseUrl() != backend) return;
+        if (m_missions.count() < previousCount && m_historyTotal > 0) --m_historyTotal;
+        // Creation-order cursors stay valid even when their boundary row was deleted.
+        // Supersede an outstanding page that might still contain the deleted task.
+        if (historyLoading() || (!m_missions.count() && historyHasMore())) refreshMissions();
+        else emit historyChanged();
+    } else {
+        if (code == "task_busy") m_historyError = tr("任务仍在执行，请等操作结束后再删除。");
+        else if (code == "mission_cancel_required") m_historyError = tr("请先取消任务，再从历史中删除。");
+        else if (MissionProtocol::staleError(code)) m_historyError = tr("任务已变化，请刷新任务历史后重新确认删除。");
+        else if (status == 405) m_historyError = tr("当前后端不支持删除任务，请更新并重启后端。");
+        else m_historyError = MissionProtocol::errorMessage(code, status);
+        emit historyChanged();
+    }
+    if (guard) updateAvailability();
 }
 void MissionController::observeMission(const QJsonObject &mission)
 {

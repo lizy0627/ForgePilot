@@ -117,7 +117,8 @@ def prepare_draft_input(store, draft, attempt_id, current_policy: DataPolicy, *,
             raise ForgePilotError("skill_draft_evidence_insufficient", "No eligible terminal Mission evidence")
         validate_mission_evidence_records(store.missions, mission_id, draft.data.evidence_revision,
                                           draft.data.evidence_refs)
-        selection = store.missions.metadata(mission_id).get("tool_selection")
+        # Existing drafts still use the source policy after removal from Mission history.
+        selection = store.missions.metadata(mission_id, include_deleted=True).get("tool_selection")
         try:
             if not isinstance(current_policy, DataPolicy) or "cloud_model_allowed" not in selection["data_policy"]:
                 raise ValueError()

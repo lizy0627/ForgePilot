@@ -163,6 +163,16 @@ class MissionControl:
             self._launch(task_id, workflow.run(task_id))
         return self.get(task_id)
 
+    async def delete(self, task_id, *, expected_revision):
+        return await self.runtime.submit(self._execute_control(self._delete, task_id, expected_revision))
+
+    async def _delete(self, task_id, expected_revision):
+        async with self._control(task_id):
+            self._idle(task_id)
+            self._reconcile_delivery(task_id, holding_control=True)
+            self.store.missions.delete(task_id, expected_revision)
+            await self._release_workflow(task_id)
+
     async def cancel(self, task_id, *, expected_revision):
         return await self.runtime.submit(self._execute_control(self._cancel, task_id, expected_revision))
 

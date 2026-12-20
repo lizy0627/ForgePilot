@@ -38,7 +38,7 @@ Item {
     readonly property bool historyVisible: compactHistory ? historyDrawer.visible : !historyCollapsed
     readonly property bool compactLayout: workspace.width < 960
     readonly property string repositoryPath: mission.snapshot.repository_path || ""
-    readonly property bool terminalTask: ["succeeded", "completed", "failed", "cancelled", "skipped"].indexOf(mission.status) >= 0
+    readonly property bool terminalTask: W.isTerminal(mission.status)
     function openSkillLibrary() { draftPanel.showLibrary() }
     function toggleHistory() {
         if (compactHistory) {

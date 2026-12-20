@@ -19,7 +19,7 @@ from ...changes import digest
 from ...errors import ForgePilotError
 from ...event_records import StoredMissionEvent
 from ...history_cursor import decode_cursor, encode_cursor
-from ...mission_events import append_mission_event, safe_event_data
+from ...mission_events import TERMINAL_MISSION_STATUSES, append_mission_event, safe_event_data
 from ...path_identity import path_key
 from ...skills.selection import admit_selection
 
@@ -469,13 +469,33 @@ class MissionRepository:
         with self.events._lock:
             yield
 
-    def metadata(self, task_id):
+    def _deleted(self, task_id):
+        return self.events._db.execute(
+            "SELECT 1 FROM graph_events WHERE task_id=? AND event_type='task.deleted' LIMIT 1",
+            (task_id,)).fetchone() is not None
+
+    def metadata(self, task_id, *, include_deleted=False):
         with self.events._lock:
             row = self.events._db.execute("SELECT payload_json FROM graph_events WHERE task_id=? "
                 "AND event_type='task.created' ORDER BY sequence LIMIT 1", (task_id,)).fetchone()
-            if row is None:
+            if row is None or (not include_deleted and self._deleted(task_id)):
                 raise ForgePilotError("unknown_mission", "Mission does not exist")
             return json.loads(row[0])
+
+    def delete(self, task_id, expected_revision):
+        """Remove access to a Mission while preserving evidence frozen into skill drafts."""
+        with self.events.transaction():
+            self.metadata(task_id)
+            run = self.get_graph_run(task_id)
+            if run["current_revision"] != expected_revision:
+                raise ForgePilotError("mission_revision_conflict", "Refresh the mission before deleting it")
+            # A revised candidate archives the original graph, which can no longer be cancelled.
+            if run["status"] not in TERMINAL_MISSION_STATUSES and not self.review_revision(task_id):
+                raise ForgePilotError("mission_cancel_required", "Cancel the mission before deleting it")
+            with self.delivery_reconciliation(task_id) as last:
+                if last and last["event_type"] == "workspace.delivery_requested":
+                    raise ForgePilotError("delivery_recovery", "Resolve the interrupted delivery before deletion")
+            append_mission_event(self.events, task_id, "task.deleted", {}, actor="user")
 
     def build_repair_receipt(self, task_id):
         with self.events._lock:
@@ -648,7 +668,9 @@ class MissionRepository:
             source = """FROM task_graph_runs g JOIN graph_events e ON e.task_id=g.task_id
                 AND e.sequence=(SELECT MIN(sequence) FROM graph_events
                     WHERE task_id=g.task_id AND event_type='task.created')"""
-            conditions, params = [], []
+            conditions = ["""NOT EXISTS(SELECT 1 FROM graph_events d
+                WHERE d.task_id=g.task_id AND d.event_type='task.deleted')"""]
+            params = []
             if repository_path is not None:
                 # A history filter must keep working after a repository moves or
                 # disappears. Normalize spelling, without touching the filesystem.
@@ -659,10 +681,10 @@ class MissionRepository:
             if status is not None:
                 conditions.append("g.status=?")
                 params.append(status)
-            where = " WHERE " + " AND ".join(conditions) if conditions else ""
+            where = " WHERE " + " AND ".join(conditions)
             total = self.events._db.execute("SELECT COUNT(*) " + source + where, params).fetchone()[0]
             if boundary is not None:
-                where += (" AND " if where else " WHERE ") + "(g.created_at,g.task_id)<(?,?)"
+                where += " AND (g.created_at,g.task_id)<(?,?)"
                 params.extend(boundary)
             rows = self.events._db.execute("SELECT g.*,e.payload_json AS metadata_json " + source + where
                 + " ORDER BY g.created_at DESC,g.task_id DESC LIMIT ?", (*params, limit + 1)).fetchall()
@@ -682,7 +704,7 @@ class MissionRepository:
     def is_admitted(self, task_id):
         from ...mission_events import is_v2_mission
         with self.events._lock:
-            return is_v2_mission(self.events, task_id)
+            return is_v2_mission(self.events, task_id) and not self._deleted(task_id)
 
     def record_observation(self, task_id, kind, data, *, node_id, actor):
         from ...mission_events import append_record_event

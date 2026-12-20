@@ -415,6 +415,11 @@ class MissionPage(BaseModel):
     next_cursor: str | None
 
 
+class MissionDeleted(BaseModel):
+    task_id: MissionID
+    deleted: Literal[True]
+
+
 class MissionGraph(BaseModel):
     task_id: str
     graph_id: str

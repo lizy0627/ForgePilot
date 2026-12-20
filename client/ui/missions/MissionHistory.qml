@@ -132,8 +132,10 @@ ColumnLayout {
         Layout.fillWidth: true; wrapMode: Text.Wrap
         font.pixelSize: Theme.fontSizeSm
         Layout.leftMargin: Theme.spaceSm
-        visible: !root.navMode || root.filtersExpanded || root.mission.historyLoading || !root.mission.missions.count
-        text: root.mission.historyLoading ? "正在读取任务历史…"
+        visible: !root.navMode || root.filtersExpanded || root.mission.historyLoading
+            || !!root.mission.deletingTaskId || !root.mission.missions.count
+        text: root.mission.deletingTaskId ? "正在删除任务…"
+            : root.mission.historyLoading ? "正在读取任务历史…"
             : root.mission.missions.count ? "已显示 " + root.mission.missions.count + " / " + root.mission.historyTotal + " 个任务"
             : root.mission.historyError ? "读取失败，请刷新重试。"
             : root.filtered ? "没有匹配的任务" : "暂无任务历史"
@@ -172,13 +174,40 @@ ColumnLayout {
                 onClicked: root.openTask(taskEntry.taskId)
                 contentItem: ColumnLayout {
                     spacing: Theme.spaceSm
-                    Label {
-                        id: taskSummary
-                        objectName: "missionTaskPreview"
-                        Layout.fillWidth: true; Layout.minimumWidth: 0
-                        text: taskEntry.record.request || taskEntry.record.taskId
-                        wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
-                        textFormat: Text.PlainText; font.weight: Font.Medium; color: Theme.text
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.spaceXs
+                        Label {
+                            id: taskSummary
+                            objectName: "missionTaskPreview"
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            text: taskEntry.record.request || taskEntry.record.taskId
+                            wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
+                            textFormat: Text.PlainText; font.weight: Font.Medium; color: Theme.text
+                        }
+                        // Absorb clicks on a disabled delete button instead of opening the task.
+                        MouseArea {
+                            Layout.preferredWidth: 28; Layout.preferredHeight: 28
+                            visible: W.isTerminal(taskEntry.record.status)
+                                || (selectTask.checked && root.mission.delivery.hasRevisedCandidate)
+                            Controls.ActionButton {
+                                objectName: "deleteMission_" + taskEntry.taskId
+                                anchors.fill: parent
+                                text: "删除任务"
+                                icon.source: Theme.icon("delete")
+                                icon.width: 16; icon.height: 16
+                                display: AbstractButton.IconOnly
+                                flat: true; danger: hovered || visualFocus
+                                horizontalPadding: 0; verticalPadding: 0
+                                Accessible.description: taskSummary.text
+                                enabled: !root.mission.deletingTaskId && !root.mission.busy
+                                onVisualFocusChanged: if (visualFocus) taskList.positionViewAtIndex(taskEntry.index, ListView.Contain)
+                                onClicked: {
+                                    confirmDelete.target = {taskId: taskEntry.taskId, revision: taskEntry.record.revision,
+                                        request: taskSummary.text, repositoryPath: taskEntry.repository}
+                                    confirmDelete.open()
+                                }
+                            }
+                        }
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: Theme.spaceSm
@@ -221,5 +250,51 @@ ColumnLayout {
         objectName: "missionHistoryLoadMore"; text: root.mission.historyLoading ? "读取中…" : "加载更多"
         visible: root.mission.historyHasMore; enabled: !root.mission.historyLoading
         Layout.fillWidth: true; onClicked: root.mission.loadMoreMissions()
+    }
+    Connections {
+        target: root.mission
+        function onBaseUrlChanged() { confirmDelete.close() }
+    }
+    Controls.AppDialog {
+        id: confirmDelete
+        objectName: "deleteMissionDialog"
+        property var target: ({})
+        parent: Overlay.overlay; anchors.centerIn: parent
+        title: "删除这条任务？"; modal: true
+        width: Math.min(440, parent.width - 40)
+        closePolicy: Popup.CloseOnEscape
+        contentItem: ColumnLayout {
+            spacing: Theme.spaceSm
+            Label {
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: confirmDelete.target.request || confirmDelete.target.taskId || ""
+                textFormat: Text.PlainText; font.weight: Font.DemiBold; color: Theme.text
+                wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideRight
+            }
+            Label {
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: confirmDelete.target.repositoryPath || ""
+                textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.muted
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "删除后，工作台将不再显示此任务，也无法继续执行或交付。项目文件、隔离工作树、执行记录和技能草稿会保留。"
+                wrapMode: Text.Wrap; color: Theme.secondary
+            }
+        }
+        footer: Controls.AppDialogButtonBox {
+            Controls.ActionButton {
+                id: keepMission; objectName: "keepMissionButton"
+                text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Controls.ActionButton {
+                objectName: "confirmDeleteMissionButton"
+                text: "删除任务"; danger: true
+                enabled: !root.mission.deletingTaskId && !root.mission.busy
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onOpened: keepMission.forceActiveFocus(Qt.TabFocusReason)
+        onAccepted: root.mission.deleteMission(target.taskId, target.revision)
     }
 }

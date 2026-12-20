@@ -6,6 +6,7 @@ var colors = {ready:Theme.muted, pending:Theme.muted, running:Theme.accent, awai
               skipped:Theme.disabledText, retryable:Theme.purple, cancelled:Theme.muted};
 function label(status) { return labels[status] || (status ? "状态：" + status : "未开始"); }
 function color(status) { return colors[status] || Theme.secondary; }
+function isTerminal(status) { return ["succeeded", "completed", "failed", "cancelled", "skipped"].indexOf(status) >= 0; }
 function appendActivity(events, event) {
     return events.slice(-19).concat([{
         event_type: event.event_type, node_id: event.node_id, timestamp: event.timestamp,

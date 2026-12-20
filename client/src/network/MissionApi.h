@@ -27,6 +27,7 @@ public:
     quint64 getChangeFile(const QString &taskId, const QString &nodeId, int attempt,
                           const QString &path, const QString &comparisonId);
     quint64 getMissionValidation(const QString &taskId);
+    quint64 deleteMission(const QString &taskId, qint64 revision);
     quint64 cancelMission(const QString &taskId, qint64 revision);
     quint64 retryMission(const QString &taskId, qint64 revision, const QString &nodeId = {});
     quint64 resumeMission(const QString &taskId, qint64 revision, const QString &token = {});

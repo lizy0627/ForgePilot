@@ -53,6 +53,7 @@ class MissionController : public QObject {
     Q_PROPERTY(bool historyHasMore READ historyHasMore NOTIFY historyChanged)
     Q_PROPERTY(int historyTotal READ historyTotal NOTIFY historyChanged)
     Q_PROPERTY(QString historyError READ historyError NOTIFY historyChanged)
+    Q_PROPERTY(QString deletingTaskId READ deletingTaskId NOTIFY historyChanged)
     Q_PROPERTY(QString repositoryFilter READ repositoryFilter WRITE setRepositoryFilter NOTIFY historyChanged)
     Q_PROPERTY(QString statusFilter READ statusFilter WRITE setStatusFilter NOTIFY historyChanged)
     Q_PROPERTY(GraphModel* graph READ graph CONSTANT)
@@ -90,7 +91,10 @@ public:
     QString missionSkillsError() const { return m_missionSkillsError; }
     SkillDraftClient *skillDrafts() { return &m_skillDrafts; }
     BuildRepairClient *buildRepair() { return &m_buildRepair; }
-    bool busy() const { return m_mutation || m_approval.busy() || m_delivery.busy() || m_buildRepair.busy() || m_changeReview.submitting(); }
+    bool busy() const {
+        return m_mutation || (m_deleteRequest && m_task == m_deletingTaskId) || m_approval.busy()
+            || m_delivery.busy() || m_buildRepair.busy() || m_changeReview.submitting();
+    }
     bool synchronized() const { return m_synchronized; }
     QString error() const { return m_error; }
     QString connectionState() const { return m_sse.connectionState(); }
@@ -100,6 +104,7 @@ public:
     bool historyHasMore() const { return !m_historyCursor.isEmpty(); }
     int historyTotal() const { return m_historyTotal; }
     QString historyError() const { return m_historyError; }
+    QString deletingTaskId() const { return m_deletingTaskId; }
     QString repositoryFilter() const { return m_repositoryFilter; }
     QString statusFilter() const { return m_statusFilter; }
     void setRepositoryFilter(const QString &path);
@@ -124,6 +129,7 @@ public:
     Q_INVOKABLE void invalidateCreationPreview(bool forget = false);
     Q_INVOKABLE void refreshMissions();
     Q_INVOKABLE void loadMoreMissions();
+    Q_INVOKABLE void deleteMission(const QString &taskId, qint64 revision);
     Q_INVOKABLE void selectMission(const QString &taskId);
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE void refresh();
@@ -172,6 +178,7 @@ private:
     bool canControl() const;
     void setError(const QString &message, bool streamError = false);
     void requestHistory(bool append);
+    void finishDelete(int status, const QString &code);
     void observeMission(const QJsonObject &mission);
     void refreshRecommendations();
     // A synchronous signal may delete the controller or select another mission.
@@ -214,6 +221,8 @@ private:
     quint64 m_mutation = 0, m_artifactRequest = 0;
     quint64 m_generation = 0;
     quint64 m_historyRequest = 0, m_historyGeneration = 0;
+    quint64 m_deleteRequest = 0;
+    QString m_deletingTaskId;
     QString m_historyCursor, m_historyError, m_repositoryFilter, m_statusFilter;
     int m_historyTotal = 0;
     bool m_historyAppend = false, m_historyLoaded = false;

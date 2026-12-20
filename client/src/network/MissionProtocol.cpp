@@ -600,6 +600,7 @@ bool MissionProtocol::validResponse(const QString &op, const QString &id, const 
                                       : delivery(o.value("delivery"), id);
     }
     if (op != "mission.create" && o.value("task_id").toString() != id) return false;
+    if (op == "mission.delete") return o.value("deleted").toBool();
     if (op == "mission.changes" || op == "mission.changes/decision" || op == "mission.changes/revalidate"
         || op == "mission.changes/revise") {
         if (op != "mission.changes" && o.value("scope") != "task") return false;
@@ -678,7 +679,7 @@ bool MissionProtocol::validRequest(const QString &op, const QJsonObject &o) {
         && (!o.contains("approval_type") || oneOf(o.value("approval_type"), {"execution", "scope_expansion"}))
         && validHash(o.value("task_spec_hash")) && validHash(o.value("plan_hash")) && validHash(o.value("scope_hash"))
         && oneOf(o.value("decision"), {"approved", "rejected"});
-    if (op == "mission.cancel") return only(o, {"expected_revision"});
+    if (op == "mission.cancel" || op == "mission.delete") return only(o, {"expected_revision"});
     if (op == "mission.retry") {
         static const QRegularExpression p("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$");
         return only(o, {"expected_revision", "node_id"}) && (!o.contains("node_id") || (text(o.value("node_id")) && p.match(o.value("node_id").toString()).hasMatch()));

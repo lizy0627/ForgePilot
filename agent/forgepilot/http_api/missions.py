@@ -6,8 +6,8 @@ from starlette.datastructures import Headers
 from ..api_v2_models import (
     CreateMission, MissionApproval, MissionArtifacts, MissionControl, MissionDelivery,
     MissionCandidateSelection, MissionChangeDecision, MissionChangeDetail, MissionChangeFileQuery, MissionChangeFiles, MissionChangeQuery,
-    MissionDeliveryResponse, MissionDiff, MissionErrorResponse, MissionGraph,
-    MissionID, MissionHash, MissionPage, MissionRecoveryResponse, MissionResponse, MissionResume, MissionRetry,
+    MissionDeleted, MissionDeliveryResponse, MissionDiff, MissionErrorResponse, MissionGraph,
+    MissionID, MissionHash, MissionPage, MissionRecoveryResponse, MissionResponse, MissionResume, MissionRetry, MissionRevision,
     MissionValidation, PreviewMission, MissionSourcePreview, MissionScopeExpansion,
     MissionSelectionFeedback, MissionSkills,
 )
@@ -125,6 +125,12 @@ def register_mission_routes(app, service: MissionService, streams):
     @app.get(prefix + "/{task_id}", response_model=MissionResponse, responses=errors)
     def get_mission(task_id: MissionID):
         return service.get(task_id)
+
+    @app.delete(prefix + "/{task_id}", response_model=MissionDeleted, responses=errors)
+    async def delete_mission(task_id: MissionID, expected_revision: MissionRevision):
+        """Remove a finished Mission from the workbench. Retain its evidence and Git workspace."""
+        await service.delete(task_id, expected_revision=expected_revision)
+        return {"task_id": task_id, "deleted": True}
 
     @app.get(prefix + "/{task_id}/skills", response_model=MissionSkills, responses=errors)
     def mission_skills(task_id: MissionID):
