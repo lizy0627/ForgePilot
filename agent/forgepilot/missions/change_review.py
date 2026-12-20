@@ -273,9 +273,12 @@ class MissionChangeReview:
     def historical_files(self, snapshot, plan_id):
         # Imported history can lack node output links. Prefer the validator's
         # cumulative ChangeSet, then a unique one bound by a legacy checkpoint.
-        if not plan_id:
+        # A completed task may have only a spec and plan. Avoid loading every
+        # artifact a second time just to show an empty change list on reopen.
+        artifacts = self.service.store.artifacts
+        if not plan_id or artifacts.latest_metadata_for_task(self.task_id, "ChangeSet") is None:
             return []
-        historical = self.service.store.artifacts.list_for_task(self.task_id)
+        historical = artifacts.list_for_task(self.task_id)
         candidates = {}
         nodes = {node.node_id for node in snapshot.nodes}
         for item in historical:
