@@ -15,8 +15,12 @@ AppScrollView {
         spacing: Theme.spaceMd
         RowLayout {
             Layout.fillWidth: true
-            Label { text: "已配置的服务"; font.pixelSize: Theme.fontSizeLg; font.bold: true; Layout.fillWidth: true }
-            ActionButton { objectName: "refreshMcpButton"; text: "刷新"; icon.source: Theme.icon("refresh"); enabled: !mcp.loading && !mcp.busy; onClicked: mcp.refresh() }
+            spacing: Theme.spaceSm
+            Glyph { name: "flow"; size: 20; tint: Theme.accent }
+            Label { text: "已配置的服务"; font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold; color: Theme.text }
+            StatusBadge { visible: mcp.statusKnown && !mcp.loading; text: mcp.items.length + " 个"; color: Theme.accent }
+            Item { Layout.fillWidth: true }
+            ActionButton { objectName: "refreshMcpButton"; text: "刷新"; flat: true; icon.source: Theme.icon("refresh"); enabled: !mcp.loading && !mcp.busy; onClicked: mcp.refresh() }
             ActionButton { objectName: "addMcpButton"; text: "添加服务"; icon.source: Theme.icon("add"); highlighted: true; enabled: mcp.statusKnown && !mcp.disabled && !mcp.loading && !mcp.busy && !mcp.pendingSave; onClicked: mcp.edit() }
         }
         Label { text: "为新请求配置可使用的外部工具。内置聊天和工作任务可独立使用。"; color: Theme.secondary; wrapMode: Text.Wrap; Layout.fillWidth: true }
@@ -45,12 +49,20 @@ AppScrollView {
         Label { visible: mcp.loading || mcp.busy; text: mcp.loading ? "正在读取配置…" : "正在检查或更新配置…"; color: Theme.muted }
         ColumnLayout {
             Layout.fillWidth: true; spacing: Theme.spaceMd
-            Label { objectName: "mcpEmptyMessage"; visible: mcp.statusKnown && !mcp.loading && mcp.items.length === 0; text: mcp.disabled ? "当前没有 MCP 服务配置。" : "尚未配置服务。添加可信的读取/查询工具后，连接并选择允许使用的工具。"; wrapMode: Text.Wrap; color: Theme.muted; Layout.fillWidth: true }
+            Label {
+                objectName: "mcpEmptyMessage"; visible: mcp.statusKnown && !mcp.loading && mcp.items.length === 0
+                text: mcp.disabled ? "当前没有 MCP 服务配置。" : "暂无服务。点击「添加服务」连接可信来源，再选择允许使用的工具。"
+                wrapMode: Text.Wrap; color: Theme.secondary; Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                padding: Theme.spaceXl; Layout.minimumHeight: 134
+                background: Rectangle { radius: Theme.radiusLg; color: Theme.input; border.color: Theme.hairline }
+            }
             Repeater {
                 model: mcp.items
                 delegate: Rectangle {
                     required property var modelData
-                    Layout.fillWidth: true; implicitHeight: row.implicitHeight + Theme.spaceMd * 2; color: Theme.raised; radius: Theme.radiusMd
+                    Layout.fillWidth: true; implicitHeight: row.implicitHeight + Theme.spaceMd * 2
+                    color: Theme.input; radius: Theme.radiusLg; border.color: Theme.hairline
                     ColumnLayout {
                         id: row; anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.spaceMd } spacing: Theme.spaceSm
                         RowLayout {
@@ -61,7 +73,7 @@ AppScrollView {
                                 wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
-                            Label { text: modelData.transport === "stdio" ? "本地程序" : "远程服务"; color: Theme.muted }
+                            StatusBadge { text: modelData.transport === "stdio" ? "本地程序" : "远程服务"; color: Theme.info }
                             AppSwitch { objectName: "mcpEnabled_" + modelData.server_id; text: checked ? "启用" : "停用"; checked: modelData.enabled; enabled: mcp.statusKnown && !mcp.busy && !mcp.loading && (!mcp.disabled || modelData.enabled); onClicked: mcp.setEnabled(modelData.server_id, modelData.revision, !modelData.enabled) }
                         }
                         LongText {

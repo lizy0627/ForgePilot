@@ -33,11 +33,21 @@ AppDialog {
                 delegate: Rectangle {
                     id: callRow; required property var modelData
                     Layout.fillWidth: true; implicitHeight: detail.implicitHeight + Theme.spaceMd * 2
-                    color: Theme.input; radius: Theme.radiusMd
+                    color: Theme.input; radius: Theme.radiusLg; border.color: Theme.hairline
                     ColumnLayout {
                         id: detail; anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.spaceMd } spacing: Theme.spaceSm
-                        Label { text: callRow.modelData.server_name + " / " + callRow.modelData.tool_name; textFormat: Text.PlainText; font.bold: true; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
-                        Label { text: root.statusText(callRow.modelData.status) + " · " + callRow.modelData.duration_ms + " ms" + (callRow.modelData.error_code ? " · " + callRow.modelData.error_code : ""); textFormat: Text.PlainText; color: callRow.modelData.status === "failed" ? Theme.danger : Theme.secondary; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: Theme.spaceSm
+                            Glyph { name: "flow"; tint: Theme.accent; size: 20 }
+                            Label { text: callRow.modelData.server_name + " / " + callRow.modelData.tool_name; textFormat: Text.PlainText; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                            StatusBadge {
+                                text: root.statusText(callRow.modelData.status)
+                                color: callRow.modelData.status === "failed" ? Theme.danger : callRow.modelData.status === "succeeded" ? Theme.success : Theme.secondary
+                            }
+                            Label { text: callRow.modelData.duration_ms + " ms"; font.family: Theme.fontMono; color: Theme.secondary }
+                        }
+                        Label { visible: !!text; text: callRow.modelData.error_code || ""; textFormat: Text.PlainText; color: Theme.danger; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
                         Label { text: "参数摘录"; color: Theme.secondary }
                         TextEdit { text: callRow.modelData.arguments_excerpt; textFormat: TextEdit.PlainText; font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeSm; selectionColor: Theme.selection; selectedTextColor: Theme.text; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; color: Theme.text; Layout.fillWidth: true }
                         Label { text: "结果摘录"; color: Theme.secondary }

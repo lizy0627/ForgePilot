@@ -15,6 +15,7 @@ AppDialog {
     objectName: "mcpServerDialog"; title: "MCP 服务配置"; modal: true
     width: Math.min(760, parent.width - 40); height: Math.min(780, parent.height - 40)
     closePolicy: mcp.canCloseEditor ? Popup.CloseOnEscape : Popup.NoAutoClose
+    onOpened: scroll.contentItem.contentY = 0
     onClosed: mcp.closeEditor()
     function args() { return Array.from(connection.args || []) }
     function envNames() { return Array.from(connection.env_names || []) }
@@ -39,17 +40,33 @@ AppDialog {
             Label { visible: !!mcp.editorNotice; text: mcp.editorNotice; textFormat: Text.PlainText; color: Theme.secondary; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true }
             LongText { visible: !!mcp.editorNotice; title: "完整 MCP 提示"; text: mcp.editorNotice; monospace: false; maximumHeight: 120; Layout.fillWidth: true }
             Label { visible: mcp.editorBusy; text: mcp.state === "probing" ? "正在连接并读取工具…" : mcp.state === "saving" ? "正在重新验证并保存…" : "正在读取配置…"; color: Theme.secondary }
-            Label { text: "接入类型"; color: Theme.secondary }
-            AppComboBox { objectName: "mcpKind"; model: ["Tavily 搜索", "自定义远程服务", "本地程序"]; currentIndex: mcp.kind; enabled: !root.locked; Layout.fillWidth: true; onActivated: mcp.setKind(currentIndex) }
-            Label { text: "名称"; color: Theme.secondary }
-            AppTextField { objectName: "mcpName"; text: root.draft.name || ""; maximumLength: 40; enabled: !root.locked; Layout.fillWidth: true; placeholderText: "服务名称（1–40 字）"; selectByMouse: true; onTextEdited: mcp.update("name", text) }
+            RowLayout {
+                spacing: Theme.spaceSm
+                Glyph { name: "flow"; tint: Theme.accent; size: 20 }
+                Label { text: "服务连接"; font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold; color: Theme.text }
+            }
+            GridLayout {
+                Layout.fillWidth: true; columns: 2; rowSpacing: Theme.spaceSm; columnSpacing: Theme.spaceLg
+                Label { text: "接入类型"; color: Theme.secondary }
+                Label { text: "服务名称"; color: Theme.secondary }
+                AppComboBox {
+                    objectName: "mcpKind"; model: ["Tavily 搜索", "自定义远程服务", "本地程序"]
+                    Accessible.name: "接入类型"; currentIndex: mcp.kind; enabled: !root.locked
+                    Layout.preferredWidth: 236; onActivated: mcp.setKind(currentIndex)
+                }
+                AppTextField {
+                    objectName: "mcpName"; text: root.draft.name || ""; maximumLength: 40
+                    Accessible.name: "服务名称"; enabled: !root.locked; Layout.fillWidth: true
+                    placeholderText: "服务名称（1–40 字）"; onTextEdited: mcp.update("name", text)
+                }
+            }
             Label { visible: mcp.kind === 0; text: "Tavily 搜索：填写 API Key 即可连接，地址与 Bearer 鉴权由预设提供。"; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.secondary }
             ColumnLayout {
                 visible: mcp.kind === 1; Layout.fillWidth: true; spacing: Theme.spaceSm
                 Label { text: "MCP 地址"; color: Theme.secondary }
-                AppTextField { objectName: "mcpEndpoint"; text: root.connection.endpoint || ""; maximumLength: 2048; enabled: !root.locked; Layout.fillWidth: true; placeholderText: "https://example.com/mcp"; selectByMouse: true; onTextEdited: mcp.update("endpoint", text) }
+                AppTextField { objectName: "mcpEndpoint"; Accessible.name: "MCP 地址"; text: root.connection.endpoint || ""; maximumLength: 2048; enabled: !root.locked; Layout.fillWidth: true; placeholderText: "https://example.com/mcp"; selectByMouse: true; onTextEdited: mcp.update("endpoint", text) }
                 Label { text: "鉴权方式"; color: Theme.secondary }
-                AppComboBox { objectName: "mcpAuth"; model: ["无", "Bearer Token", "API Key 请求头"]; currentIndex: ["none", "bearer", "api_key"].indexOf(root.connection.auth_type || "none"); Layout.fillWidth: true; enabled: !root.locked; onActivated: mcp.update("auth_type", ["none", "bearer", "api_key"][currentIndex]) }
+                AppComboBox { objectName: "mcpAuth"; Accessible.name: "鉴权方式"; model: ["无", "Bearer Token", "API Key 请求头"]; currentIndex: ["none", "bearer", "api_key"].indexOf(root.connection.auth_type || "none"); Layout.fillWidth: true; enabled: !root.locked; onActivated: mcp.update("auth_type", ["none", "bearer", "api_key"][currentIndex]) }
                 AppTextField { objectName: "mcpHeader"; visible: root.connection.auth_type === "api_key"; text: root.connection.header_name || ""; placeholderText: "请求头名称，例如 X-API-Key"; maximumLength: 128; enabled: !root.locked; Layout.fillWidth: true; onTextEdited: mcp.update("header_name", text) }
             }
             ColumnLayout {
@@ -112,12 +129,22 @@ AppDialog {
                 }
                 Label { text: "不自动安装依赖。移除环境变量后，保存时会删除对应凭证。"; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: Theme.fontSizeSm }
             }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline; Layout.topMargin: Theme.spaceSm }
             RowLayout {
-                Label { text: "使用范围"; color: Theme.secondary }
+                spacing: Theme.spaceMd
+                Glyph { name: "library"; tint: Theme.accent; size: 20 }
+                Label { text: "使用范围"; color: Theme.text; font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold }
                 AppCheckBox { id: chatScope; objectName: "mcpChatScope"; text: "问答"; visible: mcp.kind !== 2; checked: (root.draft.modes || []).indexOf("chat") >= 0; enabled: !root.locked; onClicked: root.modes() }
                 AppCheckBox { id: taskScope; objectName: "mcpTaskScope"; text: "工作"; checked: (root.draft.modes || []).indexOf("task") >= 0; enabled: !root.locked; onClicked: root.modes() }
             }
-            Label { text: "仅启用读取和查询工具；修改、发送类工具暂不支持。请根据可信服务说明选择，行为提示不自动授予权限。"; color: Theme.secondary; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Label {
+                text: "仅支持读取和查询，不支持修改或发送。请依据可信的服务说明选择工具，行为提示不会授予权限。"
+                color: Theme.muted; font.pixelSize: Theme.fontSizeSm; wrapMode: Text.Wrap; Layout.fillWidth: true
+            }
+            Label {
+                visible: mcp.tools.length > 0; font.weight: Font.DemiBold; color: Theme.text
+                text: "选择工具    " + (root.draft.selected_tools || []).length + " / " + mcp.tools.length
+            }
             Repeater {
                 model: mcp.tools
                 delegate: ColumnLayout {
@@ -131,12 +158,18 @@ AppDialog {
             Label { visible: mcp.state === "discovered" && !mcp.canSave; text: "至少勾选一个可用工具，并填写有效的名称和使用范围，才能保存。"; wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.warning }
         }
     }
-    footer: AppDialogButtonBox {
-        ActionButton { objectName: "closeMcpEditor"; text: "关闭"; enabled: mcp.canCloseEditor; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-        ActionButton { objectName: "resolveMcpSave"; visible: mcp.uncertain; text: "确认保存状态"; enabled: !mcp.editorBusy; onClicked: mcp.resolveSave() }
-        ActionButton { objectName: "reloadMcpEditor"; visible: mcp.state === "load_failed" || mcp.state === "conflict"; text: "重新读取"; enabled: !mcp.editorBusy && !mcp.pendingSave; onClicked: mcp.edit(mcp.serverId) }
-        ActionButton { objectName: "probeMcpButton"; text: mcp.editorError && !mcp.existing ? "重试连接" : "连接并读取工具"; enabled: !root.locked && mcp.state !== "conflict"; onClicked: mcp.probe() }
-        ActionButton { objectName: "saveMcpButton"; text: mcp.existing ? "保存" : "保存并启用"; highlighted: true; enabled: mcp.canSave; onClicked: mcp.save() }
+    footer: Pane {
+        padding: Theme.spaceMd
+        background: Item { Rectangle { width: parent.width; height: 1; color: Theme.hairline } }
+        contentItem: RowLayout {
+            spacing: Theme.spaceSm
+            ActionButton { objectName: "closeMcpEditor"; text: "关闭"; flat: true; enabled: mcp.canCloseEditor; onClicked: root.reject() }
+            Item { Layout.fillWidth: true }
+            ActionButton { objectName: "resolveMcpSave"; visible: mcp.uncertain; text: "确认保存状态"; enabled: !mcp.editorBusy; onClicked: mcp.resolveSave() }
+            ActionButton { objectName: "reloadMcpEditor"; visible: mcp.state === "load_failed" || mcp.state === "conflict"; text: "重新读取"; enabled: !mcp.editorBusy && !mcp.pendingSave; onClicked: mcp.edit(mcp.serverId) }
+            ActionButton { objectName: "probeMcpButton"; text: mcp.editorError && !mcp.existing ? "重试连接" : "连接并读取工具"; enabled: !root.locked && mcp.state !== "conflict"; onClicked: mcp.probe() }
+            ActionButton { objectName: "saveMcpButton"; text: mcp.existing ? "保存" : "保存并启用"; highlighted: true; enabled: mcp.canSave; onClicked: mcp.save() }
+        }
     }
     FileDialog { id: programPicker; title: "选择已安装的 MCP 程序"; nameFilters: ["程序 (*.exe)"]; onAccepted: mcp.update("command", mcp.localPath(selectedFile)) }
     FolderDialog { id: directoryPicker; title: "选择工作目录"; onAccepted: mcp.update("cwd", mcp.localPath(selectedFolder)) }

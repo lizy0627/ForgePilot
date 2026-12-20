@@ -17,6 +17,32 @@ AppDialog {
     height: Math.min(780, parent ? parent.height - 32 : 780)
     anchors.centerIn: parent
     closePolicy: root.controller && root.controller.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+    component Heading: RowLayout {
+        id: heading
+        required property string glyph
+        required property string text
+        spacing: Theme.spaceSm
+        Glyph { name: heading.glyph; size: 20; tint: Theme.accent }
+        Label { text: heading.text; font.weight: Font.DemiBold; font.pixelSize: Theme.fontSizeLg; color: Theme.text }
+    }
+    component ModelField: ColumnLayout {
+        id: modelField
+        required property string label
+        required property string key
+        required property string hint
+        required property string inputName
+        Layout.fillWidth: true; Layout.preferredWidth: 1
+        spacing: Theme.spaceXs
+        Label { text: modelField.label; color: Theme.secondary }
+        AppTextField {
+            objectName: modelField.inputName
+            Accessible.name: modelField.label
+            Layout.fillWidth: true
+            text: root.draft[modelField.key] || ""
+            placeholderText: modelField.hint
+            onTextEdited: root.setField(modelField.key, text)
+        }
+    }
     component StepArrow: Rectangle {
         required property bool pressed
         required property bool hovered
@@ -66,6 +92,7 @@ AppDialog {
     }
     onOpened: {
         readFields()
+        scroll.contentItem.contentY = 0
         if (controller && !controller.loaded && !controller.busy) controller.load()
     }
     onClosed: clearSecrets()
@@ -78,8 +105,8 @@ AppDialog {
         spacing: Theme.spaceMd
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-            text: "在本机保存模型和可选开发工具。后端未启动时也可配置；运行中的任务继续使用原有冻结配置。"
-            color: Theme.secondary
+            text: "配置保存在本机，后端离线时也能修改。运行中的任务继续使用原配置。"
+            color: Theme.muted
         }
         AppScrollView {
             id: scroll
@@ -88,76 +115,61 @@ AppDialog {
             ColumnLayout {
                 width: scroll.availableWidth; spacing: Theme.spaceMd
                 enabled: !!root.controller && !root.controller.busy
-                Label { text: "模型服务"; font.weight: Font.DemiBold; font.pixelSize: Theme.fontSizeLg; color: Theme.text }
+                Heading { glyph: "flow"; text: "模型服务" }
                 Label {
                     objectName: "runtimeExternalModelConfig"
                     visible: root.externalModelConfig !== ""; Layout.fillWidth: true
                     wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: Theme.secondary
                     text: "模型路由由此文件管理：" + root.externalModelConfig
                 }
-                Label { visible: root.externalModelConfig === ""; text: "服务地址"; color: Theme.secondary }
-                AppTextField {
-                    objectName: "runtimeBaseUrl"; Layout.fillWidth: true
-                    visible: root.externalModelConfig === ""
-                    text: root.draft.base_url || ""; placeholderText: "https://服务地址/v1"; selectByMouse: true
-                    onTextEdited: root.setField("base_url", text)
+                RowLayout {
+                    Layout.fillWidth: true; spacing: Theme.spaceLg
+                    ModelField {
+                        visible: root.externalModelConfig === ""
+                        inputName: "runtimeBaseUrl"; key: "base_url"; label: "服务地址"; hint: "https://服务地址/v1"
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; spacing: Theme.spaceXs
+                        Label { text: "API Key"; color: Theme.secondary }
+                        AppTextField {
+                            id: apiKey; objectName: "runtimeApiKey"; Layout.fillWidth: true; echoMode: TextInput.Password
+                            Accessible.name: "模型服务 API Key"
+                            placeholderText: root.controller && root.controller.hasApiKey ? "已加密保存，留空保留现有密钥" : "输入 API Key"
+                            selectByMouse: true
+                        }
+                    }
                 }
+                Label {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.fontSizeSm
+                    text: "密钥由当前 Windows 账户加密保存，读取配置时隐藏。保存或检查后会清空输入框。"
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline; visible: root.externalModelConfig === "" }
+                Heading { visible: root.externalModelConfig === ""; glyph: "brain"; text: "模型分工" }
                 GridLayout {
                     visible: root.externalModelConfig === ""
-                    columns: 2; Layout.fillWidth: true; columnSpacing: Theme.spaceLg; rowSpacing: Theme.spaceSm
-                    Label { text: "聊天模型"; color: Theme.secondary }
-                    AppTextField {
-                        objectName: "runtimeChatModel"; Layout.fillWidth: true; text: root.draft.chat_model || ""
-                        selectByMouse: true; onTextEdited: root.setField("chat_model", text)
-                    }
-                    Label { text: "任务模型"; color: Theme.secondary }
-                    AppTextField {
-                        objectName: "runtimeTaskModel"; Layout.fillWidth: true; text: root.draft.task_model || ""
-                        selectByMouse: true; onTextEdited: root.setField("task_model", text)
-                    }
-                    Label { text: "独立审查模型"; color: Theme.secondary }
-                    AppTextField {
-                        objectName: "runtimeReviewModel"; Layout.fillWidth: true; text: root.draft.review_model || ""
-                        selectByMouse: true; onTextEdited: root.setField("review_model", text)
-                    }
-                    Label { text: "摘要模型"; color: Theme.secondary }
-                    AppTextField {
-                        objectName: "runtimeSummaryModel"; Layout.fillWidth: true; text: root.draft.summary_model || ""
-                        selectByMouse: true; onTextEdited: root.setField("summary_model", text)
-                    }
-                    Label { text: "任务模型家族"; color: Theme.secondary }
-                    AppTextField {
-                        objectName: "runtimeTaskFamily"; Layout.fillWidth: true; text: root.draft.task_model_family || ""
-                        placeholderText: "如 qwen"; selectByMouse: true; onTextEdited: root.setField("task_model_family", text)
-                    }
-                    Label { text: "审查模型家族"; color: Theme.secondary }
-                    AppTextField {
-                        objectName: "runtimeReviewFamily"; Layout.fillWidth: true; text: root.draft.review_model_family || ""
-                        placeholderText: "使用与任务模型不同的家族"; selectByMouse: true; onTextEdited: root.setField("review_model_family", text)
-                    }
+                    columns: 2; Layout.fillWidth: true; columnSpacing: Theme.spaceLg; rowSpacing: Theme.spaceMd
+                    ModelField { inputName: "runtimeChatModel"; key: "chat_model"; label: "聊天模型"; hint: "聊天模型标识" }
+                    ModelField { inputName: "runtimeSummaryModel"; key: "summary_model"; label: "摘要模型"; hint: "留空沿用聊天模型" }
+                    ModelField { inputName: "runtimeTaskModel"; key: "task_model"; label: "任务模型"; hint: "编排、分析、实现和修复" }
+                    ModelField { inputName: "runtimeReviewModel"; key: "review_model"; label: "独立审查模型"; hint: "运行 Agent 任务时填写" }
+                    ModelField { inputName: "runtimeTaskFamily"; key: "task_model_family"; label: "任务模型家族"; hint: "如 qwen" }
+                    ModelField { inputName: "runtimeReviewFamily"; key: "review_model_family"; label: "审查模型家族"; hint: "与任务模型使用不同的家族" }
                 }
                 Label {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; color: Theme.secondary; font.pixelSize: Theme.fontSizeSm
+                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.fontSizeSm
                     visible: root.externalModelConfig === ""
-                    text: "任务模型同时用于编排、分析、实现和修复。独立审查须使用不同的模型及模型家族。"
-                }
-                Label { text: "API Key"; color: Theme.secondary }
-                AppTextField {
-                    id: apiKey; objectName: "runtimeApiKey"; Layout.fillWidth: true; echoMode: TextInput.Password
-                    placeholderText: root.controller && root.controller.hasApiKey ? "已加密保存，留空保留现有密钥" : "输入 API Key"
-                    selectByMouse: true
-                }
-                Label {
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; color: Theme.secondary; font.pixelSize: Theme.fontSizeSm
-                    text: "密钥通过 Windows 当前账户加密保存。配置读取不会显示密钥；保存和检查后清空此输入。"
+                    text: "仅使用聊天时，任务模型可与聊天模型相同。Agent 任务还需独立审查，审查模型及其家族都应与任务模型不同。"
                 }
                 AppCheckBox {
                     objectName: "runtimeCloudAllowed"; text: "允许工作任务向云端模型发送项目内容"
                     checked: root.draft.cloud_model_allowed === true
                     onToggled: root.setField("cloud_model_allowed", checked)
                 }
-                AppCheckBox {
-                    objectName: "runtimeAdvancedToggle"; text: "高级：Embedding、构建工具和 Oracle"
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
+                ActionButton {
+                    objectName: "runtimeAdvancedToggle"; text: "高级选项    端口、Embedding、构建工具和 Oracle"
+                    icon.source: Theme.icon(root.advanced ? "chevron-down" : "chevron-right")
+                    checkable: true; flat: true
                     checked: root.advanced; onToggled: root.advanced = checked
                 }
                 ColumnLayout {
@@ -199,16 +211,19 @@ AppDialog {
                     }
                     AppTextField {
                         objectName: "runtimeEmbeddingUrl"; Layout.fillWidth: true
+                        Accessible.name: "Embedding 服务地址"
                         text: root.draft.embedding_base_url || ""; placeholderText: "Embedding 服务地址"
                         selectByMouse: true; onTextEdited: root.setField("embedding_base_url", text)
                     }
                     AppTextField {
                         objectName: "runtimeEmbeddingModel"; Layout.fillWidth: true
+                        Accessible.name: "Embedding 模型"
                         text: root.draft.embedding_model || ""; placeholderText: "Embedding 模型"
                         selectByMouse: true; onTextEdited: root.setField("embedding_model", text)
                     }
                     AppTextField {
                         id: embeddingKey; objectName: "runtimeEmbeddingKey"; Layout.fillWidth: true; echoMode: TextInput.Password
+                        Accessible.name: "Embedding Key"
                         placeholderText: root.controller && root.controller.hasEmbeddingKey ? "Embedding Key 已加密保存，留空保留" : "可选独立 Embedding Key；留空复用模型 Key"
                         selectByMouse: true
                     }
@@ -225,6 +240,7 @@ AppDialog {
                             Label { text: modelData.label; Layout.preferredWidth: 80; color: Theme.secondary }
                             AppTextField {
                                 objectName: "runtimeTool_" + modelData.key; Layout.fillWidth: true
+                                Accessible.name: modelData.label + " 路径"
                                 text: root.draft[modelData.key] || ""; selectByMouse: true
                                 onTextEdited: root.setField(modelData.key, text)
                             }
@@ -232,6 +248,7 @@ AppDialog {
                     }
                     AppTextField {
                         objectName: "runtimeOraclePath"; Layout.fillWidth: true
+                        Accessible.name: "Protected Oracle 目录"
                         text: root.draft.oracle_path || ""; placeholderText: "可选 Protected Oracle 的绝对目录"
                         selectByMouse: true; onTextEdited: root.setField("oracle_path", text)
                     }
@@ -242,13 +259,20 @@ AppDialog {
                 }
             }
         }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
         RowLayout {
             Layout.fillWidth: true
             enabled: !!root.controller && !root.controller.busy && root.controller.available
-            Label { text: "连接检查"; color: Theme.secondary }
+            spacing: Theme.spaceSm
+            Label { text: "连接检查"; color: Theme.secondary; font.weight: Font.DemiBold }
             ActionButton { objectName: "runtimeConfigCheck"; text: "普通文本"; onClicked: root.submit("check", "text") }
             ActionButton { objectName: "runtimeStreamCheck"; text: "流式回答"; onClicked: root.submit("check", "stream") }
             ActionButton { objectName: "runtimeToolsCheck"; text: "工具调用"; onClicked: root.submit("check", "tools") }
+            Label {
+                text: "检查会发送真实请求，服务商可能收费。"
+                Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap
+                color: Theme.warning; font.pixelSize: Theme.fontSizeSm
+            }
         }
         AppScrollView {
             id: feedback

@@ -15,23 +15,31 @@ ColumnLayout {
     signal configureRuntimeRequested()
     spacing: Theme.spaceLg
 
-    component SectionTitle: Label {
-        color: Theme.text
-        font.pixelSize: Theme.fontSizeLg
-        font.weight: Font.DemiBold
-        textFormat: Text.PlainText
+    component SectionTitle: RowLayout {
+        id: heading
+        required property string glyph
+        required property string text
+        spacing: Theme.spaceSm
+        Glyph { name: heading.glyph; size: 20; tint: Theme.accent }
+        Label {
+            text: heading.text
+            color: Theme.text
+            font.pixelSize: Theme.fontSizeLg
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+        }
     }
     component SectionRule: Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1
         Layout.topMargin: Theme.spaceSm
         Layout.bottomMargin: Theme.spaceSm
-        color: Theme.border
+        color: Theme.hairline
     }
 
     TabBar {
-        id: tabs; Layout.fillWidth: true; spacing: Theme.spaceXs
-        background: Item {}
+        id: tabs; Layout.preferredWidth: 280; spacing: Theme.spaceXs
+        background: Rectangle { color: Theme.input; radius: Theme.radiusMd }
         NavigationTab { objectName: "connectionSettingsTab"; text: "连接与运行" }
         NavigationTab { objectName: "mcpSettingsTab"; text: "MCP 工具"; enabled: !!root.mcp }
     }
@@ -41,20 +49,22 @@ ColumnLayout {
             id: connectionScroll; clip: true; contentWidth: availableWidth
             ColumnLayout {
                 width: connectionScroll.availableWidth
-                spacing: Theme.spaceSm
+                spacing: Theme.spaceMd
 
                 RowLayout {
                     Layout.fillWidth: true
-                    SectionTitle { text: "本机后端"; Layout.fillWidth: true }
+                    spacing: Theme.spaceMd
+                    SectionTitle { text: "本机后端"; glyph: "flow" }
                     StatusBadge {
                         visible: root.serverStatus.length > 0
                         status: root.serverStatus
                         Layout.maximumWidth: Math.max(120, connectionScroll.availableWidth / 2)
                         elide: Text.ElideRight
                     }
+                    Item { Layout.fillWidth: true }
                 }
                 RowLayout {
-                    Layout.fillWidth: true
+                    Layout.fillWidth: true; spacing: Theme.spaceSm
                     AppTextField {
                         id: server
                         objectName: "serverInput"
@@ -64,10 +74,11 @@ ColumnLayout {
                         placeholderText: "http://127.0.0.1:8765"
                         selectByMouse: true
                         font.family: Theme.fontMono
+                        Accessible.description: "输入本机服务地址，按 Enter 连接。本次运行有效。"
                         onAccepted: root.backendConnection.configureBackend(text)
                     }
                     ActionButton {
-                        objectName: "connectButton"; text: "连接"
+                        objectName: "connectButton"; text: "连接"; icon.source: Theme.icon("arrow-right")
                         onClicked: root.backendConnection.configureBackend(server.text)
                     }
                 }
@@ -77,7 +88,7 @@ ColumnLayout {
                     text: root.backendConnection.error
                 }
                 Label {
-                    text: "地址仅在本次运行中生效。切换后端时，已启动的任务会继续运行。"
+                    text: "此地址仅本次运行有效。切换后端不会中断已启动的任务。"
                     color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: Theme.fontSizeSm
                 }
                 SectionRule {}
@@ -85,16 +96,17 @@ ColumnLayout {
                     Layout.fillWidth: true
                     ColumnLayout {
                         Layout.fillWidth: true
-                        SectionTitle { text: "运行配置" }
+                        spacing: Theme.spaceSm
+                        SectionTitle { text: "运行配置"; glyph: "settings" }
                         Label {
                             Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted
                             font.pixelSize: Theme.fontSizeSm
-                            text: "模型、密钥和开发工具保存在本机，可离线配置。"
+                            text: root.runtimeConfig ? "在本机管理模型、密钥和开发工具路径，支持离线配置。" : "当前无法修改模型、密钥和开发工具路径。"
                         }
                     }
                     ActionButton {
                         objectName: "openRuntimeConfigButton"
-                        text: "配置运行环境"; icon.source: Theme.icon("settings")
+                        text: "配置运行环境"; icon.source: Theme.icon("edit")
                         enabled: !!root.runtimeConfig
                         onClicked: root.configureRuntimeRequested()
                     }
@@ -106,14 +118,16 @@ ColumnLayout {
                     readonly property string subtitle: !root.rag ? "控制器不可用" : !root.rag.repositoryPath ? "待选择仓库" : RagUi.statusLabel(root.rag.status, root.rag.reachable, root.rag.statusReadFailed, !!root.rag.repositoryPath, root.rag.busy)
                     RowLayout {
                         Layout.fillWidth: true
-                        SectionTitle { text: "代码索引"; Layout.fillWidth: true }
-                        Label {
+                        spacing: Theme.spaceMd
+                        SectionTitle { text: "代码索引"; glyph: "library" }
+                        StatusBadge {
                             objectName: "codeIndexStatus"
                             text: codeIndex.subtitle
                             color: root.rag ? RagUi.statusColor(root.rag.status, root.rag.reachable, root.rag.statusReadFailed, !!root.rag.repositoryPath) : Theme.muted
                             font.pixelSize: Theme.fontSizeSm
                             textFormat: Text.PlainText
                         }
+                        Item { Layout.fillWidth: true }
                         AppSwitch {
                             objectName: "ragUseSwitch"
                             text: "新任务使用 RAG"
@@ -131,11 +145,11 @@ ColumnLayout {
                     }
                     Label {
                         id: codeIndexDetail; objectName: "codeIndexStatusDetail"
-                        visible: !!root.rag
-                        Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                        font.pixelSize: Theme.fontSizeSm
                         color: root.rag && (root.rag.status === "failed" || !!root.rag.error) ? Theme.danger
                             : root.rag && root.rag.status === "degraded" ? Theme.warning : Theme.muted
-                        text: !root.rag ? "代码索引控制器不可用。" : !root.rag.repositoryPath ? "请先在当前页面选择仓库。"
+                        text: !root.rag ? "当前无法管理项目索引。" : !root.rag.repositoryPath ? "在聊天中关联项目，或在工作台选择项目目录后，即可管理索引。"
                             : RagUi.statusDetail(root.rag.status, root.rag.statusErrorCode, root.rag.reachable, root.rag.statusReadFailed, !!root.rag.repositoryPath, root.rag.busy)
                     }
                     LongText {
@@ -168,6 +182,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         ActionButton {
                             objectName: "buildCodeIndexButton"; text: root.rag && root.rag.fileCount ? "更新索引" : "构建索引"
+                            icon.source: Theme.icon(root.rag && root.rag.fileCount ? "refresh" : "add")
                             enabled: !!root.rag && !!root.rag.repositoryPath && root.rag.enabled && root.rag.available
                                 && root.rag.reachable && !root.rag.statusReadFailed && !root.rag.busy && !root.rag.running
                             onClicked: root.rag.buildIndex()
@@ -178,7 +193,7 @@ ColumnLayout {
                         }
                         Item { Layout.fillWidth: true }
                         ActionButton {
-                            objectName: "deleteCodeIndexButton"; text: "清空索引"; danger: true
+                            objectName: "deleteCodeIndexButton"; text: "清空索引"; danger: true; icon.source: Theme.icon("delete")
                             enabled: !!root.rag && root.rag.fileCount > 0 && root.rag.reachable
                                 && !root.rag.statusReadFailed && !root.rag.busy && !root.rag.running
                             onClicked: deleteIndexDialog.open()

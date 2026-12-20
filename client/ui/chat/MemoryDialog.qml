@@ -22,7 +22,7 @@ AppDialog {
     onClosed: { if (memory) memory.close(); editor.close(); removal.close(); detail.close() }
     contentItem: ColumnLayout {
         spacing: Theme.spaceMd
-        Label { text: "只保存你明确添加的偏好；当前指令优先，记忆不能授予修改权限。"; color: Theme.secondary; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Label { text: "只保存你主动添加的偏好。当前指令优先，记忆不能授予修改权限。"; color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
         Label {
             text: root.memory ? root.memory.error : ""; visible: !!text; textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
@@ -35,18 +35,24 @@ AppDialog {
         }
         RowLayout {
             TabBar {
-                id: tabs; Layout.fillWidth: true; spacing: Theme.spaceXs
-                background: Rectangle { color: Theme.transparent }
+                id: tabs; Layout.preferredWidth: 280; spacing: Theme.spaceXs
+                background: Rectangle { color: Theme.input; radius: Theme.radiusMd }
                 NavigationTab { objectName: "longTermMemoryTab"; text: "长期记忆" }
                 NavigationTab { objectName: "summaryMemoryTab"; text: "当前对话摘要" }
             }
-            ActionButton { objectName: "refreshMemoryButton"; icon.source: Theme.icon("refresh"); text: root.memory && root.memory.loading ? "加载中…" : "刷新"; enabled: root.memory && !root.memory.loading && !root.memory.busy; onClicked: { root.summaryDirty = false; root.memory.refresh() } }
+            Item { Layout.fillWidth: true }
+            ActionButton { objectName: "refreshMemoryButton"; flat: true; icon.source: Theme.icon("refresh"); text: root.memory && root.memory.loading ? "加载中…" : "刷新"; enabled: root.memory && !root.memory.loading && !root.memory.busy; onClicked: { root.summaryDirty = false; root.memory.refresh() } }
         }
         StackLayout {
             currentIndex: tabs.currentIndex; Layout.fillWidth: true; Layout.fillHeight: true
             ColumnLayout {
+                spacing: Theme.spaceSm
                 RowLayout {
-                    Label { text: "已保存的记忆  ·  " + (root.memory ? root.memory.items.length : 0) + " 条"; font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
+                    spacing: Theme.spaceSm
+                    Glyph { name: "brain"; tint: Theme.accent; size: 20 }
+                    Label { text: "已保存的记忆"; font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold; color: Theme.text }
+                    StatusBadge { text: (root.memory ? root.memory.items.length : 0) + " 条"; color: Theme.accent }
+                    Item { Layout.fillWidth: true }
                     ActionButton {
                         objectName: "addMemoryButton"; text: "新增记忆"; icon.source: Theme.icon("add"); highlighted: true
                         enabled: root.memory && !root.memory.loading && !root.memory.busy
@@ -65,29 +71,43 @@ AppDialog {
                     text: "查看并复制完整项目路径"; flat: true; Layout.alignment: Qt.AlignLeft
                     onClicked: { detail.detailTitle = "完整项目路径"; detail.detailText = root.conversations.repositoryPath; detail.open() }
                 }
-                Label { text: "每次模型调用最多使用 12 条、6000 字符；优先当前项目及最近编辑的记忆。单条最多 500 字符。"; color: Theme.muted; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: "每次调用最多使用 12 条、6000 字符，优先当前项目和最近编辑的记忆。"; color: Theme.muted; font.pixelSize: Theme.fontSizeSm; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
                 ListView {
                     objectName: "memoryList"; model: root.memory ? root.memory.items : []
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: Theme.spaceSm
-                    Label { anchors.centerIn: parent; visible: !parent.count; text: root.memory && root.memory.loading ? "正在读取记忆…" : "暂无记忆。点击“新增记忆”保存偏好。"; color: Theme.secondary }
+                    ColumnLayout {
+                        anchors.centerIn: parent; visible: !parent.count
+                        spacing: Theme.spaceSm
+                        Label {
+                            Layout.alignment: Qt.AlignHCenter; font.weight: Font.DemiBold; color: Theme.text
+                            text: root.memory && root.memory.loading ? "正在读取记忆…" : "还没有保存偏好"
+                        }
+                        Label {
+                            visible: root.memory && !root.memory.loading
+                            text: "点击「新增记忆」，记录常用语言、回答方式或项目约定。"; color: Theme.muted
+                        }
+                    }
                     delegate: Rectangle {
                         id: row; required property var modelData
                         width: ListView.view.width - 12; height: info.implicitHeight + Theme.spaceMd * 2
                         color: Theme.transparent
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.hairline }
                         RowLayout {
                             id: info; anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.spaceMd }
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                Label { text: row.modelData.scope === "project" ? "当前项目" : "全局"; color: Theme.accent; font.bold: true }
+                                RowLayout {
+                                    StatusBadge { text: row.modelData.scope === "project" ? "当前项目" : "全局"; color: row.modelData.scope === "project" ? Theme.info : Theme.accent }
+                                    Label { text: "更新于 " + row.modelData.updated_at; color: Theme.muted; font.pixelSize: Theme.fontSizeSm }
+                                }
                                 Label { text: row.modelData.content; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true; color: Theme.text }
                                 Label {
                                     text: row.modelData.source_conversation_id ? "来源：" + (row.modelData.source_title || row.modelData.source_conversation_id) + (row.modelData.source_message_id ? " · 消息 #" + row.modelData.source_message_id : " · 手动保存") : "来源：手动新增（未关联对话）"
-                                    textFormat: Text.PlainText; color: Theme.muted; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true
+                                    textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.fontSizeSm; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true
                                 }
-                                Label { text: "更新于 " + row.modelData.updated_at; color: Theme.muted; font.pixelSize: Theme.fontSizeXs }
                             }
-                            ColumnLayout {
+                            RowLayout {
                                 ActionButton {
                                     objectName: "editMemory_" + row.modelData.memory_id; text: "编辑"; icon.source: Theme.icon("edit"); enabled: !root.memory.busy && !root.memory.loading
                                     onClicked: { root.editing = row.modelData; content.text = row.modelData.content; editor.scope = row.modelData.scope; editor.open() }
@@ -103,6 +123,7 @@ AppDialog {
                 }
             }
             ColumnLayout {
+                spacing: Theme.spaceMd
                 Label {
                     text: !root.conversations || !root.conversations.conversationId ? "请先选择一段对话。" : root.state.summary ? "摘要覆盖至消息 #" + root.state.summary.through_message_id + " · 原始消息全部保留" : root.state.enabled === false ? "自动摘要已停用。启用后会在后续提问接近预算时重新生成。" : "尚无摘要。内容接近预算时自动压缩较早消息，并保留最近几轮原文。"
                     color: Theme.secondary; wrapMode: Text.Wrap; Layout.fillWidth: true
@@ -112,13 +133,14 @@ AppDialog {
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true
                     AppTextArea {
                         id: summaryText; objectName: "summaryMemoryContent"; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
+                        Accessible.name: "当前对话摘要"
                         readOnly: !root.state.summary || (root.memory && root.memory.busy)
                         placeholderText: "当前对话摘要将在这里显示。已有摘要可直接编辑，最多 4000 字符。"
                         onTextChanged: { if (activeFocus) root.summaryDirty = true }
                     }
                 }
                 RowLayout {
-                    Label { text: summaryText.length + " / 4000"; color: Theme.muted; Layout.fillWidth: true }
+                    Label { text: summaryText.length + " / 4000"; color: summaryText.length > 4000 ? Theme.danger : Theme.muted; Layout.fillWidth: true }
                     ActionButton { objectName: "enableSummaryButton"; text: "启用自动摘要"; visible: root.state.enabled === false; enabled: root.memory && !root.memory.busy && !root.memory.loading; onClicked: root.memory.enableSummary() }
                     ActionButton { objectName: "deleteSummaryButton"; text: "删除摘要"; danger: true; enabled: !!root.state.summary && !root.memory.busy && !root.memory.loading; onClicked: { root.removingSummary = true; removal.open() } }
                     ActionButton { objectName: "saveSummaryButton"; text: "保存摘要"; highlighted: true; enabled: !!root.state.summary && !root.memory.busy && !root.memory.loading && !!summaryText.text.trim() && summaryText.length <= 4000; onClicked: root.memory.saveSummary(summaryText.text) }
@@ -162,21 +184,28 @@ AppDialog {
         parent: Overlay.overlay; anchors.centerIn: parent; width: Math.min(620, parent ? parent.width - 64 : 620)
         height: Math.min(440, parent ? parent.height - 64 : 440); modal: true
         title: root.editing.memory_id ? "编辑记忆" : "新增记忆"
+        onOpened: content.forceActiveFocus()
         closePolicy: root.memory && root.memory.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
         contentItem: AppScrollView {
             id: editorScroll; clip: true; contentWidth: availableWidth
             ColumnLayout {
                 width: editorScroll.availableWidth; spacing: Theme.spaceMd
                 RowLayout {
+                    spacing: Theme.spaceSm
                     Label { text: "作用范围"; color: Theme.secondary }
-                    ActionButton { objectName: "globalMemoryScope"; text: "全局"; checkable: true; checked: editor.scope === "global"; enabled: !root.memory || !root.memory.busy; onClicked: editor.scope = "global" }
-                    ActionButton { objectName: "projectMemoryScope"; text: "当前项目"; checkable: true; checked: editor.scope === "project"; enabled: root.conversations && !!root.conversations.repositoryPath && !root.memory.busy; onClicked: editor.scope = "project" }
+                    ActionButton { objectName: "globalMemoryScope"; text: "全局"; checkable: true; autoExclusive: true; checked: editor.scope === "global"; enabled: !root.memory || !root.memory.busy; onClicked: editor.scope = "global" }
+                    ActionButton { objectName: "projectMemoryScope"; text: "当前项目"; icon.source: Theme.icon("folder"); checkable: true; autoExclusive: true; checked: editor.scope === "project"; enabled: root.conversations && !!root.conversations.repositoryPath && !root.memory.busy; onClicked: editor.scope = "project" }
+                    Label { visible: !root.conversations || !root.conversations.repositoryPath; text: "关联项目后可选"; color: Theme.muted; font.pixelSize: Theme.fontSizeSm }
+                }
+                RowLayout {
+                    Label { text: "偏好或项目约定"; color: Theme.text; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                    Label { text: content.length + " / 500"; color: content.length > 500 ? Theme.danger : Theme.muted; font.pixelSize: Theme.fontSizeSm }
                 }
                 AppScrollView {
-                    Layout.fillWidth: true; Layout.preferredHeight: 150; clip: true
-                    AppTextArea { id: content; objectName: "memoryContentInput"; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText; readOnly: root.memory && root.memory.busy; placeholderText: "例如：默认中文回答；回答先给结论。请勿填写 API Key、密码或其他凭证。" }
+                    Layout.fillWidth: true; Layout.preferredHeight: 130; clip: true
+                    AppTextArea { id: content; objectName: "memoryContentInput"; Accessible.name: "偏好或项目约定"; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText; readOnly: root.memory && root.memory.busy; placeholderText: "例如，用中文回答，先给结论再列出修改步骤。" }
                 }
-                Label { text: content.length + " / 500"; color: content.length > 500 ? Theme.danger : Theme.muted }
+                Label { text: "请勿填写 API Key、密码或其他凭证。"; color: Theme.warning; font.pixelSize: Theme.fontSizeSm }
                 AppCheckBox { id: source; objectName: "memorySourceCheck"; text: "记录来源为当前对话（删除对话时同步删除）"; visible: !root.editing.memory_id; enabled: root.conversations && !!root.conversations.conversationId && !root.memory.busy }
                 Label { visible: !!root.editing.memory_id; text: "编辑保留原来源信息。"; color: Theme.muted }
                 Label { text: root.memory ? root.memory.error : ""; visible: !!text; color: Theme.danger; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true }
