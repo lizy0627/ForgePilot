@@ -11,6 +11,13 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QTimer>
+#include <qt_windows.h>
+
+static bool reduceMotion()
+{
+    BOOL enabled = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
+}
 
 static_assert(_MSVC_LANG >= 202002L, "C++20 is required");
 static_assert(sizeof(void*) == 8, "x64 is required");
@@ -48,6 +55,7 @@ int main(int argc, char* argv[])
     if (!parser.isSet("self-test")) runtimeConfig.configureHelper(parser.value("runtime-config"));
     QQmlApplicationEngine engine;
     engine.setInitialProperties({
+        {"reduceMotion", reduceMotion()},
         {"backendConnection", QVariant::fromValue(&connection)},
         {"controller", QVariant::fromValue(&controller)},
         {"conversations", QVariant::fromValue(&conversations)},

@@ -1,38 +1,47 @@
 .pragma library
-// Shared color, type and geometry values. Text tokens meet at least 4.5:1
-// against the principal dark surfaces.
-var background = "#1a1c1e";
-var panel = "#232628";
-var sidebar = "#151719";
-var raised = "#303436";
-var input = "#1c1f21";
-var border = "#44494c";
-var text = "#edf1ef";
-var secondary = "#c3cbc8";
-var muted = "#9da8a4";
-var disabledText = "#8e9994";
-var disabled = "#292d2e";
-var hover = "#41494a";
-var pressed = "#222728";
-var accent = "#9ed7bd";
-var accentFill = "#99d2b7";
-var accentHover = "#b9efd3";
-var accentPressed = "#76b396";
-var accentSubtle = "#2b4038";
-var accentBorder = "#638976";
-var onAccent = "#122b20";
-var selection = "#385546";
-var success = "#9fd4b5";
-var danger = "#f4b3ab";
-var dangerFill = "#442d2c";
-var dangerHover = "#5d3b36";
-var warning = "#eac690";
-var purple = "#c4b6dc";
-var silver = "#d7dedb";
-var greenMuted = "#adcbbd";
-var focusRing = "#bcf1db";
-var shadow = "#0c0d0e";
-var scroll = "#697570";
+// Neutral layers, interaction and semantic colors are kept independent.
+// In particular, a selected change must never look like an added line.
+var background = "#111218";
+var sidebar = "#16171f";
+var panel = "#1d1f29";
+var raised = "#262936";
+var input = "#151720";
+var hairline = "#2a2d39";
+var border = "#393d4c";
+var controlEdge = "#505566";
+var text = "#f1f2fa";
+var secondary = "#c5c8d8";
+var muted = "#a2a7bc";
+var disabledText = "#9297ab";
+var disabled = "#242631";
+var hover = "#303341";
+var pressed = "#20222c";
+var accent = "#b8b5ff";
+var accentFill = "#aba7ff";
+var accentHover = "#c3bfff";
+var accentPressed = "#9691ed";
+var accentSubtle = "#2b2b45";
+var accentBorder = "#7876b1";
+var selectedHover = "#393957";
+var selectedPressed = "#232339";
+var onAccent = "#171531";
+var selection = "#474477";
+var success = "#76dfb2";
+var successFill = "#19362f";
+var info = "#81c8ff";
+var danger = "#ffa6ae";
+var dangerFill = "#42252f";
+var dangerHover = "#542c39";
+var dangerPressed = "#361e27";
+var dangerBorder = "#98505e";
+var warning = "#ffca84";
+var purple = "#d5aeff";
+var silver = "#d3d6e4";
+var greenMuted = "#a3d9ca";
+var focusRing = "#c1bfff";
+var shadow = "#090a10";
+var scrim = "#ac070810";
+var scroll = "#686f85";
 var transparent = "transparent";
 
 var fontFamily = "Microsoft YaHei UI";
@@ -49,15 +58,17 @@ var spaceMd = 12;
 var spaceLg = 16;
 var spaceXl = 24;
 var radiusSm = 6;
-var radiusMd = 7;
-var radiusLg = 12;
+var radiusMd = 8;
+var radiusLg = 14;
 var controlHeight = 38;
 
-var dangerPressed = "#392321";
-var dangerBorder = "#935f58";
-var selectedHover = "#39564a";
-var selectedPressed = "#23372e";
-var controlEdge = "#58615f";
+var railWidth = 248;
+var fast = 110;
+var settle = 160;
+function motionEnabled(window) {
+    return !!window && !window.reduceMotion;
+}
+
 var brandMark = Qt.resolvedUrl("../../assets/forge-mark.svg");
 
 function icon(name) {
@@ -78,8 +89,8 @@ function buttonBorder(control, role) {
     if (!control.enabled) return transparent;
     if (control.visualFocus) return focusRing;
     if (control.down) return role === "danger" ? danger : accent;
-    if (role === "selected") return accentBorder;
+    if (role === "selected") return transparent;
     if (role === "danger") return dangerBorder;
-    if (control.hovered) return role === "primary" ? focusRing : controlEdge;
+    if (control.hovered) return role === "primary" ? focusRing : role === "flat" ? transparent : controlEdge;
     return role === "secondary" ? border : transparent;
 }

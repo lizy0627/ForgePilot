@@ -77,7 +77,7 @@ qt_add_qml_module(ForgePilotClient URI ForgePilot VERSION 1.0 QML_FILES Main.qml
     ui/chat/ConversationPanel.qml ui/chat/ConversationHistoryPanel.qml ui/missions/PlanPanel.qml ui/missions/TracePanel.qml ui/missions/BuildPanel.qml
     ui/missions/DiffPanel.qml ui/missions/RepositoryPanel.qml ui/missions/TaskHistoryPanel.qml ui/settings/SettingsPanel.qml ui/settings/RuntimeConfigDialog.qml
     ui/settings/McpSettingsPanel.qml ui/settings/McpServerDialog.qml ui/settings/McpToolsDialog.qml
-    ui/components/Panel.qml ui/components/StatusBadge.qml ui/components/LongText.qml ui/components/Ui.js ui/components/RagUi.js
+    ui/components/Glyph.qml ui/components/Panel.qml ui/components/StatusBadge.qml ui/components/LongText.qml ui/components/Ui.js ui/components/RagUi.js
     ui/components/AppCheckBox.qml ui/components/AppDialog.qml ui/components/AppDialogButtonBox.qml ui/components/AppItemDelegate.qml ui/components/AppSwitch.qml ui/components/AppMenuItem.qml
     ui/components/Theme.js ui/components/DarkPalette.qml ui/components/ActionButton.qml ui/components/AppTextField.qml ui/components/AppTextArea.qml ui/components/AppComboBox.qml ui/components/AppScrollBar.qml ui/components/AppScrollView.qml ui/components/TextMenu.qml ui/components/NavigationTab.qml ui/chat/MemoryDialog.qml
     ui/missions/MissionForm.qml ui/missions/MissionHistory.qml

@@ -22,6 +22,10 @@ Switch {
             radius: width / 2
             y: 4
             x: 4 + control.visualPosition * (parent.width - width - 8)
+            Behavior on x {
+                enabled: !control.down && Theme.motionEnabled(control.Window.window)
+                NumberAnimation { duration: Theme.fast; easing.type: Easing.OutCubic }
+            }
             color: control.checked && control.enabled ? Theme.onAccent : Theme.secondary
         }
     }

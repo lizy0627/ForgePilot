@@ -20,13 +20,17 @@ ComboBox {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
-    indicator: Image {
+    indicator: Glyph {
         x: control.width - width - Theme.spaceMd
         y: (control.height - height) / 2
-        width: 16
-        height: 16
-        opacity: control.enabled ? 1 : 0.45
-        source: Theme.icon("chevron-down")
+        size: 16
+        name: "chevron-down"
+        tint: !control.enabled ? Theme.disabledText : control.popup.visible ? Theme.accent : Theme.secondary
+        rotation: control.popup.visible ? 180 : 0
+        Behavior on rotation {
+            enabled: Theme.motionEnabled(control.Window.window)
+            NumberAnimation { duration: Theme.settle; easing.type: Easing.OutCubic }
+        }
     }
     background: Rectangle {
         implicitWidth: 180
@@ -58,6 +62,7 @@ ComboBox {
     }
     popup: Popup {
         y: control.height + Theme.spaceXs
+        margins: Theme.spaceSm
         width: control.width
         implicitHeight: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, 280)
         padding: Theme.spaceXs
@@ -70,7 +75,7 @@ ComboBox {
         }
         background: Rectangle {
             color: Theme.raised
-            border.color: Theme.accentBorder
+            border.color: Theme.controlEdge
             radius: Theme.radiusMd
         }
     }

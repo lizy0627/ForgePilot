@@ -6,5 +6,5 @@ DialogButtonBox {
     padding: Theme.spaceMd
     spacing: Theme.spaceSm
     delegate: ActionButton {}
-    background: Item {}
+    background: Rectangle { color: Theme.transparent; Rectangle { width: parent.width; height: 1; color: Theme.hairline } }
 }

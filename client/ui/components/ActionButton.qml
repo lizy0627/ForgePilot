@@ -11,11 +11,15 @@ Button {
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSizeMd
     font.weight: highlighted || checked ? Font.DemiBold : Font.Normal
+    spacing: 7
     padding: Theme.spaceSm
+    // Keep the pointer hit area stable as the button face responds to a press.
+    readonly property bool animate: Theme.motionEnabled(control.Window.window)
+    HoverHandler { cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     horizontalPadding: display === AbstractButton.IconOnly ? Theme.spaceSm : Theme.spaceMd
     icon.width: 18
     icon.height: 18
-    readonly property color foreground: !enabled ? Theme.disabledText : danger ? Theme.danger : highlighted ? Theme.onAccent : checked ? Theme.accent : Theme.text
+    readonly property color foreground: !enabled ? Theme.disabledText : danger ? Theme.danger : highlighted ? Theme.onAccent : checked ? Theme.accent : flat && !hovered && !visualFocus ? Theme.secondary : Theme.text
     icon.color: foreground
     palette.buttonText: foreground
     Accessible.name: text
@@ -26,6 +30,19 @@ Button {
         implicitWidth: control.display === AbstractButton.IconOnly ? Theme.controlHeight : 68
         implicitHeight: Theme.controlHeight
         radius: control.cornerRadius
+        scale: control.down && control.animate ? 0.975 : 1
+        Behavior on scale {
+            enabled: control.animate
+            NumberAnimation { duration: Theme.fast; easing.type: Easing.OutCubic }
+        }
+        Rectangle {
+            anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+            width: Math.max(0, parent.width - 2 * parent.radius)
+            height: 1
+            color: "white"
+            opacity: control.highlighted && control.enabled && !control.down ? (control.hovered ? 0.65 : 0.28) : 0
+            Behavior on opacity { enabled: control.animate; NumberAnimation { duration: Theme.fast } }
+        }
         color: Theme.buttonFill(control, control.styleRole)
         border.width: control.visualFocus || control.down ? 2 : 1
         border.color: Theme.buttonBorder(control, control.styleRole)

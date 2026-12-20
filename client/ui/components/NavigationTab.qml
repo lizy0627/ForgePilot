@@ -8,7 +8,7 @@ TabButton {
     hoverEnabled: true
     padding: Theme.spaceSm
     font.family: Theme.fontFamily
-    font.pixelSize: Theme.fontSizeSm
+    font.pixelSize: Theme.fontSizeSm + 1
     font.weight: checked ? Font.DemiBold : Font.Normal
     contentItem: Label {
         text: control.text
@@ -28,7 +28,7 @@ TabButton {
             visible: control.checked
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            width: Math.min(parent.width / 3, 28)
+            width: Math.min(parent.width / 2, 44); radius: 1
             height: 2
             color: control.enabled ? Theme.accent : Theme.disabledText
         }

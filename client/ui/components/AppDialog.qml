@@ -5,6 +5,7 @@ import "Theme.js" as Theme
 Dialog {
     id: control
     palette: DarkPalette {}
+    focus: true
     padding: Theme.spaceLg
     spacing: Theme.spaceSm
     header: Label {
@@ -23,10 +24,18 @@ Dialog {
     background: Rectangle {
         color: Theme.panel
         radius: Theme.radiusLg
-        border.color: Theme.controlEdge
+        border.color: Theme.border
     }
     footer: AppDialogButtonBox {
         visible: count > 0
     }
-    Overlay.modal: Rectangle { color: "#a0090b0d" }
+    // Animate only the scrim so the foreground is immediately legible and
+    // opening the dialog never delays an onOpened handler or keyboard input.
+    Overlay.modal: Rectangle {
+        color: Theme.scrim
+        NumberAnimation on opacity {
+            running: Theme.motionEnabled(control.parent ? control.parent.Window.window : null)
+            from: 0.75; to: 1; duration: Theme.settle; easing.type: Easing.OutCubic
+        }
+    }
 }

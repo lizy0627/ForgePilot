@@ -20,6 +20,7 @@ ApplicationWindow {
     property var runtimeConfig: null
     property bool showRuntimeConfiguration: false
     property bool configurationPrompted: false
+    property bool reduceMotion: false
     property bool developmentTest: false
     property bool detailsExpanded: false
     property bool sidebarExpanded: true
