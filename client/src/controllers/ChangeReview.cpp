@@ -330,6 +330,7 @@ void ChangeReview::revalidate()
 
 void ChangeReview::failed(quint64 id, int status, const QString &code, const QString &message)
 {
+    const bool indexRead = id == m_taskRequest || id == m_nodeRequest;
     if (id == m_decision) {
         m_decision = 0;
         m_revising = false;
@@ -358,6 +359,9 @@ void ChangeReview::failed(quint64 id, int status, const QString &code, const QSt
         }
     } else return;
     m_error = message;
-    clearDetail();
+    // A lost index read says nothing about the displayed file's hashes.
+    // applyIndex will replace the rows on reconnect if either side changed.
+    if (!indexRead || (code != "network_error" && status < 500))
+        clearDetail();
     emit changed();
 }

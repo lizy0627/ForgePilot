@@ -271,13 +271,16 @@ Rectangle {
             visible: root.taskScope && root.review.candidateStatus === "awaiting_scope"
         }
         RowLayout {
-            visible: root.taskScope && (!!root.review.decisionError || root.waitingToUndo || !!root.candidateNotice)
+            id: reviewNotice
+            readonly property bool refreshFailed: root.hasSelection && !!root.review.error
+            visible: refreshFailed || (root.taskScope && (!!root.review.decisionError || root.waitingToUndo || !!root.candidateNotice))
             Layout.fillWidth: true; Layout.leftMargin: Theme.spaceSm; Layout.rightMargin: Theme.spaceSm
             Layout.bottomMargin: Theme.spaceSm
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                text: [root.review.decisionError, root.candidateNotice, root.waitingToUndo ? "本轮执行结束后可撤销" : ""].filter(Boolean).join(" · ")
-                color: root.review.decisionError ? Theme.danger : Theme.secondary
+                text: reviewNotice.refreshFailed ? "刷新失败，当前显示上次读取的版本。" + root.review.error
+                      : [root.review.decisionError, root.candidateNotice, root.waitingToUndo ? "本轮执行结束后可撤销" : ""].filter(Boolean).join(" · ")
+                color: reviewNotice.refreshFailed ? Theme.warning : root.review.decisionError ? Theme.danger : Theme.secondary
             }
             Controls.ActionButton {
                 objectName: "changeReaderRevalidate"; text: "重新验证"

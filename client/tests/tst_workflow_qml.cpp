@@ -1199,6 +1199,37 @@ private slots:
         }
         QVERIFY(bar->setProperty("position", 0));
         QVERIFY(ui.capture("stage5-main-workflow-long-diff"));
+
+        // The periodic file list read can also fail during a stream outage.
+        // Reconnecting with another file must not move this unchanged comparison.
+        QVERIFY(ui.click("changeReaderCurrentTask"));
+        QTRY_VERIFY(visibleLine("    processFirstChange();"));
+        QVERIFY(ui.click("changeReaderNext"));
+        QTRY_VERIFY(visibleLine("    processSecondChange();"));
+        QVERIFY(bar->setProperty("position", 0.2));
+        const auto secondOffset = rows->property("contentY").toReal();
+        auto *review = ui.missions.changeReview();
+        fixture.intercept = [](const Request &request) {
+            if (!request.path.contains("/changes?")) return false;
+            Source::json(request, {{"error", QJsonObject{{"code", "unavailable"}, {"message", "Offline"},
+                {"task_id", MissionId}, {"details", QJsonArray{}}}}}, 503);
+            return true;
+        };
+        QTRY_COMPARE(review->candidateStatus(), QString("unavailable"));
+        QTRY_VERIFY(showsText(ui.find("workflowCodeChangeReader"), "当前显示上次读取的版本"));
+        QVERIFY(!review->canKeep() && !review->canUndo() && !review->canRevise());
+        fixture.streams.last().socket->disconnectFromHost();
+        QTRY_COMPARE(ui.missions.connectionState(), "recovering");
+        fixture.intercept = {};
+        fixture.reviewVersion = QString(64, 'f');
+        fixture.reviewDetails.prepend(reviewDetail("src/another.cpp", {}, "created offline"));
+        fixture.setPhase("running", "repair_1", 21);
+        QTRY_COMPARE(ui.missions.revision(), 21);
+        QTRY_COMPARE(review->taskChangeCount(), 2);
+        QVERIFY(review->error().isEmpty());
+        QTRY_VERIFY(visibleLine("    processSecondChange();"));
+        QCOMPARE(rows->property("contentY").toReal(), secondOffset);
+        QCOMPARE(bar->property("offset").toReal(), horizontalOffset);
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
     void ragSettingsUseVisibleRepository()
