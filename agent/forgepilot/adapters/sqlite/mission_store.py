@@ -564,6 +564,14 @@ class MissionRepository:
                 FROM mission_review_files WHERE task_id=? AND node_id=? AND attempt=? ORDER BY path""",
                 (task_id, node_id, attempt))]
 
+    def legacy_review_checkpoints(self, task_id):
+        """Read artifact and commit pairs from checkpoints predating node snapshots."""
+        with self.events.locked_connection() as db:
+            return {tuple(row) for row in db.execute("""SELECT c.artifact_id,c.commit_hash
+                FROM checkpoints c JOIN workspace_records w USING(task_id,workspace_id)
+                WHERE c.task_id=? AND c.node_id IS NULL AND c.status='completed'
+                  AND c.artifact_id IS NOT NULL""", (task_id,))}
+
     def cancelled_before_replay(self, task_id, node_id, attempt):
         # A rolled-back writer still has its old attempt number while READY.
         # Cancelling in that window must not resurrect the abandoned bytes.

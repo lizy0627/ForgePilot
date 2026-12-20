@@ -521,7 +521,23 @@ async def test_http_mission_analysis_approval_validation_delivery_and_sse(tmp_pa
                     assert not (worktree / empty).exists()
                     assert git(git_exe, case.root, "ls-files", "--stage", "-z") == source_index
                     return
+                # A revised candidate should still be readable from the recorded
+                # writes when the original repository is temporarily unavailable.
+                offline = case.root.rename(tmp_path / "offline")
+                try:
+                    recorded = await assert_file_comparison(client, path, "src/value.cpp", ORIGINAL, FIXED)
+                    assert recorded["files"] == fresh["files"]
+                    with monkeypatch.context() as legacy:
+                        legacy.setattr(case.events.missions, "get_review_file", lambda *_: None)
+                        await assert_file_comparison(client, path, empty, None, "")
+                        detail = (await client.get(path + "/changes/file", params={
+                            "comparison_id": recorded["comparison_id"], "path": "src/value.cpp"})).json()
+                        assert detail["availability"] == "historical_patch_only"
+                        assert f"-{ORIGINAL}+{FIXED}" in detail["unified_diff"]
+                finally:
+                    offline.rename(case.root)
                 diff = (await client.get(path + "/diff")).json()["patch"]
+                assert detail["unified_diff"] in diff
                 assert notes not in diff and empty in diff and "src/value.cpp" in diff
                 mission = (await client.get(path)).json()
                 for mode in ("patch", "bundle"):

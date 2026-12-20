@@ -1,5 +1,6 @@
 """Previous frozen delivery graphs remain inspectable but cannot resume execution."""
 from dataclasses import replace
+from hashlib import sha256
 from types import MethodType
 
 import httpx
@@ -10,8 +11,9 @@ from forgepilot.api import create_app
 from forgepilot.artifacts import create_artifact
 from forgepilot.errors import ForgePilotError
 from test_artifact_protocol import all_contents
+from test_mission_api_workflow import assert_file_comparison
 from test_mission_service import ControlledWorkflow, create, decision, settled, setup
-from test_workspace_manager import committed_repo
+from test_workspace_manager import approve, checkpoint, committed_repo, edit
 
 
 def freeze_previous_graph(monkeypatch, graph_id):
@@ -120,6 +122,52 @@ async def test_completed_previous_graph_keeps_history_diff_and_reports_readable(
             for side in ("before", "after"):
                 assert detail[side] == {"exists": True, "text": None,
                                         "sha256": getattr(changes.files[0], side + "_sha256")}
+    finally:
+        await missions.close()
+        await tasks.close()
+
+
+@pytest.mark.asyncio
+async def test_history_reads_the_change_bound_to_a_pre_node_checkpoint(tmp_path, git_exe, committed_repo):
+    tasks, missions = await setup(tmp_path, git_exe)
+    try:
+        task_id = (await create(missions, committed_repo))["task_id"]
+        await missions.approve(task_id, **decision(await settled(missions, task_id)))
+        completed = await settled(missions, task_id)
+        plan_id = completed["review"]["plan_artifact_id"]
+        workspace = tasks.store.workspace_backend
+        before = (committed_repo / "source.txt").read_bytes()
+        after = "已修复".encode()
+        approve(workspace, task_id, approved_paths=["source.txt"])
+        edit(workspace, after, task_id)
+        candidate = checkpoint(workspace, task_id, checkpoint_id="legacy")
+        change = all_contents()[3]
+        file = change.files[0].model_copy(update={
+            "path": "source.txt", "before_sha256": sha256(before).hexdigest(), "after_sha256": sha256(after).hexdigest(),
+            "unified_diff": "@@ -1 +1 @@\n-original source\n+已修复\n\\ No newline at end of file\n"})
+        change = change.model_copy(update={"execution_plan_artifact_id": plan_id, "files": (file,)})
+        artifact = create_artifact(task_id=task_id, producer="workspace.v1", producer_node="finish",
+            parent_artifact_ids=(plan_id,), content=change)
+        tasks.store.artifacts.put(artifact)
+        # Migrated checkpoints link the artifact and Git commit, without a
+        # frozen graph definition, node result or per-write file snapshots.
+        tasks.store.missions.record_checkpoint(checkpoint_id="legacy", task_id=task_id,
+            checkpoint_type="implementation", status="completed", workspace_id=candidate.workspace_id,
+            commit_hash=candidate.head_commit, artifact_id=artifact.artifact_id)
+        with tasks.store.transaction() as db:
+            db.execute("UPDATE task_graph_runs SET definition_json=NULL WHERE task_id=?", (task_id,))
+        (committed_repo / "source.txt").write_bytes(b"new user edit\n")
+        edit(workspace, b"later edit\n", task_id)
+        app = create_app(lambda trace: None, store=tasks.store)
+        path = f"/api/v2/missions/{task_id}"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            assert (await client.get(path)).json()["status"] == "succeeded"
+            graph = (await client.get(path + "/graph")).json()
+            assert {n["node_id"] for n in graph["definition"]["nodes"]} == {"draft", "execution_approval", "finish"}
+            assert all(n["pending_action"] is None and not n["retry_actions"] for n in graph["nodes"])
+            listing = await assert_file_comparison(client, path, file.path, before.decode(), after.decode())
+            assert not listing["can_keep"] and not listing["can_undo"]
+            assert [item["path"] for item in listing["files"]] == ["source.txt"]
     finally:
         await missions.close()
         await tasks.close()

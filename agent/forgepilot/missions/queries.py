@@ -7,7 +7,7 @@ from ..agents.workflow_graphs import (LEGACY_DELIVERY_GRAPH_IDS, MULTI_AGENT_DEL
                                      ORDINARY_ANALYSIS_DELIVERY_IDS)
 from ..mission_events import safe_event_data
 from ..orchestration.analysis_review import AnalysisReviewStore
-from ..orchestration.models import GraphDefinition, NodeStatus, NodeType
+from ..orchestration.models import GraphDefinition, NodeDefinition, NodeStatus, NodeType
 from ..orchestration.recovery import node_retry_action
 from .change_review import MissionChangeReview
 
@@ -24,8 +24,9 @@ def missing_frozen_config(metadata, snapshot):
 
 class MissionQueries:
     @staticmethod
-    def executable_graph(metadata, snapshot):
-        return snapshot.graph_id not in LEGACY_DELIVERY_GRAPH_IDS and not missing_frozen_config(metadata, snapshot)
+    def executable_graph(metadata, run, snapshot):
+        return (bool(run["definition_json"]) and snapshot.graph_id not in LEGACY_DELIVERY_GRAPH_IDS
+                and not missing_frozen_config(metadata, snapshot))
 
     def list_page(self, limit: int = 20, before: str | None = None, *,
                   repository_path: str | None = None, status: str | None = None):
@@ -46,8 +47,8 @@ class MissionQueries:
         result.update(source_baseline=metadata.get("source_baseline"), build_selection=metadata.get("build_selection"))
         # Display the original host decision, including after restart or writes.
         # Historical graphs without this context retain the ordinary workflow.
-        definition = json.loads(run["definition_json"])
-        draft = next((node for node in definition["nodes"] if node["node_id"] == "draft_task_spec"), None)
+        nodes = json.loads(run["definition_json"])["nodes"] if run["definition_json"] else ()
+        draft = next((node for node in nodes if node["node_id"] == "draft_task_spec"), None)
         context = draft.get("settings", {}).get("request", {}).get("project_context") if draft else None
         result["project_context"] = ProjectContext.model_validate(context).model_dump(mode="json") if context else None
         result.update(use_rag=metadata.get("use_rag", False), mcp_server_ids=metadata.get("mcp_server_ids", []),
@@ -81,12 +82,20 @@ class MissionQueries:
 
     def graph(self, task_id):
         with self.store.missions.graph_view(task_id) as (metadata, run, snapshot):
-            actionable = self.executable_graph(metadata, snapshot) and self.store.missions.review_revision(task_id) is None
+            actionable = self.executable_graph(metadata, run, snapshot) and self.store.missions.review_revision(task_id) is None
             approvals = self._pending_actions(snapshot, run) if actionable else {}
             retries = {}
             if actionable and run["recovery_required"] and snapshot.status is NodeStatus.AWAITING_HUMAN:
                 retries = {node_id: ["resume"] for node_id in self.store.missions.paused_recovery_nodes(task_id)}
-        definition = json.loads(run["definition_json"])
+        if run["definition_json"]:
+            definition = json.loads(run["definition_json"])
+            definition_hash = snapshot.definition_hash
+        else:
+            # The desktop loads the graph before opening history. Show only
+            # the recorded nodes, without inferring handlers or dependencies.
+            history = GraphDefinition(snapshot.graph_id, snapshot.graph_version, tuple(
+                NodeDefinition(n.node_id, n.node_type, "unavailable") for n in snapshot.nodes))
+            definition, definition_hash = history.to_dict(), history.definition_hash
         if actionable:
             states = {state.node_id: state for state in snapshot.nodes}
             for node in GraphDefinition.from_dict(definition).nodes:
@@ -95,7 +104,7 @@ class MissionQueries:
                 if action:
                     retries[node.node_id] = [action]
         result = dict(task_id=task_id, graph_id=snapshot.graph_id, graph_version=snapshot.graph_version,
-            definition_hash=snapshot.definition_hash, status=snapshot.status.value,
+            definition_hash=definition_hash, status=snapshot.status.value,
             current_revision=snapshot.revision, definition=definition, nodes=[{
                 "node_id": n.node_id, "node_type": n.node_type.value, "status": n.status.value,
                 "attempt": n.attempt, "result": n.result.to_dict() if n.result else None,

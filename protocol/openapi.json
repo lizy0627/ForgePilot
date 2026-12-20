@@ -3259,6 +3259,7 @@
             "$ref": "#/components/schemas/MissionFileVersion"
           },
           "availability": {
+            "description": "Full provides verified text for every existing side. For historical_patch_only, display the recorded unified_diff without treating unavailable text as an empty file.",
             "enum": [
               "full",
               "historical_patch_only"
@@ -3658,6 +3659,7 @@
       "MissionFileVersion": {
         "properties": {
           "exists": {
+            "description": "An existing empty file has an empty text string when available. An absent file has null text and hash.",
             "title": "Exists",
             "type": "boolean"
           },
@@ -13288,13 +13290,13 @@
             }
           },
           {
-            "description": "Current task candidate, writer attempt, or published delivery attempt.",
+            "description": "Task compares the frozen baseline, including selected uncommitted edits, with the current candidate. Node compares one implementation or repair attempt with its own input. A delivery attempt compares its published candidate with the frozen baseline.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
               "default": "task",
-              "description": "Current task candidate, writer attempt, or published delivery attempt.",
+              "description": "Task compares the frozen baseline, including selected uncommitted edits, with the current candidate. Node compares one implementation or repair attempt with its own input. A delivery attempt compares its published candidate with the frozen baseline.",
               "enum": [
                 "task",
                 "node"
@@ -13614,13 +13616,13 @@
             }
           },
           {
-            "description": "Current task candidate, writer attempt, or published delivery attempt.",
+            "description": "Task compares the frozen baseline, including selected uncommitted edits, with the current candidate. Node compares one implementation or repair attempt with its own input. A delivery attempt compares its published candidate with the frozen baseline.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
               "default": "task",
-              "description": "Current task candidate, writer attempt, or published delivery attempt.",
+              "description": "Task compares the frozen baseline, including selected uncommitted edits, with the current candidate. Node compares one implementation or repair attempt with its own input. A delivery attempt compares its published candidate with the frozen baseline.",
               "enum": [
                 "task",
                 "node"

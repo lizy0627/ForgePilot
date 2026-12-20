@@ -540,16 +540,23 @@ async def test_scope_action_on_custom_node_matches_the_current_grant_and_attempt
 
 
 @pytest.mark.asyncio
-async def test_rollback_then_cancel_keeps_checkpoint_visible_and_attempt_in_history(tmp_path, git_exe, monkeypatch):
+@pytest.mark.parametrize("partial", [PARTIAL + USES_HELPER, ORIGINAL], ids=["modified", "back-to-baseline"])
+async def test_rollback_then_cancel_keeps_checkpoint_visible_and_attempt_in_history(tmp_path, git_exe, monkeypatch, partial):
     source = "src/value.cpp"
-    partial = PARTIAL + USES_HELPER
     case = await make_loop_case(tmp_path, git_exe, implement=[patch(after=USES_HELPER), done()],
         repair=[patch(USES_HELPER, partial), request_scope()])
     try:
         async with server(case, tmp_path, git_exe) as client:
             path, _ = await begin_writer(client, case)
             proposal, _ = await pending(client, path, "repair_1")
-            await assert_file_comparison(client, path, source, ORIGINAL, partial)
+            if partial == ORIGINAL:
+                # The repair cancels the implementation in task scope only.
+                listing = (await client.get(path + "/changes")).json()
+                assert listing["files"] == []
+                await assert_file_comparison(client, path, source, USES_HELPER, ORIGINAL,
+                                             scope="node", node_id="repair_1", attempt=1)
+            else:
+                await assert_file_comparison(client, path, source, ORIGINAL, partial)
 
             # Pause dispatch between checkpoint restore and the next writer claim.
             async def wait_to_claim(workflow, task_id):

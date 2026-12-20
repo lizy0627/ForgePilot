@@ -442,7 +442,10 @@ MissionChangeType = Literal["added", "modified", "deleted"]
 
 
 class MissionChangeQuery(BaseModel):
-    scope: MissionChangeScope = Field(default="task", description="Current task candidate, writer attempt, or published delivery attempt.")
+    scope: MissionChangeScope = Field(default="task", description=(
+        "Task compares the frozen baseline, including selected uncommitted edits, with the current candidate. "
+        "Node compares one implementation or repair attempt with its own input. "
+        "A delivery attempt compares its published candidate with the frozen baseline."))
     node_id: MissionNodeID | None = Field(default=None, description="Required for node scope only.")
     attempt: int | None = Field(default=None, ge=1, le=2**63 - 1, description="Required for node scope only.")
 
@@ -508,7 +511,7 @@ class MissionChangeFiles(BaseModel):
 
 
 class MissionFileVersion(BaseModel):
-    exists: bool
+    exists: bool = Field(description="An existing empty file has an empty text string when available. An absent file has null text and hash.")
     sha256: MissionHash | None
     text: str | None = Field(description="Exact UTF-8 text, including the final newline if present. Null for an absent or unavailable version.")
 
@@ -517,7 +520,9 @@ class MissionChangeDetail(BaseModel):
     path: str
     change_type: MissionChangeType
     comparison_id: str
-    availability: Literal["full", "historical_patch_only"]
+    availability: Literal["full", "historical_patch_only"] = Field(description=(
+        "Full provides verified text for every existing side. For historical_patch_only, "
+        "display the recorded unified_diff without treating unavailable text as an empty file."))
     before: MissionFileVersion
     after: MissionFileVersion
     unified_diff: str | None = Field(description="Recorded patch when the historical full text cannot be verified.")

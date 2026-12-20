@@ -52,14 +52,22 @@ class MissionChangeReview:
         self.base_commit = frozen.get("task_commit") or (workspace and workspace["base_ref"])
         self.candidate_commit = None
         self.scope, self.node_id, self.attempt = scope, node_id, attempt
-        self.executable = service.executable_graph(metadata, snapshot)
+        self.executable = service.executable_graph(metadata, run, snapshot)
         self.revision = service.store.missions.review_revision(task_id) if scope == "task" else None
-        definition = GraphDefinition.from_dict(json.loads(run["definition_json"]))
-        writers = {node.node_id for node in definition.nodes if recovery_role(node) == "writer"}
+        if run["definition_json"]:
+            nodes = GraphDefinition.from_dict(json.loads(run["definition_json"])).nodes
+            writers = {node.node_id for node in nodes if recovery_role(node) == "writer"}
+            validators = {node.node_id for node in nodes if recovery_role(node) == "validator"}
+        else:
+            # Older databases retained node states without executable definitions.
+            nodes = snapshot.nodes
+            writers = {cp.node_id for cp in self.checkpoints if cp.checkpoint_type in {"implementation", "repair"}}
+            validators = {cp.node_id for cp in self.checkpoints if cp.checkpoint_type == "validated"}
+        deliveries = {node.node_id for node in nodes if node.node_type is NodeType.DELIVERY}
         if scope == "node":
             if node_id in writers and service.graphs.attempt_record(task_id, node_id, attempt):
                 files, _ = self.writer_files(node_id, attempt)
-            elif any(n.node_id == node_id and n.node_type is NodeType.DELIVERY for n in definition.nodes):
+            elif node_id in deliveries:
                 result = service.graphs.attempt_result(task_id, node_id, attempt)
                 files = None
                 if result and result.status is NodeStatus.SUCCEEDED:
@@ -72,12 +80,10 @@ class MissionChangeReview:
                     raise ForgePilotError("change_not_found", "No published bundle for this delivery attempt")
             else:
                 raise ForgePilotError("change_not_found", "Change attempt does not belong to this mission")
-        elif self.revision:
-            files = self.revised_files()
         else:
-            evaluators = {node.node_id for node in definition.nodes
-                          if node.node_type is NodeType.DELIVERY or recovery_role(node) == "validator"}
-            files = self.task_files(snapshot, writers, evaluators, run["plan_artifact_id"])
+            files = self.task_files(snapshot, writers, validators | deliveries, run["plan_artifact_id"])
+            if self.revision:
+                files = self.revised_files(files)
         self.net = {file.path: file for file in files if file.before_sha256 != file.after_sha256}
         self.files = {file.path: file for file in self.net.values()
                       if service.store.redactor.permits_file_text(file.path)
@@ -93,7 +99,7 @@ class MissionChangeReview:
             version = content_sha256([task_id, scope, self.base_commit, entry])
             entry.update(version_id=version, kept=kept.get(entry["path"]) == version)
 
-    def revised_files(self):
+    def revised_files(self, originals):
         revision = self.revision
         self.sources.append(revision["checkpoint_id"])
         self.candidate_commit = revision.get("head_commit") or revision["before_head"]
@@ -108,7 +114,11 @@ class MissionChangeReview:
                    for p in before.keys() | actual.file_hashes.keys() | targets.keys()):
                 raise ForgePilotError("workspace_changed", "撤销中断后工作树另有改动，请检查任务工作树")
             removed = {p for p in removed if actual.file_hashes.get(p) == revision["baseline_targets"][p]}
-        return [FileChange(**item) for item in revision["input_changes"] if item["path"] not in removed]
+        # Undo only removes paths. Retain the original writer attempts for
+        # snapshot lookup and reuse a patch only for the same two versions.
+        patches = {(f.path, f.before_sha256, f.after_sha256): f.patch for f in originals}
+        return [FileChange(**item, patch=patches.get((item["path"], item["before_sha256"], item["after_sha256"])))
+                for item in revision["input_changes"] if item["path"] not in removed]
 
     def listing(self):
         task_id, service = self.task_id, self.service
@@ -226,8 +236,8 @@ class MissionChangeReview:
         return self.historical_files(snapshot, plan_id)
 
     def historical_files(self, snapshot, plan_id):
-        # Imported history can lack node output links. Only a unique
-        # validator -> workspace ChangeSet relation identifies a cumulative view.
+        # Imported history can lack node output links. Prefer the validator's
+        # cumulative ChangeSet, then a unique one bound by a legacy checkpoint.
         if not plan_id:
             return []
         historical = self.service.store.artifacts.list_for_task(self.task_id)
@@ -239,14 +249,25 @@ class MissionChangeReview:
                 if (candidate and candidate.producer_node == item.producer_node
                         and candidate.content.execution_plan_artifact_id == plan_id):
                     candidates[candidate.artifact_id] = candidate
-        if len(candidates) == 1:
-            plan = self.owned(plan_id).content
-            if not isinstance(plan, ExecutionPlan):
-                return []
-            approved = {path_key(path) for step in plan.steps for path in step.expected_files}
-            self.sources.extend(candidates)
-            return [file for file in artifact_files(next(iter(candidates.values()))) if path_key(file.path) in approved]
-        return []
+        checkpoints = self.service.store.missions.legacy_review_checkpoints(self.task_id)
+        if not candidates:
+            bound = {artifact_id for artifact_id, _ in checkpoints}
+            candidates = {item.artifact_id: item for item in historical
+                          if item.artifact_id in bound and item.producer_node in nodes
+                          and item.producer == "workspace.v1" and isinstance(item.content, ChangeSet)
+                          and item.content.execution_plan_artifact_id == plan_id}
+        if len(candidates) != 1:
+            return []
+        candidate, = candidates.values()
+        plan = self.owned(plan_id).content
+        if not isinstance(plan, ExecutionPlan):
+            return []
+        approved = {path_key(path) for step in plan.steps for path in step.expected_files}
+        self.sources.append(candidate.artifact_id)
+        commits = {head for artifact_id, head in checkpoints if artifact_id == candidate.artifact_id and head}
+        if len(commits) == 1:
+            self.candidate_commit, = commits
+        return [file for file in artifact_files(candidate) if path_key(file.path) in approved]
 
     def selected(self, path, comparison_id):
         if comparison_id != self.comparison_id:
@@ -296,7 +317,10 @@ class MissionChangeReview:
             text = None
             if digest in cached and cached[digest] is None:
                 denied()
-            if digest is not None:
+            if digest == sha256(b"").hexdigest():
+                # An empty version is verifiable even after its blob is gone.
+                text = ""
+            elif digest is not None:
                 commits = [cp.head_commit for cp in self.checkpoints
                            if cp.head_commit and cp.file_hashes.get(file.path) == digest]
                 if self.candidate_commit and digest == file.after_sha256:
