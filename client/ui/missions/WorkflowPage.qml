@@ -203,12 +203,12 @@ Item {
         objectName: "workflowHistorySidebar"
         parent: root.compactHistory ? historyDrawer.contentItem : root
         anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
-        width: root.compactHistory ? historyDrawer.width : 244
+        width: root.compactHistory ? historyDrawer.width : Theme.railWidth
         visible: root.historyVisible
         color: Theme.sidebar
         MissionHistory {
             anchors.fill: parent
-            anchors.margins: Theme.spaceMd
+            anchors.margins: Theme.spaceLg
             mission: root.mission
             navMode: true
             onTaskOpened: {
@@ -218,7 +218,7 @@ Item {
         }
         Rectangle {
             anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-            width: 1; color: Theme.border
+            width: 1; color: Theme.hairline
         }
     }
     ColumnLayout {

@@ -13,6 +13,7 @@ Rectangle {
     property var rag: null
     property bool composerMode: false
     property bool advancedExpanded: false
+    readonly property bool compact: height < 630
     readonly property string draftRepositoryPath: repositoryInput.text.trim()
     readonly property string draftTaskType: ["auto", "bug_fix", "feature"][kind.currentIndex] || "auto"
     readonly property bool hasCmakePreset: mission.creationReady && mission.creationPreview.build?.source === "preset"
@@ -87,6 +88,8 @@ Rectangle {
             if (initializationConfirmation && !root.mission.creationReady) initializationConfirmation.checked = false
             if (root.mission.creationReady && root.mission.previewCmakeSourceDir)
                 root.cmakeSourceDir = root.mission.previewCmakeSourceDir
+            if (root.visible && root.composerMode && (root.mission.creationReady || root.mission.creationError))
+                Qt.callLater(sidebarScroll.reveal, reviewSection)
         }
         function onMissionCreated() { if (root.submittedDraft) root.resetDraftTools() }
     }
@@ -139,35 +142,110 @@ Rectangle {
             root.commitRepository(repositoryInput.text.trim())
         }
     }
+    component FieldLabel: RowLayout {
+        id: field
+        required property string glyph
+        required property string caption
+        spacing: Theme.spaceSm
+        Layout.fillWidth: true
+        Controls.Glyph { name: field.glyph; tint: Theme.accent; size: 17 }
+        Label {
+            text: field.caption
+            color: Theme.text; font.weight: Font.DemiBold
+            Layout.fillWidth: true
+        }
+    }
+    component Step: RowLayout {
+        id: step
+        required property int number
+        required property string label
+        required property bool current
+        spacing: Theme.spaceSm
+        Rectangle {
+            implicitWidth: 22; implicitHeight: 22; radius: width / 2
+            color: step.current ? Theme.accentSubtle : Theme.panel
+            border.color: step.current ? Theme.accentBorder : Theme.border
+            Label {
+                anchors.centerIn: parent
+                text: step.number
+                font.pixelSize: Theme.fontSizeSm; font.weight: Font.DemiBold
+                color: step.current ? Theme.accent : Theme.muted
+            }
+        }
+        Label {
+            text: step.label
+            color: step.current ? Theme.accent : Theme.muted
+            font.pixelSize: Theme.fontSizeSm
+            font.weight: step.current ? Font.DemiBold : Font.Normal
+        }
+    }
     Controls.AppScrollView {
         id: sidebarScroll
         objectName: "missionTaskCenterScroll"
         anchors.fill: parent
         clip: true
         contentWidth: availableWidth
-        contentHeight: sidebarLayout.y + sidebarLayout.height + Theme.spaceMd
+        contentHeight: sidebarLayout.y + sidebarLayout.height + Theme.spaceXl
+
+        // The outer form may scroll independently of the goal editor.
+        function reveal(item) {
+            if (!item || !item.visible) return
+            let ancestor = item.parent
+            while (ancestor && ancestor !== sidebarLayout) ancestor = ancestor.parent
+            if (!ancestor) return
+            const y = item.mapToItem(contentItem, 0, 0).y
+            const bottom = y + Math.min(item.height, availableHeight - 2 * Theme.spaceLg)
+            if (y < Theme.spaceLg || bottom > availableHeight - Theme.spaceLg) {
+                const delta = y < Theme.spaceLg ? y - Theme.spaceLg : bottom - availableHeight + Theme.spaceLg
+                contentItem.contentY = Math.max(0, Math.min(contentHeight - availableHeight, contentItem.contentY + delta))
+            }
+        }
+        Connections {
+            target: root.Window.window
+            enabled: root.visible
+            function onActiveFocusItemChanged() {
+                const focused = root.Window.window?.activeFocusItem
+                if (focused && (focused.focusReason === Qt.TabFocusReason || focused.focusReason === Qt.BacktabFocusReason))
+                    sidebarScroll.reveal(focused === requestInput ? goalViewport : focused)
+            }
+        }
 
         ColumnLayout {
             id: sidebarLayout
-            readonly property int margin: root.composerMode && sidebarScroll.availableWidth > 480 ? 32 : Theme.spaceMd
-            width: Math.min(root.composerMode ? 710 : sidebarScroll.availableWidth, Math.max(0, sidebarScroll.availableWidth - 2 * margin))
-            x: (sidebarScroll.availableWidth - width) / 2
-            y: root.composerMode ? Math.min(56, Math.max(margin, root.height * 0.06)) : margin
+            readonly property int margin: root.composerMode ? Theme.spaceXl : Theme.spaceMd
+            width: Math.min(root.composerMode ? 764 : sidebarScroll.availableWidth, Math.max(0, sidebarScroll.availableWidth - 2 * margin))
+            x: Math.round((sidebarScroll.width - width) / 2)
+            y: root.composerMode ? Math.round(Math.min(88, Math.max(margin, (root.height - 510) * 0.32))) : margin
             spacing: root.composerMode ? Theme.spaceLg : Theme.spaceSm
 
-            Label {
-                text: root.composerMode ? "新建任务" : "任务中心"
+            RowLayout {
                 Layout.fillWidth: true
-                color: Theme.text
-                font.pixelSize: root.composerMode ? 28 : Theme.fontSizeLg
-                font.weight: Font.DemiBold
-            }
-            Label {
-                visible: root.composerMode
-                Layout.fillWidth: true
-                text: "选择已有工程或新项目目录。预览会列出任务基线与需要确认的初始化操作。"
-                color: Theme.secondary
-                wrapMode: Text.WrapAnywhere
+                spacing: Theme.spaceMd
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    spacing: Theme.spaceSm
+                    Label {
+                        text: root.composerMode ? "新建任务" : "任务中心"
+                        color: Theme.text
+                        font.pixelSize: root.composerMode ? 26 : Theme.fontSizeLg
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        visible: root.composerMode
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        text: root.mission.creationReady ? "核对下方基线、构建配置和初始化操作，再创建任务。"
+                            : "选择已有工程或新项目目录，先预览基线和初始化操作。"
+                        color: Theme.secondary
+                        wrapMode: Text.WrapAnywhere
+                    }
+                }
+                RowLayout {
+                    visible: root.composerMode && sidebarLayout.width > 640
+                    spacing: Theme.spaceSm
+                    Step { number: 1; label: "任务设置"; current: !root.mission.creationReady }
+                    Rectangle { implicitWidth: 28; implicitHeight: 1; color: Theme.controlEdge }
+                    Step { number: 2; label: "基线确认"; current: root.mission.creationReady }
+                }
             }
             Label {
                 id: contextPreview
@@ -188,42 +266,44 @@ Rectangle {
                 id: draftCard
                 Layout.fillWidth: true
                 implicitHeight: draftFields.implicitHeight + 2 * inset
-                readonly property int inset: root.composerMode ? Theme.spaceLg : 0
+                readonly property int inset: root.composerMode ? (root.compact ? Theme.spaceLg : Theme.spaceXl) : 0
                 radius: Theme.radiusLg
                 color: root.composerMode ? Theme.panel : "transparent"
-                border.width: 0
+                border.width: root.composerMode ? 1 : 0
+                border.color: Theme.hairline
 
                 ColumnLayout {
                     id: draftFields
                     anchors.fill: parent; anchors.margins: draftCard.inset
                     spacing: Theme.spaceSm
 
-                    Label {
+                    FieldLabel {
                         visible: root.composerMode
-                        text: "任务目标"
-                        color: Theme.text
-                        font.weight: Font.DemiBold
+                        glyph: "edit"; caption: "任务目标"
                     }
                     Controls.AppScrollView {
+                        id: goalViewport
                         objectName: "missionRequestScroll"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: root.composerMode ? 112 : 94
+                        Layout.preferredHeight: root.composerMode ? Math.round(Math.min(160, Math.max(100, root.height * 0.18))) : 94
+                        rightPadding: 0
                         clip: true; contentWidth: availableWidth
                         Controls.AppTextArea {
                             id: requestInput; objectName: "missionRequestInput"
                             wrapMode: TextEdit.WrapAnywhere; textFormat: TextEdit.PlainText
-                            placeholderText: "描述预期结果、约束或验收条件…"
+                            placeholderText: "描述要修复的问题或新增的功能，以及如何验证结果…"
                             Accessible.name: "任务目标"
                             onTextChanged: root.updateRecommendations()
-                            font.pixelSize: root.composerMode ? 16 : Theme.fontSizeMd
+                            font.pixelSize: root.composerMode ? 15 : Theme.fontSizeMd
+                            topPadding: Theme.spaceMd
+                            bottomPadding: Theme.spaceMd
+                            rightPadding: Theme.spaceLg
                         }
                     }
-                    Label {
+                    FieldLabel {
                         visible: root.composerMode
-                        Layout.topMargin: Theme.spaceXs
-                        text: "项目目录"
-                        color: Theme.text
-                        font.weight: Font.DemiBold
+                        Layout.topMargin: root.compact ? Theme.spaceSm : Theme.spaceMd
+                        glyph: "folder"; caption: "项目目录"
                     }
                     GridLayout {
                         Layout.fillWidth: true
@@ -242,25 +322,25 @@ Rectangle {
                         }
                         Controls.ActionButton {
                             objectName: "missionBrowseRepository"
-                            text: "选择目录"; icon.source: Theme.icon("folder"); Layout.fillWidth: !root.composerMode
-                            flat: root.composerMode; horizontalPadding: Theme.spaceSm
+                            text: "选择目录"; Layout.fillWidth: !root.composerMode
+                            horizontalPadding: Theme.spaceLg
                             onClicked: folder.open()
                         }
                     }
+                    FieldLabel {
+                        Layout.topMargin: root.compact ? Theme.spaceSm : Theme.spaceMd
+                        glyph: "flow"; caption: "CMake 源目录"
+                    }
+                    Controls.AppComboBox {
+                        id: sourceDirectory; objectName: "missionCmakeSourceDir"
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; Accessible.name: "CMake 源目录"
+                        model: ["自动识别"].concat(root.cmakeSourceCandidates)
+                        currentIndex: root.cmakeSourceCandidates.indexOf(root.cmakeSourceDir) + 1
+                        displayText: root.cmakeSourceDir || (root.cmakeSourceCandidates.length > 1
+                                ? "请选择包含 CMakeLists.txt 的目录" : "预览时自动识别")
+                        onActivated: function(index) { root.chooseCmakeSource(index ? root.cmakeSourceCandidates[index - 1] : "") }
+                    }
                 }
-            }
-            Label {
-                text: "CMake 源目录"; color: Theme.text; font.weight: Font.DemiBold
-                Layout.fillWidth: true
-            }
-            Controls.AppComboBox {
-                id: sourceDirectory; objectName: "missionCmakeSourceDir"
-                Layout.fillWidth: true; Accessible.name: "CMake 源目录"
-                model: ["自动识别"].concat(root.cmakeSourceCandidates)
-                currentIndex: root.cmakeSourceCandidates.indexOf(root.cmakeSourceDir) + 1
-                displayText: root.cmakeSourceDir || (root.cmakeSourceCandidates.length > 1
-                        ? "请选择包含 CMakeLists.txt 的目录" : "预览时自动识别")
-                onActivated: function(index) { root.chooseCmakeSource(index ? root.cmakeSourceCandidates[index - 1] : "") }
             }
             Controls.LongText {
                 objectName: "missionRepositoryInputFull"
@@ -289,7 +369,9 @@ Rectangle {
                     required property var modelData
                     property bool expanded: false
                     Layout.fillWidth: true; implicitHeight: skillFields.implicitHeight + 2 * Theme.spaceSm
-                    radius: Theme.radiusMd; color: Theme.panel; border.color: Theme.border
+                    radius: Theme.radiusMd
+                    color: skillChoice.checked ? Theme.accentSubtle : Theme.panel
+                    border.color: skillChoice.checked ? Theme.accentBorder : Theme.hairline
                     ColumnLayout {
                         id: skillFields
                         anchors.fill: parent; anchors.margins: Theme.spaceSm; spacing: Theme.spaceXs
@@ -339,17 +421,22 @@ Rectangle {
                     Layout.row: 0; Layout.column: 0; Layout.alignment: Qt.AlignLeft
                     visible: root.composerMode
                     text: root.advancedExpanded ? "收起高级选项" : "高级选项"
+                    icon.source: Theme.icon(root.advancedExpanded ? "chevron-down" : "chevron-right")
                     Accessible.checkable: true
                     checked: root.advancedExpanded
                     Accessible.checked: root.advancedExpanded
                     flat: true; horizontalPadding: Theme.spaceSm
-                    onClicked: root.advancedExpanded = !root.advancedExpanded
+                    onClicked: {
+                        root.advancedExpanded = !root.advancedExpanded
+                        if (root.advancedExpanded) Qt.callLater(sidebarScroll.reveal, kind)
+                    }
                 }
                 ColumnLayout {
                     Layout.row: 1; Layout.column: 0; Layout.columnSpan: 2
                     Layout.fillWidth: true
                     visible: !root.composerMode || root.advancedExpanded
                     spacing: Theme.spaceSm
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
                     Label {
                         visible: root.composerMode
                         text: "任务类型"; color: Theme.secondary; font.pixelSize: Theme.fontSizeSm
@@ -368,11 +455,12 @@ Rectangle {
                         color: Theme.secondary; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                         font.pixelSize: Theme.fontSizeSm
                     }
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
                     RowLayout {
                         Layout.fillWidth: true
                         Label { text: "本次 MCP 只读工具"; color: Theme.secondary; Layout.fillWidth: true }
                         Controls.ActionButton {
-                            objectName: "missionMcpRefresh"; text: "刷新"; flat: true
+                            objectName: "missionMcpRefresh"; text: "刷新"; icon.source: Theme.icon("refresh"); flat: true
                             enabled: !!root.mcp && !root.mcp.missionLoading
                             onClicked: root.mcp.refreshMissionChoices()
                         }
@@ -401,6 +489,7 @@ Rectangle {
                             }
                         }
                     }
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
                     Controls.AppCheckBox {
                         id: presetSelection; objectName: "missionUsePresets"; text: "选择 CMake presets"
                         onToggled: root.mission.invalidateCreationPreview()
@@ -424,11 +513,18 @@ Rectangle {
                     }
                 }
                 ColumnLayout {
+                    id: reviewSection
                     Layout.row: 2; Layout.column: 0; Layout.columnSpan: 2
                     Layout.fillWidth: true
                     visible: !root.composerMode || root.mission.creationReady || !!root.mission.creationError
                         || (root.mission.creationPreview.changed_files || []).length > 0 || root.baselinePaths.length > 0
                     spacing: Theme.spaceSm
+                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
+                    FieldLabel {
+                        visible: root.composerMode
+                        glyph: "document"; caption: "任务基线"
+                        Layout.topMargin: Theme.spaceSm
+                    }
                     Label {
                         objectName: "missionBaselineSummary"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                         visible: !root.composerMode || root.mission.creationReady
@@ -520,6 +616,9 @@ Rectangle {
                     Controls.ActionButton {
                         objectName: "missionPreviewButton"
                         text: root.mission.previewLoading ? "正在预览…" : root.mission.creationReady ? "重新预览" : root.composerMode ? "预览任务基线" : "预览任务基线与构建配置"
+                        icon.source: Theme.icon(root.mission.creationReady ? "refresh" : "arrow-right")
+                        LayoutMirroring.enabled: !root.mission.creationReady
+                        horizontalPadding: Theme.spaceLg
                         highlighted: root.composerMode && !root.mission.creationReady
                         Layout.fillWidth: parent.columns === 1
                         enabled: !root.mission.busy && !root.mission.previewLoading && !!repositoryInput.text.trim()
@@ -527,6 +626,7 @@ Rectangle {
                     }
                     Controls.ActionButton {
                         objectName: "missionCreateButton"
+                        icon.source: Theme.icon("check")
                         text: root.mission.busy ? "创建中…" : root.requiresInitialization ? "初始化并创建任务" : "创建 Agent 任务"
                         visible: !root.composerMode || root.mission.creationReady
                         highlighted: true; Layout.fillWidth: parent.columns === 1

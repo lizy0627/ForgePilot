@@ -10,6 +10,7 @@ ColumnLayout {
     required property var mission
     property bool navMode: false
     property bool filtersExpanded: false
+    readonly property bool filtered: !!mission.repositoryFilter || !!mission.statusFilter
     signal taskOpened()
     spacing: Theme.spaceSm
 
@@ -25,26 +26,43 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spaceXs
+        Controls.Glyph {
+            visible: root.navMode
+            name: "history"; size: 17; tint: Theme.muted
+        }
         Label {
             text: "任务历史"
             Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceXs
             font.weight: Font.DemiBold
-            color: root.navMode ? Theme.secondary : Theme.text
+            color: Theme.text
         }
         Controls.ActionButton {
+            id: toggleFilters
             objectName: "missionHistoryFiltersToggle"
-            text: "筛选"
+            text: root.filtered ? "筛选中" : "筛选"
+            icon.source: Theme.icon(root.filtersExpanded ? "chevron-down" : "chevron-right")
+            icon.width: 14; icon.height: 14
+            font.pixelSize: Theme.fontSizeSm
             Accessible.name: "筛选历史或按任务 ID 打开"
+            Accessible.checkable: true
+            Accessible.checked: root.filtersExpanded
             visible: root.navMode
-            checked: root.filtersExpanded
-            flat: true; implicitWidth: 42; horizontalPadding: 4
-            onClicked: root.filtersExpanded = !root.filtersExpanded
+            checked: root.filtersExpanded || root.filtered
+            flat: true; Layout.preferredHeight: 32; horizontalPadding: Theme.spaceXs
+            onClicked: {
+                root.filtersExpanded = !root.filtersExpanded
+                if (root.filtersExpanded) taskIdInput.forceActiveFocus(Qt.TabFocusReason)
+            }
         }
         Controls.ActionButton {
             objectName: "missionHistoryRefresh"
             text: "刷新"
+            icon.source: Theme.icon("refresh")
+            display: AbstractButton.IconOnly
             Accessible.name: "刷新任务历史"
-            flat: root.navMode; implicitWidth: 42; horizontalPadding: 4
+            flat: root.navMode; Layout.preferredWidth: 32; Layout.preferredHeight: 32
+            horizontalPadding: 0
             enabled: !root.mission.historyLoading
             onClicked: root.mission.refreshMissions()
         }
@@ -53,12 +71,19 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spaceSm
         visible: !root.navMode || root.filtersExpanded
+        Keys.onEscapePressed: function(event) {
+            event.accepted = root.navMode
+            if (!root.navMode) return
+            root.filtersExpanded = false
+            toggleFilters.forceActiveFocus(Qt.BacktabFocusReason)
+        }
         RowLayout {
             Layout.fillWidth: true
             Controls.AppTextField {
                 id: taskIdInput; objectName: "missionIdInput"
                 Layout.fillWidth: true; Layout.minimumWidth: 0
                 placeholderText: "输入任务 ID"
+                Accessible.name: "任务 ID"
                 onAccepted: if (text.trim()) root.openTask(text.trim())
             }
             Controls.ActionButton {
@@ -74,13 +99,17 @@ ColumnLayout {
                 id: repositoryFilterInput; objectName: "missionRepositoryFilter"
                 Layout.fillWidth: true; Layout.minimumWidth: 0
                 placeholderText: "按仓库路径筛选"
+                Accessible.name: "按仓库路径筛选"
                 text: root.mission.repositoryFilter
                 onAccepted: root.mission.repositoryFilter = text
             }
             Controls.ActionButton {
                 objectName: "missionApplyRepositoryFilter"
-                text: "筛选"; implicitWidth: 46; horizontalPadding: 4
-                onClicked: root.mission.repositoryFilter = repositoryFilterInput.text
+                readonly property bool applied: !!root.mission.repositoryFilter
+                    && repositoryFilterInput.text.trim() === root.mission.repositoryFilter
+                text: applied ? "清除" : "筛选"; implicitWidth: 46; horizontalPadding: 4
+                Accessible.name: applied ? "清除仓库路径筛选" : "按仓库路径筛选"
+                onClicked: root.mission.repositoryFilter = applied ? "" : repositoryFilterInput.text
             }
         }
         Controls.AppComboBox {
@@ -101,11 +130,13 @@ ColumnLayout {
         objectName: "missionHistoryStatus"
         color: root.navMode ? Theme.muted : Theme.secondary
         Layout.fillWidth: true; wrapMode: Text.Wrap
+        font.pixelSize: Theme.fontSizeSm
+        Layout.leftMargin: Theme.spaceSm
         visible: !root.navMode || root.filtersExpanded || root.mission.historyLoading || !root.mission.missions.count
         text: root.mission.historyLoading ? "正在读取任务历史…"
             : root.mission.missions.count ? "已显示 " + root.mission.missions.count + " / " + root.mission.historyTotal + " 个任务"
             : root.mission.historyError ? "读取失败，请刷新重试。"
-            : root.mission.repositoryFilter || root.mission.statusFilter ? "没有匹配的任务" : "暂无任务历史"
+            : root.filtered ? "没有匹配的任务" : "暂无任务历史"
     }
     ListView {
         id: taskList; objectName: "missionTaskList"
@@ -113,40 +144,62 @@ ColumnLayout {
         Layout.fillHeight: root.navMode
         Layout.minimumHeight: 0
         Layout.preferredHeight: root.navMode ? 160 : Math.min(260, Math.max(100, contentHeight + Theme.spaceSm))
-        clip: true; model: root.mission.missions; spacing: root.navMode ? 2 : Theme.spaceSm
+        clip: true; model: root.mission.missions; spacing: Theme.spaceXs
         boundsBehavior: Flickable.StopAtBounds
         delegate: ColumnLayout {
             id: taskEntry
             required property var record
+            required property int index
             property string taskId: record.taskId
+            readonly property string repository: record.repositoryPath || ""
             width: taskList.width; spacing: Theme.spaceXs
             Controls.ActionButton {
                 id: selectTask
                 objectName: "missionTaskRow"
                 property string taskId: taskEntry.taskId
                 Layout.fillWidth: true
-                implicitHeight: Math.max(Theme.controlHeight, taskSummary.implicitHeight + taskMetadata.implicitHeight + Theme.spaceSm * 2 + Theme.spaceXs)
+                implicitHeight: Math.max(Theme.controlHeight, contentItem.implicitHeight + 2 * Theme.spaceMd)
                 checked: taskEntry.record.taskId === root.mission.taskId
                 Accessible.name: "选择任务：" + (taskEntry.record.request || taskEntry.record.taskId) + "，" + W.label(taskEntry.record.status)
+                Accessible.description: taskEntry.repository
+                Accessible.selected: checked
+                ToolTip.visible: hovered && !!taskEntry.repository && taskMetadata.truncated
+                ToolTip.text: taskEntry.repository
                 flat: root.navMode
-                horizontalPadding: root.navMode ? Theme.spaceSm : Theme.spaceLg
+                horizontalPadding: Theme.spaceSm
+                verticalPadding: Theme.spaceMd
+                onVisualFocusChanged: if (visualFocus) taskList.positionViewAtIndex(taskEntry.index, ListView.Contain)
                 onClicked: root.openTask(taskEntry.taskId)
-                contentItem: Column {
-                    spacing: Theme.spaceXs
+                contentItem: ColumnLayout {
+                    spacing: Theme.spaceSm
                     Label {
                         id: taskSummary
                         objectName: "missionTaskPreview"
-                        width: parent.width; text: taskEntry.record.request || taskEntry.record.taskId
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        text: taskEntry.record.request || taskEntry.record.taskId
                         wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
-                        textFormat: Text.PlainText; font.weight: Font.DemiBold; color: Theme.text
+                        textFormat: Text.PlainText; font.weight: Font.Medium; color: Theme.text
                     }
-                    Label {
-                        id: taskMetadata
-                        objectName: "missionTaskMetadataPreview"
-                        width: parent.width
-                        text: W.label(taskEntry.record.status) + " · " + (taskEntry.record.repositoryPath || "")
-                        wrapMode: Text.WrapAnywhere; maximumLineCount: root.navMode ? 1 : 2; elide: Text.ElideRight
-                        textFormat: Text.PlainText; color: W.color(taskEntry.record.status); font.pixelSize: Theme.fontSizeSm
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.spaceSm
+                        Rectangle {
+                            implicitWidth: 6; implicitHeight: 6; radius: 3
+                            color: W.color(taskEntry.record.status)
+                        }
+                        Label {
+                            text: W.label(taskEntry.record.status)
+                            color: W.color(taskEntry.record.status); font.pixelSize: Theme.fontSizeSm
+                        }
+                        Label {
+                            id: taskMetadata
+                            objectName: "missionTaskMetadataPreview"
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            text: taskEntry.repository
+                            textFormat: Text.PlainText; elide: Text.ElideMiddle
+                            horizontalAlignment: Text.AlignRight
+                            color: selectTask.checked ? Theme.secondary : Theme.muted
+                            font.pixelSize: Theme.fontSizeSm
+                        }
                     }
                 }
             }
