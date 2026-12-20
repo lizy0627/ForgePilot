@@ -33,7 +33,7 @@ public:
     void setMission(const QJsonObject &mission);
     void setCandidate(const QString &status, const QString &id);
     void setEnabled(bool enabled);
-    void invalidatePreview();
+    Q_INVOKABLE void invalidatePreview();
     void invalidatePreviewBefore(qint64 revision);
     void clear();
     Q_INVOKABLE void prepare(const QString &mode = "patch", const QString &targetBranch = {});

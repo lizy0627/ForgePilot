@@ -72,9 +72,15 @@ Controls.Panel {
         text: "交付方式"; color: Theme.secondary
         font.pixelSize: Theme.fontSizeSm; font.weight: Font.DemiBold
     }
-    Controls.AppComboBox { id: mode; objectName: "missionDeliveryMode"; Layout.fillWidth: true; enabled: !root.mission.delivery.busy && !root.preview.token
+    Controls.AppComboBox {
+        id: mode; objectName: "missionDeliveryMode"; Layout.fillWidth: true
+        enabled: !root.mission.delivery.busy
         model: ["生成补丁", "生成归档", "保留分支", "压缩合并到目标分支", "放弃隔离工作区", "核验中断的合并"]
         Accessible.name: "交付方式"
+        onActivated: function(index) {
+            if (root.preview.token && root.modes[index] !== root.mission.delivery.previewMode)
+                root.mission.delivery.invalidatePreview()
+        }
         Binding on currentIndex {
             when: !!root.mission.delivery.previewMode
             value: root.modes.indexOf(root.mission.delivery.previewMode)
@@ -88,8 +94,9 @@ Controls.Panel {
     }
     Controls.AppTextField {
         id: target; objectName: "missionDeliveryTarget"; visible: !root.recovering
-        Layout.fillWidth: true; enabled: !root.mission.delivery.busy && !root.preview.token
+        Layout.fillWidth: true; enabled: !root.mission.delivery.busy
         Accessible.name: "目标分支"
+        onTextEdited: root.mission.delivery.invalidatePreview()
         placeholderText: root.modes[mode.currentIndex] === "squash" ? "输入需更新的目标分支" : "留空使用默认分支"
         Binding on text {
             when: !!root.mission.delivery.previewMode
@@ -102,8 +109,9 @@ Controls.Panel {
         readonly property bool abandoning: root.modes[mode.currentIndex] === "abandon"
         danger: abandoning
         text: root.recovering ? "核验目标分支现状" : abandoning && root.mission.delivery.abandonBlockReason ? root.mission.delivery.abandonBlockReason : "预览交付操作"
-        enabled: root.mission.delivery.canPreview && (abandoning ? !root.mission.delivery.abandonBlockReason
-                 : root.mission.delivery.candidateValidated)
+        enabled: root.mission.delivery.canPreview
+                 && (root.modes[mode.currentIndex] !== "squash" || target.text.trim().length > 0)
+                 && (abandoning ? !root.mission.delivery.abandonBlockReason : root.mission.delivery.candidateValidated)
         onClicked: root.mission.delivery.prepare(root.modes[mode.currentIndex], target.text.trim())
     }
     Label { visible: !!root.preview.token; text: root.previewDetails
