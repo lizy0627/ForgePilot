@@ -11,6 +11,31 @@ import desktop as launcher
 from forgepilot.errors import ForgePilotError
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows desktop owner")
+@pytest.mark.parametrize("late", [False, True], ids=["malformed-handshake", "timeout-during-stop"])
+def test_start_discards_handshake_even_if_owner_result_cannot_be_used(tmp_path, monkeypatch, late):
+    config = tmp_path / "config.json"
+    result = None
+
+    def spawn(command, **kwargs):
+        nonlocal result
+        result = Path(command[command.index("--result") + 1])
+        if not late:
+            result.write_text("{")
+        return SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    if late:
+        ticks = iter((0, 1000))
+        monkeypatch.setattr(launcher, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+        monkeypatch.setattr(launcher, "stop", lambda _: result.write_text("{}"))
+        assert launcher._start_managed(config)["error"] == "start_timeout"
+    else:
+        with pytest.raises(json.JSONDecodeError):
+            launcher._start_managed(config)
+    assert not result.exists()
+
+
 class OwnerFixture:
     """Real owner control flow with deterministic owned children and kernel handles."""
 
@@ -148,6 +173,12 @@ class OwnerFixture:
 @pytest.mark.skipif(os.name != "nt", reason="Windows desktop owner")
 def test_owner_restart_outlives_client_job_and_releases_ownership_before_start(tmp_path, monkeypatch):
     fixture = OwnerFixture(tmp_path, monkeypatch)
+    expired = tmp_path / "logs/desktop/20200101T000000Z-123abcde"
+    expired.mkdir(parents=True)
+    (expired / "launch-config.json").write_text("{}")
+    handshake = fixture.config.with_name("start-" + "3" * 32 + ".json")
+    handshake.touch()
+    os.utime(handshake, (1, 1))
     assert launcher.supervise(fixture.config, fixture.result) == 0
     events = fixture.events
     assert events.index("validate_key") < events.index("prepare") < events.index("accepted")
@@ -155,6 +186,10 @@ def test_owner_restart_outlives_client_job_and_releases_ownership_before_start(t
     assert events.index("close:mutex") < events.index("start_new_owner")
     assert events.count("prepare") == 1 and events.count("start_new_owner") == 1
     state = json.loads(fixture.config.with_name("runtime.json").read_text(encoding="utf-8"))
+    assert not handshake.exists() and not expired.exists()
+    run = Path(state["log_directory"])
+    assert (run / "launch-config.json").is_file()
+    assert not (run / "backend.ready").exists()
     assert state["restart_accepted"] and state["restart_request_id"] == fixture.request_id
     assert "private-local-token" not in json.dumps(state)
 

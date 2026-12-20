@@ -19,12 +19,11 @@ import pytest
 
 from forgepilot import desktop_configuration as configuration
 from test_build_process import alive
-from test_desktop_launcher import close_fixture_window
+from test_desktop_launcher import close_fixture_window, isolated_desktop as isolated_desktop
 from test_workspace_manager import committed_repo
 
 
-ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "agent/desktop.py"
+ROOT = None  # Set by the shared isolated_desktop fixture.
 OLD_KEY = "offline-restart-old-dpapi-credential"
 NEW_KEY = "offline-restart-new-dpapi-credential"
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows owned desktop lifecycle")
@@ -65,7 +64,7 @@ def test_run_source_file_owns_desktop_until_stopped(tmp_path):
     config.with_name("api-key.dpapi").write_text(configuration.protect_launcher_key(OLD_KEY), encoding="ascii")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("FORGEPILOT_")}
     environment["LOCALAPPDATA"] = str(local)
-    command = [sys.executable, "-I", str(LAUNCHER)]
+    command = [sys.executable, "-I", str(ROOT / "agent/desktop.py")]
     with subprocess.Popen(command, cwd=tmp_path, env=environment, creationflags=subprocess.CREATE_NO_WINDOW) as owner:
         try:
             before = wait_for(lambda: runtime(config), lambda state: state.get("status") == "running")
@@ -96,7 +95,7 @@ def test_run_source_file_owns_desktop_until_stopped(tmp_path):
 
 
 def invoke(action, config, environment, *, request=None, timeout=60):
-    command = [sys.executable, "-X", "utf8", "-I", str(LAUNCHER), action, "--config", str(config)]
+    command = [sys.executable, "-X", "utf8", "-I", str(ROOT / "agent/desktop.py"), action, "--config", str(config)]
     assert all(secret not in repr(command) for secret in (OLD_KEY, NEW_KEY))
     return subprocess.run(command, input=json.dumps(request).encode() if request is not None else None,
                           capture_output=True, env=environment, timeout=timeout,

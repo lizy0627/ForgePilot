@@ -1,5 +1,6 @@
 """Real Windows launcher checks; dummy credentials, no model requests or user DB."""
 import asyncio
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -8,6 +9,7 @@ import json
 import os
 import secrets
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,15 +24,41 @@ import httpx
 
 import desktop as launcher
 
-ROOT = Path(__file__).resolve().parents[2]
-# Existing integrations can still invoke the original script as a CLI.
-SCRIPT = ROOT / 'scripts/desktop_launcher.py'
+ROOT = None  # Bound only while the isolated installation is available.
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows desktop lifecycle')
 KEY = 'offline-launcher-sentinel-not-a-real-key'
 
 
+@pytest.fixture(scope='module', autouse=True)
+def isolated_desktop(request, tmp_path_factory):
+    """Custom configs still share installation logs. Keep real startup and pruning in pytest's tree."""
+    from _winapi import CreateJunction
+
+    source = Path(__file__).resolve().parents[2]
+    root = tmp_path_factory.mktemp('desktop')
+    for name in ('Start-ForgePilot.cmd', 'Stop-ForgePilot.cmd', 'Configure-ForgePilot.cmd', 'Check-Model.cmd',
+                 'scripts/Invoke-Desktop.cmd', 'scripts/Invoke-Desktop.ps1', 'scripts/desktop_launcher.py',
+                 'agent/desktop.py'):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, root / name)
+    # desktop.py and desktop_configuration.py both resolve their own paths to locate the installation.
+    shutil.copytree(source / 'agent/forgepilot', root / 'agent/forgepilot', ignore=shutil.ignore_patterns('__pycache__'))
+    with ExitStack() as stack:
+        for name in ('agent.venv', 'client/build/Release', 'resources'):
+            target = source / name
+            if target.is_dir():
+                link = root / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                CreateJunction(str(target), str(link))
+                stack.callback(link.rmdir)  # Remove only the junction, never recurse into the build.
+        patch = stack.enter_context(pytest.MonkeyPatch.context())
+        patch.setattr(request.module, 'ROOT', root)
+        yield
+
+
 def invoke(action, config, env=None):
-    return subprocess.run([sys.executable, '-I', str(SCRIPT), action, '--config', str(config)],
+    script = ROOT / 'scripts/desktop_launcher.py'
+    return subprocess.run([sys.executable, '-I', str(script), action, '--config', str(config)],
                           env=env, capture_output=True, text=True, timeout=50,
                           creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -124,6 +152,9 @@ def test_real_start_repeat_stop_restart_preserves_unrelated_process(configured):
         first = invoke('start', config, env)
         assert first.returncode == 0, first.stdout + first.stderr
         before = runtime(config)
+        run = Path(before['log_directory'])
+        assert run.parent == ROOT / 'logs/desktop'
+        assert (run / 'backend.ready').is_file()
         assert env['FORGEPILOT_LOCAL_API_TOKEN'] not in json.dumps(before)
         for name in ('backend.log', 'client.log'):
             assert env['FORGEPILOT_LOCAL_API_TOKEN'] not in (
@@ -137,7 +168,9 @@ def test_real_start_repeat_stop_restart_preserves_unrelated_process(configured):
             assert json.load(response)['total'] == 0
         assert invoke('start', config, env).returncode == 0
         assert runtime(config)['backend_pid'] == before['backend_pid']
+        assert runtime(config)['log_directory'] == before['log_directory']
         assert invoke('stop', config, env).returncode == 0
+        assert not (run / 'backend.ready').exists()
         assert invoke('stop', config, env).returncode == 0
         state = runtime(config)
         assert all(not alive(before[field]) for field in ('backend_pid', 'client_worker_pid', 'client_pid'))
@@ -226,6 +259,7 @@ def test_client_worker_never_receives_api_key(monkeypatch, tmp_path):
 
     class DummyProcess:
         stdin = io.BytesIO()
+        stdout = io.BytesIO()
 
     def popen(command, **kwargs):
         captured['command'] = command
@@ -251,6 +285,17 @@ def test_fragmented_secret_is_redacted_before_logging():
     writer.finish()
     assert KEY not in stream.getvalue()
     assert '[REDACTED]' in stream.getvalue()
+
+
+def test_oversized_line_discards_all_fragments_until_next_line():
+    stream = io.StringIO()
+    writer = launcher.RedactedLog(stream, KEY)
+    writer.write('x' * writer.MAX_LINE_CHARS)
+    writer.write(KEY[:14])
+    assert not writer.pending
+    writer.write(KEY[14:] + '\nnext line\n')
+    writer.finish()
+    assert stream.getvalue() == '[oversized log line omitted]\nnext line\n'
 
 
 def test_config_cannot_override_listener(configured):
@@ -600,7 +645,7 @@ def test_saved_route_check_reports_only_independent_reviewer(tmp_path, entry, mo
                 qt_environment = {}
                 def capture_qt(command, *, env, **kwargs):
                     qt_environment.update(env)
-                    return type("Client", (), {"pid": 1, "stdin": io.BytesIO()})()
+                    return type("Client", (), {"pid": 1, "stdin": io.BytesIO(), "stdout": io.BytesIO()})()
 
                 with monkeypatch.context() as patch:
                     patch.setenv("LOCALAPPDATA", str(local))
@@ -620,7 +665,8 @@ def test_saved_route_check_reports_only_independent_reviewer(tmp_path, entry, mo
                 assert summary_key not in json.dumps(qt_environment)
 
                 def helper(request):
-                    result = subprocess.run([sys.executable, "-I", str(SCRIPT), "config-helper", "--config", str(config)],
+                    script = ROOT / "scripts/desktop_launcher.py"
+                    result = subprocess.run([sys.executable, "-I", str(script), "config-helper", "--config", str(config)],
                         env=qt_environment, input=json.dumps(request).encode(), capture_output=True, check=True, timeout=30)
                     return json.loads(result.stdout)
 

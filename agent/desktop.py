@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 import ctypes
 from ctypes import wintypes
 from datetime import datetime, timezone
@@ -31,8 +31,10 @@ from forgepilot.build_process import ProcessJob, build_environment
 from forgepilot.security import Redactor
 from forgepilot.errors import ForgePilotError
 from forgepilot.models.gateway import ModelGateway
-from forgepilot import desktop_configuration
+from forgepilot import desktop_configuration, desktop_logs, desktop_retention, desktop_temporary
 from forgepilot.desktop_configuration import default_config_path
+
+write_json = desktop_temporary.write_json
 
 PYTHON = Path(sys.executable) if FROZEN else ROOT / 'agent.venv/Scripts/python.exe'
 LEGACY_PYTHON_ENVIRONMENT = ROOT / 'agent/.venv'
@@ -109,22 +111,6 @@ class Kernel:
                 self.api.CloseHandle(handle)
 
 
-def write_json(path, value):
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding='utf-8')
-    # Windows readers briefly hold a non-share-delete handle.  Runtime status
-    # updates must survive that harmless race rather than aborting the owner.
-    deadline = time.monotonic() + 2.0
-    while True:
-        try:
-            temporary.replace(path)
-            return
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.01)
-
-
 def read_config(path):
     return desktop_configuration.read_config(path)
 
@@ -135,14 +121,32 @@ async def check_model(config, *, transport=None):
 
 class RedactedLog:
     """Buffer complete lines, including fragmented traceback writes, before redaction."""
+    MAX_LINE_CHARS = 64 * 1024
+
     def __init__(self, stream, key):
         self.stream, self.redactor, self.pending = stream, Redactor((key, os.environ.get('FORGEPILOT_LOCAL_API_TOKEN', ''), os.environ.get('FORGEPILOT_EMBEDDING_API_KEY', ''))), ''
+        self.discarding = False
 
     def write(self, value):
-        self.pending += value
-        while '\n' in self.pending:
-            line, self.pending = self.pending.split('\n', 1)
-            self.stream.write(self.redactor.text(line) + '\n')
+        start = 0
+        while start < len(value):
+            end = value.find('\n', start)
+            stop = len(value) if end < 0 else end
+            if not self.discarding:
+                if len(self.pending) + stop - start > self.MAX_LINE_CHARS:
+                    # Never emit part of a line that may split a credential.
+                    self.stream.write('[oversized log line omitted]\n')
+                    self.pending = ''
+                    self.discarding = True
+                else:
+                    self.pending += value[start:stop]
+            if end < 0:
+                break
+            if not self.discarding:
+                self.stream.write(self.redactor.text(self.pending) + '\n')
+            self.pending = ''
+            self.discarding = False
+            start = end + 1
         self.stream.flush()
         return len(value)
 
@@ -180,7 +184,7 @@ def backend(config, job, ready, log):
             os.environ[name] = value
         else:
             os.environ.pop(name, None)
-    with log.open('w', encoding='utf-8') as output:
+    with desktop_logs.RotatingLog(log) as output:
         writer = RedactedLog(output, os.environ.get('FORGEPILOT_API_KEY', ''))
         previous = sys.stdout, sys.stderr
         sys.stdout = sys.stderr = writer
@@ -197,15 +201,12 @@ def backend(config, job, ready, log):
 
 def owned_client(job, log, port, local_token):
     worker = ROOT / 'agent/forgepilot/_build_worker.py'
-    with log.open('wb') as output:
-        client_env = build_environment()
-        client_env.update(desktop_configuration.model_check_environment(os.environ.get('FORGEPILOT_RUNTIME_CONFIG')))
-        client_env['FORGEPILOT_LOCAL_API_TOKEN'] = local_token
-        command = (launcher_command('worker', '--job', job.name) if FROZEN
-                   else [str(PYTHON), '-I', str(worker), job.name])
-        proc = subprocess.Popen(command, stdin=subprocess.PIPE,
-                                stdout=output, stderr=output, env=client_env,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
+    client_env = build_environment()
+    client_env.update(desktop_configuration.model_check_environment(os.environ.get('FORGEPILOT_RUNTIME_CONFIG')))
+    client_env['FORGEPILOT_LOCAL_API_TOKEN'] = local_token
+    command = (launcher_command('worker', '--job', job.name) if FROZEN
+               else [str(PYTHON), '-I', str(worker), job.name])
+    proc = desktop_logs.start_logged_client(command, log, env=client_env, creationflags=subprocess.CREATE_NO_WINDOW)
     command = [str(ROOT / 'client/build/Release/ForgePilotClient.exe'), '--server', f'http://127.0.0.1:{port}']
     if os.environ.get('FORGEPILOT_RUNTIME_CONFIG'):
         command.extend(['--runtime-config', os.environ['FORGEPILOT_RUNTIME_CONFIG']])
@@ -296,6 +297,7 @@ def _supervise_once(config, result):
     client_job = None
     child = None
     client = None
+    snapshot = None
     reported = False
     state = {'status': 'starting'}
     state_file = config.parent / 'runtime.json'
@@ -309,6 +311,7 @@ def _supervise_once(config, result):
             raise OSError('event_create')
         write_json(state_file, state)
         with desktop_configuration.ConfigurationLock(config):
+            desktop_temporary.cleanup_stale_temporary(config)
             data = read_config(config)
             running_revision = desktop_configuration.configuration_revision(config)
             saved_key = desktop_configuration.read_configured_key(config, data)
@@ -340,11 +343,21 @@ def _supervise_once(config, result):
         run = ROOT / 'logs/desktop' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:8])
         run.mkdir(parents=True)
         launch_config = run / 'launch-config.json'
-        write_json(launch_config, data)
+        ready = run / 'backend.ready'
+        # All configurations share logs/desktop. Deny deletion from creation
+        # until shutdown, even when both logs rotate. Readers start after flush.
+        try:
+            snapshot = launch_config.open('x', encoding='utf-8')
+        except OSError:
+            with suppress(OSError):
+                run.rmdir()  # Only if this newly created directory is still empty.
+            raise
+        json.dump(data, snapshot, indent=2, ensure_ascii=False)
+        snapshot.flush()
+        desktop_retention.prune_desktop_runs(run)
         state.update(log_directory=str(run), port=data['port'], supervisor_pid=os.getpid(), running_revision=running_revision, optional_warning=optional_warning)
         write_json(state_file, state)
         job = ProcessJob()
-        ready = run / 'backend.ready'
         child = subprocess.Popen(launcher_command('backend', '--config', str(config),
                                   '--job', job.name, '--ready', str(ready), '--log', str(run / 'backend.log')),
                                  cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -374,6 +387,8 @@ def _supervise_once(config, result):
             # parent job hierarchies. A nonempty job cannot cross those hierarchies.
             if client_job:
                 client_job.close()
+                if not desktop_logs.finish_client_log(client):
+                    raise RuntimeError('client_log_busy')
             client_job = ProcessJob()
             state.pop('client_exit', None)
             state.pop('client_pid', None)
@@ -492,6 +507,11 @@ def _supervise_once(config, result):
                         except subprocess.TimeoutExpired:
                             proc.kill()  # Live Popen handle, never a PID read from disk.
                             proc.wait(timeout=5)
+                desktop_logs.finish_client_log(client)
+                if snapshot is not None:
+                    with suppress(OSError):
+                        ready.unlink(missing_ok=True)
+                    desktop_retention.prune_desktop_runs(run)
                 if state['status'] == 'stopping':
                     state['status'] = 'stopped'
                 if client:
@@ -500,6 +520,8 @@ def _supervise_once(config, result):
                 if result is not None and not reported:
                     write_json(result, state)  # Failure is reported only after cleanup.
             finally:
+                if snapshot is not None:
+                    snapshot.close()
                 if show_event:
                     kernel.api.CloseHandle(show_event)
                 if restart_event:
@@ -584,18 +606,21 @@ def _start_managed(config):
                      cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS)
     deadline = time.monotonic() + 30 + CLIENT_START_TIMEOUT + SHUTDOWN_TIMEOUT + 15
-    while not result.exists():
-        if owner.poll() is not None and not result.exists():
-            print(f'Launcher owner exited before startup completed (supervisor_exit={owner.returncode}). '
-                  'Check runtime.json and Windows application control logs.')
-            return {'status': 'failed', 'error': 'owner_exited'}
-        if time.monotonic() >= deadline:
-            stop(config)
-            print('Startup timed out. Inspect logs/desktop.')
-            return {'status': 'failed', 'error': 'start_timeout'}
-        time.sleep(0.1)
-    data = json.loads(result.read_text(encoding='utf-8'))
-    result.unlink()  # Ephemeral handshake only; actual run logs and runtime.json are retained.
+    try:
+        while not result.exists():
+            if owner.poll() is not None and not result.exists():
+                print(f'Launcher owner exited before startup completed (supervisor_exit={owner.returncode}). '
+                      'Check runtime.json and Windows application control logs.')
+                return {'status': 'failed', 'error': 'owner_exited'}
+            if time.monotonic() >= deadline:
+                stop(config)
+                print('Startup timed out. Inspect logs/desktop.')
+                return {'status': 'failed', 'error': 'start_timeout'}
+            time.sleep(0.1)
+        data = json.loads(result.read_text(encoding='utf-8'))
+    finally:
+        with suppress(OSError):
+            result.unlink(missing_ok=True)
     print(json.dumps(data, ensure_ascii=True, indent=2))
     if data.get('error') in {'client_start_failed', 'client_window_timeout'}:
         print('Client window did not open. See client.log for the Windows error or Qt diagnostic; '
