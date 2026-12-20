@@ -15,6 +15,7 @@ from forgepilot.errors import ForgePilotError
 from forgepilot.policy import LEGACY_ALIASES
 from forgepilot.repository import Repository
 from forgepilot.rag.models import RetrievalResult
+from forgepilot.windows_transaction import FileTransaction
 
 
 CAPABILITIES = ("repository.read", "repository.search", "repository.patch", "repository.rag")
@@ -129,12 +130,58 @@ async def test_stale_hash_never_writes_or_records_fake_change(tree):
 async def test_adjacent_edits_preserving_the_bytes_emit_no_new_version(tree):
     versions = []
     tools = controller(tree, record_write=lambda file: versions.append(file.last_written))
-    assert (await tools.registry.execute("repository_apply_patch", patch())).success
     edits = [{"old_text": "value", "new_text": "value "}, {"old_text": " =", "new_text": "="}]
+    same = mapped("src/a.py", expected_hash=digest(b"value = 1\n"), edits=edits)
+    result = await tools.registry.execute("repository_apply_patch", same)
+    assert result.success and json.loads(result.output)["bytes_written"] == 0
+    assert not tools.changes.snapshots and not versions
+    assert (await tools.registry.execute("repository_apply_patch", patch())).success
     same = mapped("src/a.py", expected_hash=digest(b"value = 3\n"), edits=edits)
     assert (await tools.registry.execute("repository_apply_patch", same)).success
     assert (tree / "src/a.py").read_bytes() == b"value = 3\n"
     assert versions == [b"value = 3\n"]
+    assert [event.kind for event in tools.changes.trace.events] == ["file_changed"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_patch_is_visible_before_failing_post_write_audit(tree):
+    versions = []
+    tools = controller(tree, record_write=lambda file: versions.append(file.last_written))
+    assert (await tools.registry.execute("repository_apply_patch", patch())).success
+    seen_at_audit = []
+
+    def reject_after_write(ignore_path=None):
+        tools.changes.verify_scope(ignore_path)
+        if ignore_path is None:
+            seen_at_audit.extend(versions)
+            raise ForgePilotError("scope_violation", "Post-write audit failed")
+
+    tools.changes.scope_guard = reject_after_write
+    result = await tools.registry.execute("repository_apply_patch", patch(old="value = 3\n", new="value = 4\n"))
+    assert not result.success and "scope_violation" in result.error
+    assert seen_at_audit == versions == [b"value = 3\n", b"value = 4\n"]
+    assert (tree / "src/a.py").read_bytes() == b"value = 4\n"
+    stale = await tools.registry.execute("repository_apply_patch", patch())
+    assert not stale.success and "write_conflict" in stale.error
+    assert versions == seen_at_audit
+
+
+@pytest.mark.asyncio
+async def test_postcommit_failure_still_publishes_return_to_original_bytes(tree, monkeypatch):
+    versions = []
+    tools = controller(tree, record_write=lambda file: versions.append(file.last_written))
+    assert (await tools.registry.execute("repository_apply_patch", patch())).success
+    commit = FileTransaction.commit
+
+    def fail_after_commit(transaction):
+        commit(transaction)
+        raise OSError("Postcommit verification unavailable")
+
+    monkeypatch.setattr(FileTransaction, "commit", fail_after_commit)
+    result = await tools.registry.execute("repository_apply_patch", patch(old="value = 3\n", new="value = 1\n"))
+    assert not result.success and "patch_integrity" in result.error
+    assert versions == [b"value = 3\n", b"value = 1\n"]
+    assert (tree / "src/a.py").read_bytes() == versions[-1]
 
 
 @pytest.mark.asyncio

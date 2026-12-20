@@ -668,7 +668,12 @@ void MissionController::commitSnapshot(const MissionSnapshot &snapshot)
         m_validation.setSnapshot(snapshot.validation);
         if (!current()) return;
     }
-    m_changeReview.refresh(snapshot.graph.value("nodes").toArray());
+    // A contiguous run of file/tool/model events already refreshed the affected
+    // indexes in fileChanged(). Keep pending reads alive across the snapshot.
+    // Reconcile after a gap or disconnect, and retry failed review reads.
+    if (!snapshot.artifactsUnchanged || connectionState() != "connected"
+        || m_changeReview.taskChangeCount() < 0 || !m_changeReview.error().isEmpty())
+        m_changeReview.refresh(snapshot.graph.value("nodes").toArray());
     if (!current()) return;
     observeMission(mission);
     if (!current()) return;

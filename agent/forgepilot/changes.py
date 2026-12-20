@@ -39,11 +39,12 @@ def read_bytes(stream):
 
 
 class ChangeSet:
-    def __init__(self, repository, ensure_write, trace, task_id):
+    def __init__(self, repository, ensure_write, trace, task_id, *, on_write=None):
         self.repository = repository
         self.ensure_write = ensure_write
         self.trace = trace
         self.task_id = task_id
+        self.on_write = on_write
         self.snapshots: dict[str, FileSnapshot] = {}
         self.content_guard = None
         self.scope_guard = None
@@ -82,6 +83,15 @@ class ChangeSet:
     async def create_file(self, path: str, content: str) -> str:
         return await self.write_file(path, content, require_new=True)
 
+    def _record_commit(self, snapshot, data):
+        """Publish committed bytes before tracing or auditing the workspace."""
+        if data is None:
+            snapshot.deleted = True
+        else:
+            snapshot.last_written = data
+        if self.on_write is not None:
+            self.on_write(snapshot)
+
     async def delete_new_file(self, path: str, expected_hash: str) -> str:
         await asyncio.sleep(0)
         normalized = self.repository.normalize_plan_path(path)
@@ -98,7 +108,7 @@ class ChangeSet:
             if current != snapshot.last_written or digest(current) != expected_hash or stream is None:
                 raise ForgePilotError("write_conflict", "Delete baseline changed; user bytes preserved")
             delete_open_file(stream)
-            snapshot.deleted = True
+        self._record_commit(snapshot, None)
         if self.scope_guard is not None:
             self.scope_guard()
         self.trace.emit(self.task_id, "file_changed", {"path": normalized, "deleted": True,
@@ -235,6 +245,10 @@ class ChangeSet:
                         raise ForgePilotError("patch_syntax", "Patch produces invalid JSON syntax") from None
                 if self.content_guard is not None:
                     self.content_guard(normalized, current, data.decode("utf-8"))
+                if current == data:
+                    unchanged = digest(current)
+                    return {"path": normalized, "bytes_written": 0, "created": False,
+                            "before_sha256": unchanged, "after_sha256": unchanged}
                 if snapshot is None:
                     total = sum(len(s.original or b"") for s in self.snapshots.values()) + len(current or b"")
                     if total > MAX_TOTAL_SNAPSHOT_BYTES:
@@ -245,15 +259,16 @@ class ChangeSet:
                 try:
                     after_hash = atomic_replace(self.repository, normalized, stream, data,
                                                 expected_sha256=digest(current or b""))
-                    snapshot.last_written = data
-                except BaseException as exc:
-                    if isinstance(exc, CommittedPatchError):
-                        snapshot.last_written = data
-                    elif created:
+                except CommittedPatchError:
+                    self._record_commit(snapshot, data)
+                    raise
+                except BaseException:
+                    if created:
                         delete_open_file(stream)
                     if snapshot.last_written is None:
                         self.snapshots.pop(key, None)
                     raise
+                self._record_commit(snapshot, data)
                 self.trace.emit(self.task_id, "file_changed", {
                     "path": snapshot.path, "created": snapshot.original is None,
                     "before_sha256": digest(snapshot.original), "after_sha256": digest(snapshot.last_written),

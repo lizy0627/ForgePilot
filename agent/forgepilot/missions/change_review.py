@@ -315,9 +315,13 @@ class MissionChangeReview:
 
         def side(digest):
             text = None
-            if digest in cached and cached[digest] is None:
-                denied()
-            if digest == sha256(b"").hexdigest():
+            if digest in cached:
+                # selected() verified these bytes. A live write should not need
+                # a Git process for the unchanged side of every comparison.
+                if cached[digest] is None:
+                    denied()
+                text = cached[digest].decode("utf-8")
+            elif digest == sha256(b"").hexdigest():
                 # An empty version is verifiable even after its blob is gone.
                 text = ""
             elif digest is not None:
@@ -325,11 +329,8 @@ class MissionChangeReview:
                            if cp.head_commit and cp.file_hashes.get(file.path) == digest]
                 if self.candidate_commit and digest == file.after_sha256:
                     commits.append(self.candidate_commit)
-                if commits or digest not in cached:
-                    commits.append(self.base_commit)
-                    text = self.committed_text(file.path, digest, commits)
-                if text is None and digest in cached:
-                    text = cached[digest].decode("utf-8")
+                commits.append(self.base_commit)
+                text = self.committed_text(file.path, digest, commits)
             if text is not None and not self.service.store.redactor.permits_file_text(text):
                 denied()
             return dict(exists=digest is not None, sha256=digest, text=text)

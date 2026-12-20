@@ -2595,13 +2595,23 @@ print(json.dumps(result))
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
 
+    void pendingDetailFollowsNewComparisonWithSameFileHashes_data()
+    {
+        QTest::addColumn<bool>("patchOnly");
+        QTest::newRow("reuse-full-text") << false;
+        QTest::newRow("upgrade-historical-patch") << true;
+    }
+
     void pendingDetailFollowsNewComparisonWithSameFileHashes()
     {
+        QFETCH(bool, patchOnly);
         Fixture fixture;
         fixture.setPhase("succeeded", "");
         Request pending;
+        int detailReads = 0;
         fixture.intercept = [&](const Request &request) {
-            if (!request.path.contains("/changes/file?") || !pending.path.isEmpty()) return false;
+            if (!request.path.contains("/changes/file?")) return false;
+            if (++detailReads > 1) return false;
             pending = request;
             return true;
         };
@@ -2613,15 +2623,19 @@ print(json.dumps(result))
         QVERIFY(ui.click("workflowOpenChanges"));
         QTRY_VERIFY(!pending.path.isEmpty());
 
-        // A new checkpoint can make full text available without changing either hash.
-        auto patch = historicalPatch("src/window.cpp");
-        patch["comparison_id"] = fixture.reviewVersion;
+        // Full text is reusable across comparisons. Only a patch needs a new
+        // lookup in case the new checkpoint made full text available.
+        auto detail = patchOnly ? historicalPatch("src/window.cpp") : fixture.reviewDetails.first().toObject();
+        detail["comparison_id"] = fixture.reviewVersion;
         fixture.reviewVersion = QString(64, 'b');
-        fixture.reviewDetails.append(reviewDetail("src/added.cpp", {}, "added"));
+        fixture.reviewDetails.prepend(reviewDetail("src/added.cpp", {}, "added"));
         ui.missions.refresh();
         QTRY_COMPARE(ui.missions.changeReview()->files().size(), 2);
-        Source::json(pending, patch);
+        QVERIFY(ui.missions.changeReview()->loading());
+        QCOMPARE(detailReads, 1);
+        Source::json(pending, detail);
         QTRY_VERIFY(ui.find("changeReaderNewCell", "code", "new"));
+        QCOMPARE(detailReads, patchOnly ? 2 : 1);
         QVERIFY(!ui.find("changeReaderPatch")->isVisible());
         QVERIFY2(ui.warnings.isEmpty(), qPrintable(ui.warnings.join('\n')));
     }
@@ -2854,7 +2868,11 @@ print(json.dumps(result))
         auto *rows = ui.find("changeReaderRows"); QVERIFY(rows);
         QVERIFY(rows->setProperty("contentY", 700.0));
         QTRY_COMPARE(rows->property("contentY").toReal(), 700.0);
+        auto *selected = ui.find("changeReaderFile", "path", path);
+        QVERIFY(selected);
+        selected->forceActiveFocus(Qt::TabFocusReason);
         QPointer<QQuickItem> focused = ui.window->activeFocusItem();
+        QCOMPARE(focused.data(), selected);
         const auto requestStart = fixture.source.requests.size();
         const auto added = reviewDetail("src/added.cpp", {}, "new file");
         fixture.reviewDetails.prepend(added);
@@ -2862,9 +2880,12 @@ print(json.dumps(result))
         fixture.setPhase("running", "implementer", 11);
         notifyWrite(added);
         QTRY_VERIFY(ui.find("changeReaderFile", "path", "src/added.cpp"));
+        QTRY_VERIFY(ui.missions.synchronized() && ui.missions.revision() == 11);
         QCOMPARE(ui.missions.changeReview()->path(), path);
         QCOMPARE(rows->property("contentY").toReal(), 700.0);
+        QVERIFY(focused);
         QCOMPARE(ui.window->activeFocusItem(), focused.data());
+        QCOMPARE(focused->property("path").toString(), path);
         QVERIFY(!ui.missions.changeReview()->loading());
         for (const auto &request : fixture.source.requests.sliced(requestStart)) {
             QVERIFY(!request.path.contains("/changes/file?"));
@@ -2947,6 +2968,7 @@ print(json.dumps(result))
         };
         const auto initialReads = artifactReads();
         for (int revision : {9, 10}) {
+            const auto requestStart = fixture.source.requests.size();
             fixture.setPhase("running", "repair_1", revision);
             const auto text = QString("repair version %1").arg(revision);
             const auto detail = reviewDetail(path, "old", text);
@@ -2956,6 +2978,9 @@ print(json.dumps(result))
                 {{"path", path}, {"after_sha256", fixture.reviewVersion}, {"attempt", 1}});
             QTRY_VERIFY(ui.find("changeReaderNewCell", "code", text));
             QTRY_COMPARE(ui.missions.revision(), revision);
+            const auto requests = fixture.source.requests.sliced(requestStart);
+            QCOMPARE(std::count_if(requests.cbegin(), requests.cend(),
+                [](const Request &r) { return r.path.contains("/changes?"); }), 1);
         }
         QCOMPARE(artifactReads(), initialReads);
         fixture.streams.last().socket->disconnectFromHost();

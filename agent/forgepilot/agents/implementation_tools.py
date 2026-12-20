@@ -119,7 +119,8 @@ class ImplementationTools:
             for step in self.plan.steps
         }
         self.changes = FileChanges(repository, self._ensure_write,
-                                   trace or MemoryTrace(redactor), self.spec_artifact.task_id)
+                                   trace or MemoryTrace(redactor), self.spec_artifact.task_id,
+                                   on_write=self._record_write)
         self._check_authority(Capability.READ)
         self.changes.capture_scope()
         self.integrity = IntegrityMonitor(repository, self.spec)
@@ -220,25 +221,17 @@ class ImplementationTools:
         if self._mapping is not None:
             raise ForgePilotError("policy_denied", "Concurrent Implementer writes are forbidden")
         self._mapping = (operation, normalized, plan_step_id, tuple(acceptance_criteria_ids))
-        key = path_key(normalized)
-        previous = self.changes.snapshots.get(key)
-        before = previous.last_written if previous is not None and not previous.deleted else None
         try:
             return await mutate(self.changes, normalized, **kwargs)
         finally:
             self._mapping = None
-            # The snapshot tracks the committed replacement even when its
-            # post-write audit raises. On the first write it also owns the preimage.
-            observed = self.changes.snapshots.get(key)
-            if observed is not None and observed.last_written is not None:
-                if previous is None:
-                    before = observed.original
-                after = None if observed.deleted else observed.last_written
-                if before != after:
-                    mappings = self._mappings.setdefault(key, {})
-                    mappings.setdefault(plan_step_id, set()).update(acceptance_criteria_ids)
-                    if self.record_write is not None:
-                        self.record_write(observed)
+
+    def _record_write(self, snapshot):
+        _, _, step, criteria = self._mapping
+        mappings = self._mappings.setdefault(path_key(snapshot.path), {})
+        mappings.setdefault(step, set()).update(criteria)
+        if self.record_write is not None:
+            self.record_write(snapshot)
 
     async def _files(self, path):
         self._check_authority(Capability.READ)

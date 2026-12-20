@@ -165,10 +165,10 @@ void ChangeReview::applyIndex(const QJsonObject &index)
         && selected.value("change_type") == m_file.value("change_type")
         && selected.value("before_sha256") == m_file.value("before_sha256")
         && selected.value("after_sha256") == m_file.value("after_sha256");
-    // Reuse verified full text, but a pending read or a historical patch belongs
-    // to its comparison. A newer checkpoint may now provide the full file.
-    const bool needDetail = !selected.isEmpty() && m_availability != "full"
-        && (!sameComparison || (!m_fileRequest && m_availability.isEmpty()));
+    // Keep an in-flight read for the same two hashes. A stream of writes to
+    // another path must not continually cancel the selected file's response.
+    const bool needDetail = !selected.isEmpty() && !m_fileRequest && m_availability != "full"
+        && (!sameComparison || m_availability.isEmpty());
     if (!sameContent || needDetail) loadFile(selected);
     else m_file = selected;
 }
@@ -229,6 +229,9 @@ void ChangeReview::received(quint64 id, const QString &task, const QJsonObject &
             || body.value("change_type").toString() != changeType()) {
             m_error = tr("文件版本与变更列表不一致，请重新打开代码变更。");
             clearDetail();
+        } else if (body.value("availability") != "full" && body.value("comparison_id") != m_version) {
+            // The latest checkpoint may now have full text for these hashes.
+            loadFile(m_file);
         } else {
             const auto availability = body.value("availability").toString();
             const bool populate = availability == "full" && m_availability != "full";

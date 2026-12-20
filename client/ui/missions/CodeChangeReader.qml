@@ -238,12 +238,29 @@ Rectangle {
                     ListView {
                         id: files
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                        model: root.review.files; spacing: 2
+                        spacing: 2
+                        model: ListModel {
+                            readonly property var entries: root.review.files
+                            onEntriesChanged: {
+                                // The index is sorted by path. Insert and remove only the
+                                // affected rows so other delegates retain keyboard focus.
+                                const paths = new Set(entries.map(entry => entry.path))
+                                for (let i = count - 1; i >= 0; --i)
+                                    if (!paths.has(get(i).path)) remove(i)
+                                for (let i = 0; i < entries.length; ++i) {
+                                    const entry = entries[i]
+                                    const row = { path: entry.path, kind: entry.change_type, kept: !!entry.kept }
+                                    if (i < count && get(i).path === entry.path) set(i, row)
+                                    else insert(i, row)
+                                }
+                            }
+                        }
                         ScrollBar.vertical: Controls.AppScrollBar {}
                         delegate: Controls.AppItemDelegate {
                             id: file
-                            required property var modelData
-                            readonly property string path: modelData.path
+                            required property string path
+                            required property string kind
+                            required property bool kept
                             objectName: "changeReaderFile"
                             width: files.width; height: Theme.controlHeight
                             checked: path === root.review.path
@@ -253,7 +270,7 @@ Rectangle {
                             contentItem: RowLayout {
                                 spacing: Theme.spaceSm
                                 Label {
-                                    text: file.modelData.change_type === "added" ? "+" : file.modelData.change_type === "deleted" ? "−" : "M"
+                                    text: file.kind === "added" ? "+" : file.kind === "deleted" ? "−" : "M"
                                     font.family: Theme.fontMono; font.weight: Font.DemiBold
                                     color: text === "+" ? Theme.success : text === "−" ? Theme.danger : Theme.warning
                                 }
@@ -263,7 +280,7 @@ Rectangle {
                                     Layout.fillWidth: true; Layout.minimumWidth: 0; color: Theme.text
                                 }
                                 Label {
-                                    visible: root.taskScope && !!file.modelData.kept
+                                    visible: root.taskScope && file.kept
                                     text: "已保留"; color: Theme.success; font.pixelSize: Theme.fontSizeSm
                                 }
                             }
