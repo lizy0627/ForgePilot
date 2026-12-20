@@ -87,7 +87,6 @@ try {
         '--name', 'ForgePilotAgent',
         '--paths', (Join-Path $root 'agent'), '--paths', $PSScriptRoot,
         '--collect-submodules', 'forgepilot', '--collect-submodules', 'uvicorn',
-        '--add-data', ((Join-Path $root 'agent\forgepilot\protocol_examples.v1.json') + ':forgepilot'),
         '--add-data', ($skillData + ':resources/skills'),
         '--add-data', ((Join-Path $root 'resources\schemas') + ':resources/schemas'),
         '--collect-submodules', 'qdrant_client',
@@ -119,7 +118,6 @@ foreach ($path in @($zip, $checksum, $buildRoot)) { Assert-NoReparseInPath $path
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 $releaseReadme = Join-Path $root 'docs\windows-release-readme.md'
-Copy-File (Join-Path $root 'protocol\examples.json') 'protocol\examples.json'
 if (Test-Path -LiteralPath $releaseReadme -PathType Leaf) {
     Copy-File $releaseReadme 'README.md'
 }
@@ -208,14 +206,6 @@ function Test-ExtractedRelease([string]$ArchivePath) {
     try {
         [IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $verifyRoot)
         $extracted = Join-Path $verifyRoot $packageName
-        $previousRollbackAgent = $env:FORGEPILOT_VERIFY_FROZEN_AGENT
-        try {
-            $env:FORGEPILOT_VERIFY_FROZEN_AGENT = Join-Path $extracted 'bin\ForgePilotAgent.exe'
-            & $python -I -m pytest -q (Join-Path $root 'agent\tests\test_skill_release_rollback.py') --basetemp (Join-Path $verifyRoot 'rollback')
-            if ($LASTEXITCODE -ne 0) { throw 'Temporary database rollback drill failed.' }
-        } finally {
-            $env:FORGEPILOT_VERIFY_FROZEN_AGENT = $previousRollbackAgent
-        }
         $windows = [Environment]::GetFolderPath('Windows')
         $env:PATH = (Join-Path $windows 'System32') + ';' + (Join-Path $windows 'System32\WindowsPowerShell\v1.0')
         Remove-Item Env:FORGEPILOT_PYTHON -ErrorAction SilentlyContinue

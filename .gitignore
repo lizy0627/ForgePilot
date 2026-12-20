@@ -108,7 +108,7 @@ $RECYCLE.BIN/
 *.swp
 *~
 
-# Local project notes, coursework and generated acceptance output
+# Local project notes, coursework and generated artifacts
 /docs/
 *.md
 !/resources/skills/*/SKILL.md
@@ -116,4 +116,3 @@ $RECYCLE.BIN/
 /agent/artifacts/
 *.doc
 *.docx
-/agent/examples/task-analysis-artifacts.json

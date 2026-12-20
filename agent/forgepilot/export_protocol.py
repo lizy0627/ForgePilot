@@ -8,7 +8,6 @@ from pydantic import TypeAdapter
 from .api import create_app
 from .api_models import ConversationEvent, EventPayload
 from .http_api.events import MissionEvent
-from .protocol_examples import examples
 
 
 def generated_protocol():
@@ -20,7 +19,6 @@ def generated_protocol():
             "events.schema.json": EventPayload.model_json_schema(),
             "conversation-events.schema.json": TypeAdapter(ConversationEvent).json_schema(),
             "mission-events.schema.json": MissionEvent.model_json_schema(),
-            "examples.json": examples(),
         }
     finally:
         app.state.task_host.store.close()

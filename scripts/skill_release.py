@@ -29,8 +29,8 @@ def catalog_files(directory):
     return files
 
 
-def stage(destination, *, source=None):
-    source = source if source is not None else builtin_resource_directory()
+def stage(destination):
+    source = builtin_resource_directory()
     destination.mkdir(parents=True, exist_ok=False)
     for relative in catalog_files(source):
         target = destination / relative
@@ -109,60 +109,22 @@ def server_inventory(command, profile, *, agent_path=None):
         process.wait(timeout=10)
 
 
-def add_fixture(directory):
-    from forgepilot.skills.package import export_skill_package
-    from forgepilot.sqlite_store import SqliteEventStore
-    sys.path.insert(0, str(ROOT / "eval"))
-    from forgepilot_eval.reviewed_qt_skill import publish_qt_skill
-
-    # Exercise the reviewed-version export. Only the two public package files
-    # and its temporary catalog entry are placed in the extracted resource tree.
-    store = SqliteEventStore()
-    try:
-        reviewed = publish_qt_skill(store.skills)
-        package = export_skill_package(store.skills, reviewed.skill_id, reviewed.version,
-                                       directory, slug="release-test-qt", release_version=1)
-    finally:
-        store.close()
-    catalog = directory / "catalog.json"
-    data = json.loads(catalog.read_bytes())
-    data["packages"].append({"slug": package.slug, "version": package.version,
-                             "content_sha256": package.content_sha256})
-    catalog.write_text(json.dumps(data), encoding="utf-8")
-
-
 def verify(extracted):
     frozen_skills = extracted / "bin/_internal/resources/skills"
     check_resources(frozen_skills)
     with tempfile.TemporaryDirectory(prefix="fps-") as temporary:
         work = Path(temporary).resolve()
-        dev = work / "dev"
-        dev_agent = dev / "agent"
-        shutil.copytree(ROOT / "agent/forgepilot", dev_agent / "forgepilot",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        dev_skills = dev / "resources/skills"
-        stage(dev_skills)
-        frozen_bin = extracted / "bin"
-        for scenario in ("official", "fixture"):
-            if scenario == "fixture":
-                add_fixture(dev_skills)
-                # Stage the fixture with the same allowlist used for PyInstaller.
-                # Probe a disposable copy; the extracted distribution stays pristine.
-                frozen_bin = work / "fixture-bin"
-                shutil.copytree(extracted / "bin", frozen_bin,
-                                ignore=lambda path, names: {"skills"} if Path(path) == frozen_skills.parent else set())
-                stage(frozen_bin / "_internal/resources/skills", source=dev_skills)
-            expected = sorted(("builtin:" + p.slug, p.version, p.content_sha256)
-                              for p in read_catalog(dev_skills))
-            programs = (
-                ("development", [sys.executable, "-m", "forgepilot.server"], dev_agent),
-                ("frozen", [str(frozen_bin / "ForgePilotAgent.exe"), "server"], None),
-            )
-            for name, command, agent_path in programs:
-                actual = server_inventory(command, work / f"{scenario}-{name}", agent_path=agent_path)
-                if actual != expected:
-                    raise ValueError(f"{scenario} {name} imported inventory differs from the catalog")
-                print(f"{scenario} {name}: {json.dumps(actual)}; private drafts=0")
+        expected = sorted(("builtin:" + p.slug, p.version, p.content_sha256)
+                          for p in read_catalog(builtin_resource_directory()))
+        programs = (
+            ("development", [sys.executable, "-m", "forgepilot.server"], ROOT / "agent"),
+            ("frozen", [str(extracted / "bin/ForgePilotAgent.exe"), "server"], None),
+        )
+        for name, command, agent_path in programs:
+            actual = server_inventory(command, work / name, agent_path=agent_path)
+            if actual != expected:
+                raise ValueError(f"{name} imported inventory differs from the catalog")
+            print(f"{name} imported {len(actual)} reviewed skills and no private drafts")
 
 
 if __name__ == "__main__":

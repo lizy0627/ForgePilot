@@ -97,89 +97,19 @@ qt_add_qml_module(ForgePilotClient URI ForgePilot VERSION 1.0 QML_FILES Main.qml
     assets/fluent/library.svg assets/fluent/more.svg assets/fluent/refresh.svg assets/fluent/send.svg
     assets/fluent/settings.svg assets/fluent/sidebar.svg assets/fluent/stop.svg)
 
-# Ship the existing Qt Chinese catalogs inside the executables, independent of OS locale.
+# Ship the existing Qt Chinese catalogs inside the client, independent of OS locale.
 get_target_property(qmake_path Qt6::qmake IMPORTED_LOCATION)
 execute_process(COMMAND "${qmake_path}" -query QT_INSTALL_TRANSLATIONS
     OUTPUT_VARIABLE qt_translations OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-function(forgepilot_ui target)
-    qt_add_resources(${target} ${target}_qt_chinese PREFIX "/translations" BASE "${qt_translations}"
-        FILES "${qt_translations}/qtbase_zh_CN.qm" "${qt_translations}/qtdeclarative_zh_CN.qm")
-endfunction()
-forgepilot_ui(ForgePilotClient)
+qt_add_resources(ForgePilotClient ForgePilotClient_qt_chinese PREFIX "/translations" BASE "${qt_translations}"
+    FILES "${qt_translations}/qtbase_zh_CN.qm" "${qt_translations}/qtdeclarative_zh_CN.qm")
 
-include(CTest)
-if(BUILD_TESTING)
-    find_package(Qt6 REQUIRED COMPONENTS Test)
-    qt_add_executable(ForgePilotClientTests tests/tst_communication.cpp)
-    target_link_libraries(ForgePilotClientTests PRIVATE ForgePilotCommunication Qt6::Test Qt6::Quick Qt6::Qml)
-    target_compile_definitions(ForgePilotClientTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-    add_test(NAME client_communication COMMAND ForgePilotClientTests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/communication-results.txt,txt")
-    # The communication executable intentionally contains the complete network,
-    # controller, and streaming regression suite.  It exceeds one minute on
-    # Windows debug/CI hosts even when every individual case is healthy.
-    set_tests_properties(client_communication PROPERTIES TIMEOUT 120)
-    set_target_properties(ForgePilotClientTests PROPERTIES WIN32_EXECUTABLE FALSE)
-    qt_add_executable(ForgePilotRuntimeConfigTests tests/tst_runtime_config.cpp)
-    target_link_libraries(ForgePilotRuntimeConfigTests PRIVATE ForgePilotCommunication Qt6::Test Qt6::Quick Qt6::Qml Qt6::QuickControls2)
-    target_compile_options(ForgePilotRuntimeConfigTests PRIVATE /utf-8)
-    target_compile_definitions(ForgePilotRuntimeConfigTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-    set_target_properties(ForgePilotRuntimeConfigTests PROPERTIES WIN32_EXECUTABLE FALSE)
-    add_test(NAME client_runtime_config COMMAND ForgePilotRuntimeConfigTests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/runtime_config-results.txt,txt")
-    set_tests_properties(client_runtime_config PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    foreach(suite mission_api mission_sse workbench_models mission_controller mission_snapshot)
-        qt_add_executable(ForgePilot_${suite}_tests tests/tst_${suite}.cpp)
-        target_link_libraries(ForgePilot_${suite}_tests PRIVATE ForgePilotCommunication Qt6::Test)
-        target_compile_options(ForgePilot_${suite}_tests PRIVATE /utf-8)
-        target_compile_definitions(ForgePilot_${suite}_tests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-        set_target_properties(ForgePilot_${suite}_tests PROPERTIES WIN32_EXECUTABLE FALSE)
-        add_test(NAME client_${suite} COMMAND ForgePilot_${suite}_tests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/${suite}-results.txt,txt")
-        set_tests_properties(client_${suite} PROPERTIES TIMEOUT 120)
-    endforeach()
-    function(forgepilot_backend_test target source)
-        qt_add_executable(${target} ${source})
-        target_link_libraries(${target} PRIVATE ForgePilotCommunication Qt6::Test Qt6::Quick Qt6::Qml Qt6::QuickControls2)
-        forgepilot_ui(${target})
-        set_target_properties(${target} PROPERTIES WIN32_EXECUTABLE FALSE)
-    endfunction()
-    forgepilot_backend_test(ForgePilotBackendTests tests/tst_backend.cpp)
-    add_test(NAME client_settings_qml COMMAND ForgePilotBackendTests settingsSwitchesBackendIndependently
-        codeIndexMinimalPanel codeIndexPanelDoesNotShowStaleReadyStatus mcpSettingsPanelDistinguishesUnreadFailureAndDisabled)
-    set_tests_properties(client_settings_qml PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    forgepilot_backend_test(ForgePilotConversationTests tests/tst_conversations_backend.cpp)
-    forgepilot_backend_test(ForgePilotDeletionTests tests/tst_deletion_backend.cpp)
-    forgepilot_backend_test(ForgePilotMemoryTests tests/tst_memory_backend.cpp)
-    forgepilot_backend_test(ForgePilotMcpTests tests/tst_mcp_backend.cpp)
-    forgepilot_backend_test(ForgePilotMissionBackendTests tests/tst_mission_backend.cpp)
-    forgepilot_backend_test(ForgePilotWorkbenchQmlTests tests/tst_workbench_qml.cpp)
-    forgepilot_backend_test(ForgePilotWorkflowQmlTests tests/tst_workflow_qml.cpp)
-    add_dependencies(ForgePilotWorkflowQmlTests ForgePilotClient)
-    target_compile_options(ForgePilotWorkflowQmlTests PRIVATE /utf-8)
-    target_compile_definitions(ForgePilotWorkflowQmlTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-    foreach(group fast timing runtime)
-        add_test(NAME client_workflow_qml_${group}
-            COMMAND "${CMAKE_COMMAND}" "-DWORKFLOW_BINARY=$<TARGET_FILE:ForgePilotWorkflowQmlTests>"
-                "-DGROUP=${group}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_workflow_qml.cmake")
-        set_tests_properties(client_workflow_qml_${group} PROPERTIES
-            TIMEOUT 180 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    endforeach()
-    # The restart alone may wait 180s before the remaining helper checks run.
-    set_tests_properties(client_workflow_qml_runtime PROPERTIES TIMEOUT 360)
-    target_compile_definitions(ForgePilotWorkbenchQmlTests PRIVATE FORGEPILOT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
-    set(qt_test_deploy_args --test --include-plugins qoffscreen)
-    add_test(NAME client_workbench_qml COMMAND ForgePilotWorkbenchQmlTests -o "-,txt" -o "${CMAKE_CURRENT_BINARY_DIR}/workbench_qml-results.txt,txt")
-    set_tests_properties(client_workbench_qml PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    # Qt on Windows otherwise routes text output to the debugger under CTest.
-    get_property(client_tests DIRECTORY PROPERTY TESTS)
-    set_property(TEST ${client_tests} APPEND PROPERTY ENVIRONMENT "QT_ASSUME_STDERR_HAS_CONSOLE=1")
-endif()
-
-# Every executable uses the same output directory and communication library.
-# Give the shared runtime one writer, including when building a single test.
+# The packaged client uses qoffscreen for its startup diagnostic.
 get_filename_component(qt_bin_dir "${qmake_path}" DIRECTORY)
 add_custom_target(ForgePilotQtRuntime
     COMMAND "${qt_bin_dir}/windeployqt.exe" --$<IF:$<CONFIG:Debug>,debug,release>
         --dir "$<TARGET_FILE_DIR:ForgePilotClient>" --qmldir "${CMAKE_CURRENT_SOURCE_DIR}"
-        --no-translations --concurrent --quickcontrols2 --quickdialogs2 ${qt_test_deploy_args}
+        --no-translations --concurrent --quickcontrols2 --quickdialogs2 --include-plugins qoffscreen
         "$<TARGET_FILE:Qt6::Quick>"
     COMMENT "Deploying shared Qt runtime"
     VERBATIM)

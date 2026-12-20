@@ -4,7 +4,6 @@
 #include <QTranslator>
 #include <QFont>
 
-// Used by the product and its UI tests so built-in dialogs have the same locale/style.
 inline void configureClientUi(QGuiApplication &app)
 {
     QQuickStyle::setStyle("Fusion");

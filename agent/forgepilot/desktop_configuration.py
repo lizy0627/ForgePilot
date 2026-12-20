@@ -24,7 +24,7 @@ from .models.profiles import (
 )
 from .models.tool_call_parser import parse_arguments
 from .security import Redactor
-from .settings import checked_model_id, resolve_models, resolve_task_model
+from .settings import checked_model_id, resolve_models
 from .windows_secrets import protect_launcher_key, unprotect_launcher_key
 
 def application_root() -> Path:
@@ -366,41 +366,6 @@ def load_saved_key(config: Path) -> str:
 
 def load_embedding_key(config: Path) -> str:
     return read_configured_key(Path(config), _raw_config(Path(config)), embedding=True)
-
-
-def load_benchmark_settings(config: Path, *, review_model=None, task_model_family=None, review_model_family=None):
-    """Resolve the model-only launcher format and credentials for the benchmark child environment."""
-    if not config.is_file():
-        raise ConfigurationError("config_missing", "缺少已保存的模型配置。")
-    data = _raw_config(config)
-    endpoint = _saved_base_url(data)
-    try:
-        task = resolve_task_model(data.get("task_model"), data.get("model"))
-    except ForgePilotError:
-        raise ValueError("model_config_task") from None
-    if not task:
-        raise ValueError("model_config_task")
-    key = read_configured_key(config, data)
-    if not key:
-        raise ConfigurationError("credential_required", "已保存的密钥不存在，请重新配置。")
-
-    overrides = {"review_model": review_model, "task_model_family": task_model_family,
-                 "review_model_family": review_model_family}
-    routes = {name: value or os.environ.get("FORGEPILOT_" + name.upper()) or data.get(name)
-              for name, value in overrides.items()}
-    try:
-        review, task_family, review_family = _review_fields(routes, task)
-        # Formal benchmarks also reject two spellings of the same model ID.
-        valid = bool(review and review.casefold() != task.casefold())
-    except ValueError:
-        # CheckOnly reports presence separately from route validity.
-        review = routes["review_model"]
-        task_family = review_family = None
-        valid = False
-    return {"FORGEPILOT_BASE_URL": endpoint, "FORGEPILOT_TASK_MODEL": task,
-            "FORGEPILOT_API_KEY": key, "FORGEPILOT_REVIEW_MODEL": review or "",
-            "FORGEPILOT_TASK_MODEL_FAMILY": task_family or "",
-            "FORGEPILOT_REVIEW_MODEL_FAMILY": review_family or ""}, valid
 
 
 def _revision(config, data):

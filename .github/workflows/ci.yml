@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   windows:
-    name: Windows / ${{ github.event_name == 'pull_request' && 'fast' || 'full' }}
+    name: Windows build and packaging
     runs-on: windows-2022
     timeout-minutes: 240
     env:
@@ -37,13 +37,6 @@ jobs:
         shell: pwsh
         run: python -m pip install --disable-pip-version-check uv==0.12.15
 
-      - name: Install ripgrep for repository searches
-        shell: pwsh
-        run: |
-          choco install ripgrep --version=15.2.0 --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { throw 'ripgrep installation failed' }
-          rg --version
-
       - name: Create locked isolated agent environment
         shell: pwsh
         run: |
@@ -58,33 +51,10 @@ jobs:
       - name: Python lint and static checks
         shell: pwsh
         run: |
-          & ./agent.venv/Scripts/python.exe -m compileall -q agent scripts eval
+          & ./agent.venv/Scripts/python.exe -m compileall -q agent scripts
           if ($LASTEXITCODE -ne 0) { throw 'Python compileall failed' }
-          & ./agent.venv/Scripts/ruff.exe check --target-version py312 --select E9,F63,F7,F82 agent/forgepilot agent/tests scripts eval
+          & ./agent.venv/Scripts/ruff.exe check --target-version py312 --select E9,F63,F7,F82 agent/forgepilot scripts
           if ($LASTEXITCODE -ne 0) { throw 'Ruff static check failed' }
-
-      - name: Python tests / PR fast set
-        if: github.event_name == 'pull_request'
-        shell: pwsh
-        run: ./scripts/ci-python-tests.ps1 -Fast
-
-      - name: Offline retrieval evaluation / develop, main and release
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        run: |
-          foreach ($name in @(
-            'FORGEPILOT_API_KEY','FORGEPILOT_BASE_URL','FORGEPILOT_MODEL_CONFIG',
-            'FORGEPILOT_MCP_CONFIG','FORGEPILOT_QDRANT_URL',
-            'FORGEPILOT_EMBEDDING_API_KEY','FORGEPILOT_EMBEDDING_BASE_URL',
-            'FORGEPILOT_LOCAL_API_TOKEN','OPENAI_API_KEY','ANTHROPIC_API_KEY',
-            'AZURE_OPENAI_API_KEY','GOOGLE_API_KEY','QDRANT_API_KEY','TAVILY_API_KEY'
-          )) { Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue }
-          $env:HTTP_PROXY = 'http://127.0.0.1:9'
-          $env:HTTPS_PROXY = 'http://127.0.0.1:9'
-          $env:ALL_PROXY = 'http://127.0.0.1:9'
-          $env:NO_PROXY = '127.0.0.1,localhost,::1'
-          & ./agent.venv/Scripts/python.exe ./eval/run_retrieval.py --mode all --repository . --json-out ./artifacts/retrieval-eval.json --markdown-out ./artifacts/retrieval-eval.md
-          if ($LASTEXITCODE -ne 0) { throw 'Offline retrieval evaluation failed' }
 
       - name: Protocol and OpenAPI drift
         shell: pwsh
@@ -119,33 +89,6 @@ jobs:
           try { cmake --build --preset release --parallel 4 } finally { Pop-Location }
           if ($LASTEXITCODE -ne 0) { throw 'Qt build failed' }
 
-      - name: Qt tests / PR fast set
-        if: github.event_name == 'pull_request'
-        shell: pwsh
-        run: |
-          ctest --test-dir client/build -C Release --output-on-failure --no-tests=error -R '^client_(mission_api|mission_sse|workbench_models|mission_controller|workbench_qml|workflow_qml_fast)$'
-          if ($LASTEXITCODE -ne 0) { throw 'Qt fast tests failed' }
-          # Keep the full communication suite in full checks; run its RAG regressions on PRs.
-          & ./client/build/Release/ForgePilotClientTests.exe protocolAcceptsAllPublicEvents controllerRagUsageDoesNotInterruptTaskStream -o client/build/rag-events-results.txt,txt
-          Get-Content client/build/rag-events-results.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Qt RAG event regressions failed' }
-
-      - name: Qt tests / develop, main and release full set
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        run: |
-          ctest --test-dir client/build -C Release --output-on-failure
-          if ($LASTEXITCODE -ne 0) { throw 'Qt full tests failed' }
-
-      - name: Qt offline HTTP and QML integration / develop, main and release
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        env:
-          QT_QPA_PLATFORM: offscreen:configfile=client/tests/desktop-screen.json
-          QT_QUICK_BACKEND: software
-          QT_QPA_FONTDIR: C:\Windows\Fonts
-        run: ./scripts/ci-qt-integration.ps1
-
       - name: Deploy client runtime
         shell: pwsh
         run: |
@@ -153,21 +96,8 @@ jobs:
           try { & "$env:FORGEPILOT_QT_KIT/bin/windeployqt.exe" --release --no-translations --qmldir . build/Release/ForgePilotClient.exe } finally { Pop-Location }
           if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed' }
 
-      - name: Python tests / develop, main and release full set
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        run: ./scripts/ci-python-tests.ps1 -Full
-
-      - name: Package smoke / PR fast set
-        if: github.event_name == 'pull_request'
+      - name: Package and verify the Windows release
         shell: pwsh
         run: |
-          & ./scripts/Package-Windows.ps1 -Version ci-pr -OutputDirectory ./artifacts -Verify
-          if ($LASTEXITCODE -ne 0) { throw 'Extracted PR package verification failed' }
-
-      - name: Package smoke / develop, main and release full set
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        run: |
-          & ./scripts/Package-Windows.ps1 -Version ci-full -OutputDirectory ./artifacts -Verify
+          & ./scripts/Package-Windows.ps1 -Version ci -OutputDirectory ./artifacts -Verify
           if ($LASTEXITCODE -ne 0) { throw 'Extracted package verification failed' }

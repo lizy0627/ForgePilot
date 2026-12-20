@@ -2,7 +2,6 @@
 set "FORGEPILOT_ENV_MODE=%~1"
 if not defined FORGEPILOT_ENV_MODE set "FORGEPILOT_ENV_MODE=all"
 set "FORGEPILOT_ENV_ERROR=0"
-set "FORGEPILOT_CTEST="
 
 if exist "%~dp0local-env.cmd" (
     call "%~dp0local-env.cmd"
@@ -18,7 +17,6 @@ if exist "%~dp0local-env.cmd" (
 
 if /i "%FORGEPILOT_ENV_MODE%"=="runtime" goto check_python
 if /i "%FORGEPILOT_ENV_MODE%"=="build" goto check_build
-if /i "%FORGEPILOT_ENV_MODE%"=="client-test" goto check_client_test
 if /i not "%FORGEPILOT_ENV_MODE%"=="all" (
     echo ERROR: Unknown environment check mode.
     exit /b 2
@@ -75,33 +73,6 @@ if /i "%FORGEPILOT_ENV_MODE%"=="build" (
     echo ForgePilot client build check passed. MSVC, Qt, and CMake are available.
     exit /b 0
 )
-if /i "%FORGEPILOT_ENV_MODE%"=="all" goto check_uv
-
-:check_client_test
-if not defined FORGEPILOT_QT_KIT (
-    echo ERROR: Required variable FORGEPILOT_QT_KIT is not set in scripts\local-env.cmd.
-    set "FORGEPILOT_ENV_ERROR=1"
-) else if not exist "%FORGEPILOT_QT_KIT%\bin\" (
-    echo ERROR: Required Qt runtime directory was not found under FORGEPILOT_QT_KIT.
-    set "FORGEPILOT_ENV_ERROR=1"
-)
-if not defined FORGEPILOT_CMAKE (
-    echo ERROR: Required variable FORGEPILOT_CMAKE is not set in scripts\local-env.cmd.
-    set "FORGEPILOT_ENV_ERROR=1"
-) else if not exist "%FORGEPILOT_CMAKE%" (
-    echo ERROR: Required executable FORGEPILOT_CMAKE does not exist.
-    set "FORGEPILOT_ENV_ERROR=1"
-)
-if defined FORGEPILOT_CMAKE if exist "%FORGEPILOT_CMAKE%" for %%I in ("%FORGEPILOT_CMAKE%") do set "FORGEPILOT_CTEST=%%~dpIctest.exe"
-if defined FORGEPILOT_CTEST if not exist "%FORGEPILOT_CTEST%" (
-    echo ERROR: Required CTest executable was not found next to FORGEPILOT_CMAKE.
-    set "FORGEPILOT_ENV_ERROR=1"
-)
-if not "%FORGEPILOT_ENV_ERROR%"=="0" goto failed
-echo ForgePilot client test check passed. Qt and CTest are available.
-exit /b 0
-
-:check_uv
 if not defined FORGEPILOT_UV (
     echo ERROR: Required variable FORGEPILOT_UV is not set in scripts\local-env.cmd.
     set "FORGEPILOT_ENV_ERROR=1"

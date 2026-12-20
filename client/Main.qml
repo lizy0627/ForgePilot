@@ -21,7 +21,6 @@ ApplicationWindow {
     property bool showRuntimeConfiguration: false
     property bool configurationPrompted: false
     property bool reduceMotion: false
-    property bool developmentTest: false
     property bool detailsExpanded: false
     property bool sidebarExpanded: true
     property bool agentMode: false
@@ -278,7 +277,6 @@ ApplicationWindow {
             }
             ColumnLayout {
                 Layout.fillWidth: true; Layout.fillHeight: false; Layout.leftMargin: Theme.spaceLg; Layout.rightMargin: Theme.spaceLg; spacing: Theme.spaceSm
-                Label { visible: developmentTest; text: "开发测试 · 离线模型"; color: Theme.warning; font.pixelSize: Theme.fontSizeSm }
                 RowLayout {
                     visible: !!window.conversations.error; Layout.fillWidth: true
                     Label { text: window.conversations.error; color: Theme.danger; textFormat: Text.PlainText; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight }

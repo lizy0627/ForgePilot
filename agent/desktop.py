@@ -779,9 +779,6 @@ def run_project():
 def main():
     if len(sys.argv) == 1:
         return run_project()
-    if sys.argv[1:] == ['benchmark-check']:
-        from forgepilot.benchmark_launcher import run_saved_benchmark
-        return run_saved_benchmark()
     if sys.argv[1] == 'database-copy':
         from forgepilot.database_copy import copy_database
         parser = argparse.ArgumentParser(description="Copy a database into a new rollback directory.")
