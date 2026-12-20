@@ -14,11 +14,18 @@ ColumnLayout {
     spacing: Theme.spaceXs
     RowLayout {
         Layout.fillWidth: true
-        Label { text: block.heading; Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere; color: Theme.secondary; font.weight: Font.DemiBold; textFormat: Text.PlainText }
+        Label {
+            text: block.heading; Layout.fillWidth: true; Layout.minimumWidth: 0
+            wrapMode: Text.WrapAnywhere; color: Theme.muted; font.pixelSize: Theme.fontSizeSm
+            font.weight: Font.DemiBold; textFormat: Text.PlainText
+        }
         Controls.ActionButton {
-            text: "复制"; flat: true; icon.source: Theme.icon("copy"); enabled: !!block.value
-            Accessible.name: "复制" + block.heading
-            onClicked: { readableText.selectAll(); readableText.copy(); readableText.deselect() }
+            text: copied.running ? "已复制" : "复制"; flat: true; enabled: !!block.value
+            icon.source: Theme.icon(copied.running ? "check" : "copy")
+            font.pixelSize: Theme.fontSizeSm; Layout.preferredHeight: 30; Layout.preferredWidth: 84
+            Accessible.name: text + block.heading
+            Timer { id: copied; interval: 1400 }
+            onClicked: { readableText.selectAll(); readableText.copy(); readableText.deselect(); copied.restart() }
         }
     }
     Controls.AppScrollView {
@@ -33,8 +40,11 @@ ColumnLayout {
             text: block.value; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText
             wrapMode: TextEdit.WrapAnywhere; font.family: block.monospace ? Theme.fontMono : Theme.fontFamily
             font.pixelSize: Theme.fontSizeMd
+            onTextChanged: copied.stop()
             leftPadding: block.monospace ? Theme.spaceMd : Theme.spaceXs
             rightPadding: leftPadding
+            topPadding: block.monospace ? Theme.spaceSm : Theme.spaceXs
+            bottomPadding: topPadding
             background: Rectangle {
                 radius: Theme.radiusSm
                 color: block.monospace ? Theme.input : Theme.transparent

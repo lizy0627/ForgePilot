@@ -87,7 +87,7 @@ Item {
     }
     function stageColor(status) {
         if (status === "needs_repair" || status === "awaiting_human" || status === "interrupted") return Theme.warning
-        if (status === "succeeded") return Theme.secondary
+        if (status === "succeeded") return Theme.success
         if (status === "pending" || status === "ready" || status === "skipped" || status === "cancelled") return Theme.muted
         return W.color(status)
     }
@@ -125,7 +125,7 @@ Item {
                             x1 += root.tileWidth / 2; y1 += root.stageHeight(i)
                             x2 += root.tileWidth / 2
                         }
-                        ctx.strokeStyle = root.stages[i].status === "succeeded" ? Theme.accentBorder : Theme.border
+                        ctx.strokeStyle = root.stages[i].status === "succeeded" ? Theme.accentBorder : Theme.controlEdge
                         ctx.fillStyle = ctx.strokeStyle
                         ctx.beginPath(); ctx.moveTo(x1, y1)
                         if (!sameRow && x1 !== x2) {
@@ -175,17 +175,15 @@ Item {
                     }
                     x: root.stageX(index); y: root.stageY(index)
                     width: root.tileWidth; height: root.stageHeight(index)
-                    radius: Theme.radiusMd
-                    color: modelData.status === "running" ? Theme.accentSubtle : selected ? Theme.raised : Theme.panel
-                    border.width: 1
-                    border.color: modelData.status === "awaiting_human" ? Theme.warning
-                        : modelData.status === "running" ? Theme.accentBorder : selected ? Theme.controlEdge : Theme.border
+                    radius: Theme.radiusLg
+                    color: modelData.status === "running" && !expanded ? Theme.accentSubtle : Theme.panel
+                    border.width: selected ? 2 : 1
+                    border.color: selected ? Theme.accent : modelData.status === "awaiting_human" ? Theme.warning
+                        : modelData.status === "running" ? Theme.accentBorder : Theme.border
                     Rectangle {
-                        anchors.left: parent.left; anchors.top: parent.top
-                        anchors.leftMargin: Theme.spaceSm; anchors.topMargin: Theme.spaceSm
-                        width: 3; height: root.headerHeight - 2 * Theme.spaceSm
-                        radius: 1.5; visible: tile.selected
-                        color: Theme.accent
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.margins: Theme.spaceMd; y: root.headerHeight - 2
+                        height: 1; color: tile.selected ? Theme.accentBorder : Theme.hairline
                     }
                     Controls.ActionButton {
                         id: stageButton
@@ -194,44 +192,37 @@ Item {
                         property bool expanded: tile.expanded
                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                         anchors.margins: 4
-                        height: root.headerHeight - 4
+                        height: root.headerHeight - 8
                         flat: true
                         horizontalPadding: 10
                         enabled: tile.modelData.nodes.length > 0
                         Accessible.selected: tile.selected
-                        Accessible.name: tile.modelData.title + "，" + (tile.modelData.summary || W.label(tile.modelData.status)) + "，查看步骤详情"
+                        Accessible.name: "阶段 " + (tile.index + 1) + "，" + tile.modelData.title + "，" + (tile.modelData.summary || W.label(tile.modelData.status)) + "，查看步骤详情"
                         onActiveFocusChanged: if (activeFocus) root.revealStage(tile.modelData.id)
                         onClicked: root.nodeSelected(tile.modelData.currentNodeId || tile.modelData.nodes[0].nodeId)
                         ToolTip.visible: hovered && !!tile.modelData.summary
                         ToolTip.delay: 650
                         ToolTip.text: tile.modelData.summary
                         contentItem: RowLayout {
-                            spacing: 6
-                            Label {
-                                Layout.fillWidth: true
-                                text: tile.modelData.title
-                                font.pixelSize: Theme.fontSizeLg
-                                font.weight: Font.DemiBold
-                                color: stageButton.enabled ? Theme.text : Theme.disabledText
-                                elide: Text.ElideRight
-                            }
+                            spacing: Theme.spaceSm
                             Rectangle {
-                                readonly property bool complete: tile.modelData.status === "succeeded"
-                                implicitWidth: complete ? 13 : 7
-                                implicitHeight: implicitWidth
-                                radius: width / 2
-                                color: complete ? Theme.muted : tile.modelData.status === "pending" || tile.modelData.status === "ready" ? Theme.transparent : tile.statusColor
-                                border.color: complete ? Theme.muted : tile.statusColor
-                                Image {
+                                implicitWidth: 28; implicitHeight: 26; radius: Theme.radiusSm
+                                color: tile.selected ? Theme.accentFill : Theme.raised
+                                Label {
                                     anchors.centerIn: parent
-                                    width: 12; height: width
-                                    visible: parent.complete
-                                    source: Theme.icon("check")
+                                    text: ("0" + (tile.index + 1)).slice(-2)
+                                    color: tile.selected ? Theme.onAccent : Theme.secondary
+                                    font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeMd
+                                    font.weight: Font.DemiBold
                                 }
                             }
                             Label {
-                                text: tile.statusLabel
-                                color: tile.statusColor; font.pixelSize: Theme.fontSizeXs
+                                Layout.fillWidth: true; Layout.minimumWidth: 0
+                                text: tile.modelData.title
+                                font.pixelSize: tile.width < 192 ? Theme.fontSizeMd : Theme.fontSizeLg
+                                font.weight: Font.DemiBold
+                                color: stageButton.enabled ? Theme.text : Theme.disabledText
+                                elide: Text.ElideRight
                             }
                         }
                     }
@@ -240,6 +231,7 @@ Item {
                         objectName: "workflowStageExpand"
                         property string stageId: tile.modelData.id
                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: stageButton.bottom
+                        anchors.topMargin: 4
                         anchors.leftMargin: 4; anchors.rightMargin: 4
                         height: root.toggleHeight; flat: true; horizontalPadding: 10
                         enabled: tile.modelData.nodes.length > 0
@@ -250,8 +242,32 @@ Item {
                         onActiveFocusChanged: if (activeFocus) root.revealStage(tile.modelData.id)
                         onClicked: root.toggleStage(tile.modelData.id)
                         contentItem: RowLayout {
-                            Label { text: expandButton.text; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: Theme.fontSizeSm }
-                            Image { source: Theme.icon("chevron-right"); sourceSize.width: 16; sourceSize.height: 16; rotation: tile.expanded ? 90 : 0; opacity: expandButton.enabled ? 0.9 : 0.4 }
+                            spacing: Theme.spaceXs
+                            Controls.Glyph {
+                                visible: tile.modelData.status === "succeeded"
+                                name: "check"; tint: tile.statusColor; size: 14
+                            }
+                            Rectangle {
+                                visible: tile.modelData.status !== "succeeded"
+                                implicitWidth: 7; implicitHeight: 7; radius: 4
+                                color: tile.modelData.status === "pending" || tile.modelData.status === "ready" ? Theme.transparent : tile.statusColor
+                                border.color: tile.statusColor
+                            }
+                            Label {
+                                text: tile.statusLabel
+                                color: tile.statusColor; font.pixelSize: Theme.fontSizeSm
+                                Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
+                            }
+                            Label { text: expandButton.text; color: Theme.secondary; font.pixelSize: Theme.fontSizeSm }
+                            Controls.Glyph {
+                                name: "chevron-right"; size: 14
+                                tint: tile.expanded ? Theme.accent : Theme.muted
+                                rotation: tile.expanded ? 90 : 0
+                                Behavior on rotation {
+                                    enabled: Theme.motionEnabled(root.Window.window)
+                                    NumberAnimation { duration: Theme.fast; easing.type: Easing.OutCubic }
+                                }
+                            }
                         }
                     }
                     ListView {
@@ -274,10 +290,12 @@ Item {
                             Accessible.name: Flow.nodeTitle(modelData) + "，" + visual.label + "，查看详情"
                             onActiveFocusChanged: if (activeFocus) root.revealNode(nodeId)
                             onClicked: root.nodeSelected(nodeId)
+                            ToolTip.visible: hovered && nodeTitle.truncated
+                            ToolTip.text: Accessible.name
                             contentItem: Column {
                                 spacing: 2
-                                Label { text: Flow.nodeTitle(nodeButton.modelData); width: parent.width; elide: Text.ElideRight; color: Theme.text; font.pixelSize: Theme.fontSizeSm }
-                                Label { text: nodeButton.visual.label; color: root.stageColor(nodeButton.visual.status); font.pixelSize: Theme.fontSizeXs }
+                                Label { id: nodeTitle; text: Flow.nodeTitle(nodeButton.modelData); width: parent.width; elide: Text.ElideRight; color: Theme.text; font.pixelSize: Theme.fontSizeSm }
+                                Label { text: nodeButton.visual.label; width: parent.width; elide: Text.ElideRight; color: root.stageColor(nodeButton.visual.status); font.pixelSize: Theme.fontSizeXs }
                             }
                         }
                     }

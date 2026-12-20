@@ -2618,6 +2618,12 @@ print(json.dumps(result))
         QVERIFY(ui.capture("workflow-code-changes-wide"));
         QTRY_VERIFY(cell(1, true) && cell(1, true)->property("jumpTarget").toBool());
         QVERIFY(!ui.find("changeReaderPrevious")->isEnabled());
+        QTest::keyClick(ui.window, Qt::Key_F7);
+        QTRY_VERIFY(cell(5, false) && cell(5, false)->property("jumpTarget").toBool());
+        QVERIFY(!ui.find("changeReaderNext")->isEnabled());
+        QTest::keyClick(ui.window, Qt::Key_F7, Qt::ShiftModifier);
+        QTRY_VERIFY(cell(1, true) && cell(1, true)->property("jumpTarget").toBool());
+        QVERIFY(!ui.find("changeReaderPrevious")->isEnabled());
         QVERIFY(ui.click("changeReaderNext"));
         QVERIFY(cell(5, false) && cell(5, false)->property("jumpTarget").toBool());
         QVERIFY(!ui.find("changeReaderNext")->isEnabled());

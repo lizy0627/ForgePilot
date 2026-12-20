@@ -67,6 +67,11 @@ Controls.Panel {
     Label { visible: !!root.bundle.rollback; text: "回退：" + (root.bundle.rollback || ""); Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText }
     Controls.LongText { objectName: "missionDeliveryBundleDetails"; visible: !!root.artifact.artifactId
         Layout.fillWidth: true; title: "交付包全文"; text: root.bundleDetails; maximumHeight: 220 }
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.hairline }
+    Label {
+        text: "交付方式"; color: Theme.secondary
+        font.pixelSize: Theme.fontSizeSm; font.weight: Font.DemiBold
+    }
     Controls.AppComboBox { id: mode; objectName: "missionDeliveryMode"; Layout.fillWidth: true; enabled: !root.mission.delivery.busy && !root.preview.token
         model: ["生成补丁", "生成归档", "保留分支", "压缩合并到目标分支", "放弃隔离工作区", "核验中断的合并"]
         Accessible.name: "交付方式"
@@ -76,7 +81,16 @@ Controls.Panel {
             restoreMode: Binding.RestoreNone
         }
     }
-    Controls.AppTextField { id: target; objectName: "missionDeliveryTarget"; visible: !root.recovering; Layout.fillWidth: true; enabled: !root.mission.delivery.busy && !root.preview.token; placeholderText: "目标分支（留空使用默认；仅合并时必填）"
+    Label {
+        visible: !root.recovering
+        text: root.modes[mode.currentIndex] === "squash" ? "目标分支 · 必填" : "目标分支"
+        color: Theme.secondary; font.pixelSize: Theme.fontSizeSm; font.weight: Font.DemiBold
+    }
+    Controls.AppTextField {
+        id: target; objectName: "missionDeliveryTarget"; visible: !root.recovering
+        Layout.fillWidth: true; enabled: !root.mission.delivery.busy && !root.preview.token
+        Accessible.name: "目标分支"
+        placeholderText: root.modes[mode.currentIndex] === "squash" ? "输入需更新的目标分支" : "留空使用默认分支"
         Binding on text {
             when: !!root.mission.delivery.previewMode
             value: root.mission.delivery.previewTarget
@@ -86,6 +100,7 @@ Controls.Panel {
     Controls.ActionButton {
         objectName: "missionDeliveryPreviewButton"; Layout.fillWidth: true; highlighted: !root.preview.token && !abandoning
         readonly property bool abandoning: root.modes[mode.currentIndex] === "abandon"
+        danger: abandoning
         text: root.recovering ? "核验目标分支现状" : abandoning && root.mission.delivery.abandonBlockReason ? root.mission.delivery.abandonBlockReason : "预览交付操作"
         enabled: root.mission.delivery.canPreview && (abandoning ? !root.mission.delivery.abandonBlockReason
                  : root.mission.delivery.candidateValidated)
@@ -95,7 +110,14 @@ Controls.Panel {
         Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; maximumLineCount: 5; elide: Text.ElideRight; textFormat: Text.PlainText }
     Controls.LongText { objectName: "missionDeliveryPreviewDetails"; visible: !!root.preview.token
         Layout.fillWidth: true; title: "完整交付预览"; text: root.previewDetails; maximumHeight: 220 }
-    Label { objectName: "missionDeliveryWarning"; visible: !!root.preview.token; text: root.preview.outcome === "manual_inspection" ? root.preview.reason
+    Label {
+        id: warning
+        padding: Theme.spaceMd
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: Qt.rgba(warning.color.r, warning.color.g, warning.color.b, 0.09)
+        }
+        objectName: "missionDeliveryWarning"; visible: !!root.preview.token; text: root.preview.outcome === "manual_inspection" ? root.preview.reason
         : root.recovering ? "确认后仅登记当前结果。"
         : root.mission.delivery.previewMode === "abandon" ? "危险：将丢弃任务的隔离工作区；其中未交付的改动将无法从该工作区恢复。"
         : root.mission.delivery.previewMode === "squash" ? "危险：将在目标分支 " + (root.preview.target_branch || root.mission.delivery.previewTarget) + " 创建合并提交，并改变该分支引用。"
@@ -134,7 +156,7 @@ Controls.Panel {
                 }
             }
             Controls.ActionButton {
-                text: "复制详情"; flat: true
+                text: "复制详情"; flat: true; icon.source: Theme.icon("copy")
                 onClicked: { confirmText.selectAll(); confirmText.copy(); confirmText.deselect() }
             }
         }

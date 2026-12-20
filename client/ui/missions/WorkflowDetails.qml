@@ -160,18 +160,30 @@ Item {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: Theme.panel }
+    Rectangle {
+        anchors.fill: parent; color: Theme.sidebar
+        Rectangle { width: 1; height: parent.height; color: Theme.hairline }
+    }
     ColumnLayout {
         anchors.fill: parent; anchors.margins: Theme.spaceLg; spacing: Theme.spaceMd
         RowLayout {
-            Layout.fillWidth: true
+            Layout.fillWidth: true; spacing: Theme.spaceSm
+            Controls.Glyph { name: "flow"; tint: Theme.accent; size: 20 }
             Label {
                 objectName: "workflowDetailsTitle"
                 text: root.nodeId ? Flow.nodeTitle(root.node) : "节点详情"
                 color: Theme.text; font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold
                 textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true; Layout.minimumWidth: 0
             }
-            Controls.ActionButton { id: closeButton; objectName: "workflowDetailsClose"; text: root.compact ? "返回流程图" : "关闭"; flat: true; Accessible.name: "关闭节点详情，返回流程图"; onClicked: root.closeRequested() }
+            Controls.ActionButton {
+                id: closeButton; objectName: "workflowDetailsClose"
+                text: root.compact ? "返回流程图" : "关闭"; flat: true
+                display: root.compact ? AbstractButton.TextOnly : AbstractButton.IconOnly
+                icon.source: Theme.icon("dismiss")
+                ToolTip.visible: hovered; ToolTip.text: "返回流程图  ·  Esc"
+                Accessible.name: "关闭节点详情，返回流程图"
+                onClicked: root.closeRequested()
+            }
         }
         Controls.AppScrollView {
             id: detailsScroll
@@ -180,14 +192,21 @@ Item {
             clip: true; contentWidth: availableWidth
             ColumnLayout {
                 width: detailsScroll.availableWidth; spacing: Theme.spaceMd
-                Label {
-                    visible: !!root.nodeId
-                    text: (root.mission.delivery.hasRevisedCandidate ? "原执行记录 · " : "") + root.visual.label
-                        + (root.node.status === "awaiting_human" && !root.mission.delivery.hasRevisedCandidate
-                           ? " · 等待你处理" : root.node.agentId ? " · " + root.node.agentId : "")
-                        + (root.node.attempt ? " · 第 " + root.node.attempt + " 次尝试" : " · 尚未执行")
-                    color: root.visual.needsRepair ? Theme.warning : W.color(root.status); font.weight: Font.DemiBold
-                    Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                RowLayout {
+                    visible: !!root.nodeId; Layout.fillWidth: true; spacing: Theme.spaceSm
+                    Controls.StatusBadge {
+                        text: root.visual.label; textFormat: Text.PlainText
+                        color: root.visual.needsRepair ? Theme.warning : W.color(root.status)
+                        Layout.maximumWidth: 140; wrapMode: Text.WrapAnywhere
+                    }
+                    Label {
+                        text: (root.mission.delivery.hasRevisedCandidate ? "原执行记录 · " : "")
+                            + (root.node.status === "awaiting_human" && !root.mission.delivery.hasRevisedCandidate
+                               ? "等待你处理 · " : root.node.agentId ? root.node.agentId + " · " : "")
+                            + (root.node.attempt ? "第 " + root.node.attempt + " 次尝试" : "尚未执行")
+                        color: Theme.secondary; font.pixelSize: Theme.fontSizeSm
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
+                    }
                 }
                 ReadableBlock {
                     Layout.fillWidth: true; visible: !!root.nodeId
@@ -537,6 +556,7 @@ Item {
                 }
                 Controls.ActionButton {
                     objectName: "workflowRetryNode"; text: "重试此节点"; visible: root.hasAction("retry")
+                    icon.source: Theme.icon("refresh")
                     enabled: root.mission.synchronized && !root.mission.busy; onClicked: root.mission.retry(root.nodeId)
                 }
                 Controls.LongText {

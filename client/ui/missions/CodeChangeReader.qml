@@ -66,6 +66,10 @@ Rectangle {
         if (!view) return
         let delta = 0
         switch (event.key) {
+        case Qt.Key_F7:
+            if (!full || (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.ShiftModifier)) return
+            jump(changeIndex + (event.modifiers === Qt.ShiftModifier ? -1 : 1))
+            break
         case Qt.Key_Home: view.positionViewAtBeginning(); break
         case Qt.Key_End: view.positionViewAtEnd(); break
         case Qt.Key_Up: delta = -23; break
@@ -91,23 +95,30 @@ Rectangle {
         required property real offset
         function columnAt(x) { return source.positionAt(x + offset) }
         readonly property string marker: !changed ? "" : oldSide ? "−" : "+"
-        color: changed ? (oldSide ? Theme.dangerFill : Theme.accentSubtle) : Theme.input
+        readonly property color diffColor: oldSide ? Theme.danger : Theme.success
+        color: changed ? (oldSide ? Theme.dangerFill : Theme.successFill) : Theme.input
         clip: true
         Rectangle {
+            width: root.gutter - 5; height: parent.height
+            color: cell.changed ? cell.diffColor : Theme.panel
+            opacity: cell.changed ? (cell.jumpTarget ? 0.2 : 0.08) : 0.72
+        }
+        Rectangle {
             visible: cell.jumpTarget && cell.changed
-            width: 2; height: parent.height
-            color: cell.oldSide ? Theme.danger : Theme.success
+            width: 3; height: parent.height
+            color: cell.diffColor
         }
         Text {
             width: root.numberWidth - 3; height: parent.height
             text: cell.lineNumber > 0 ? String(cell.lineNumber) : ""
             horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
-            color: Theme.muted; font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeSm
+            color: cell.changed ? Theme.text : Theme.muted
+            font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeSm
         }
         Text {
             x: root.numberWidth; width: 19; height: parent.height; text: cell.marker
             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-            color: cell.oldSide ? Theme.danger : Theme.success
+            color: cell.diffColor
             font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeMd
         }
         Item {
@@ -163,6 +174,9 @@ Rectangle {
         required property string decision
         property bool allFiles: false
         property string pressedVersion: ""
+        icon.source: decision === "keep" ? Theme.icon("check") : ""
+        font.pixelSize: Theme.fontSizeSm
+        horizontalPadding: Theme.spaceMd
         // A write can refresh the selection between pointer press and release.
         onPressed: pressedVersion = root.review.decisionVersion(allFiles)
         onCanceled: pressedVersion = ""
@@ -189,8 +203,10 @@ Rectangle {
             Controls.ActionButton {
                 objectName: "changeReaderBack"
                 text: "返回"; flat: true; Accessible.name: "返回工作台"
+                ToolTip.visible: hovered; ToolTip.text: "返回工作台  ·  Esc"
                 onClicked: root.closed()
             }
+            Rectangle { implicitWidth: 1; implicitHeight: 20; color: Theme.border }
             Label {
                 text: "代码变更"; color: Theme.text
                 font.pixelSize: Theme.fontSizeLg; font.weight: Font.DemiBold
@@ -210,7 +226,7 @@ Rectangle {
             Controls.ActionButton {
                 objectName: "changeReaderFeedbackHistory"
                 visible: root.taskScope && root.review.feedbackHistory.length > 0
-                text: "修改记录"; flat: true
+                text: "修改记录"; flat: true; icon.source: Theme.icon("history")
                 onClicked: feedback.showHistory()
             }
             Controls.ActionButton {
@@ -226,9 +242,9 @@ Rectangle {
         }
         Flow {
             visible: root.taskScope && (root.review.files.length > 0 || root.review.undoPending)
-            Layout.fillWidth: true; Layout.leftMargin: Theme.spaceSm; Layout.rightMargin: Theme.spaceSm
+            Layout.fillWidth: true; Layout.leftMargin: Theme.spaceLg; Layout.rightMargin: Theme.spaceLg
             Layout.bottomMargin: Theme.spaceSm
-            spacing: Theme.spaceXs
+            spacing: Theme.spaceSm
             DecisionButton {
                 objectName: "changeReaderKeepFile"; text: "保留此文件"
                 decision: "keep"
@@ -240,6 +256,7 @@ Rectangle {
                 decision: "undo"
                 enabled: root.review.canUndo && root.hasSelection && !root.review.undoPending && !root.mission.busy
             }
+            Rectangle { width: 1; height: Theme.controlHeight; color: Theme.border }
             DecisionButton {
                 objectName: "changeReaderKeepAll"; text: "全部保留"
                 decision: "keep"; allFiles: true
@@ -254,6 +271,7 @@ Rectangle {
             Controls.ActionButton {
                 objectName: "changeReaderRevise"
                 text: "让 Agent 修改这里"
+                icon.source: Theme.icon("edit"); font.pixelSize: Theme.fontSizeSm
                 highlighted: enabled
                 enabled: !!selection.code && !root.review.revising
                 onClicked: feedback.edit(selection.first, selection.last, selection.code)
@@ -301,7 +319,7 @@ Rectangle {
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: Theme.spaceSm; spacing: Theme.spaceXs
                     Label {
-                        text: "变更文件"; color: Theme.secondary; font.weight: Font.DemiBold
+                        text: "变更文件"; color: Theme.secondary; font.weight: Font.DemiBold; font.pixelSize: Theme.fontSizeSm
                         padding: Theme.spaceSm
                     }
                     ListView {
@@ -333,20 +351,27 @@ Rectangle {
                             objectName: "changeReaderFile"
                             width: files.width; height: Theme.controlHeight
                             checked: path === root.review.path
-                            Accessible.name: path
+                            Accessible.name: (kind === "added" ? "新增 " : kind === "deleted" ? "删除 " : "修改 ") + path
+                                + (root.taskScope && kept ? "，已保留" : "")
                             ToolTip.visible: hovered && name.truncated
                             ToolTip.text: path
                             contentItem: RowLayout {
                                 spacing: Theme.spaceSm
-                                Label {
-                                    text: file.kind === "added" ? "+" : file.kind === "deleted" ? "−" : "M"
-                                    font.family: Theme.fontMono; font.weight: Font.DemiBold
-                                    color: text === "+" ? Theme.success : text === "−" ? Theme.danger : Theme.warning
+                                Rectangle {
+                                    implicitWidth: 20; implicitHeight: 20; radius: Theme.spaceXs
+                                    color: file.kind === "added" ? Theme.successFill : file.kind === "deleted" ? Theme.dangerFill : Theme.raised
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: file.kind === "added" ? "+" : file.kind === "deleted" ? "−" : "M"
+                                        font.family: Theme.fontMono; font.weight: Font.DemiBold
+                                        color: text === "+" ? Theme.success : text === "−" ? Theme.danger : Theme.warning
+                                    }
                                 }
                                 Label {
                                     id: name
                                     text: file.path; textFormat: Text.PlainText; elide: Text.ElideMiddle
-                                    Layout.fillWidth: true; Layout.minimumWidth: 0; color: Theme.text
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                                    color: file.checked ? Theme.text : Theme.secondary
                                 }
                                 Label {
                                     visible: root.taskScope && file.kept
@@ -373,9 +398,11 @@ Rectangle {
                 anchors.leftMargin: root.filesVisible && !root.compact ? sidebar.width : 0
                 spacing: 0
                 RowLayout {
-                    Layout.fillWidth: true; Layout.margins: Theme.spaceSm; spacing: Theme.spaceXs
+                    Layout.fillWidth: true; Layout.margins: Theme.spaceSm; spacing: Theme.spaceSm
+                    Controls.Glyph { name: "document"; tint: Theme.muted; size: 18 }
                     Label {
                         text: root.review.path || "文件"; textFormat: Text.PlainText; color: Theme.text
+                        font.family: Theme.fontMono
                         Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideMiddle
                         ToolTip.text: text; ToolTip.visible: truncated && pathHover.hovered
                         HoverHandler { id: pathHover }
@@ -392,11 +419,13 @@ Rectangle {
                     Controls.ActionButton {
                         objectName: "changeReaderPrevious"
                         text: root.width < 520 ? "↑" : "上一处"; Accessible.name: "上一处变化"
+                        ToolTip.visible: hovered; ToolTip.text: "上一处变化  ·  Shift + F7"
                         enabled: root.changeIndex > 0; onClicked: root.jump(root.changeIndex - 1)
                     }
                     Controls.ActionButton {
                         objectName: "changeReaderNext"
                         text: root.width < 520 ? "↓" : "下一处"; Accessible.name: "下一处变化"
+                        ToolTip.visible: hovered; ToolTip.text: "下一处变化  ·  F7"
                         enabled: root.changeIndex + 1 < root.changeStarts.length; onClicked: root.jump(root.changeIndex + 1)
                     }
                 }
@@ -408,10 +437,20 @@ Rectangle {
                         required property string title
                         required property string stateText
                         required property string stateName
+                        required property bool oldSide
                         width: columnTitles.width / 2; height: columnTitles.height; color: Theme.panel
+                        Rectangle {
+                            visible: !header.oldSide; width: 1; height: parent.height; color: Theme.border
+                        }
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: Theme.spaceMd; anchors.rightMargin: Theme.spaceSm
-                            Label { text: header.title; color: Theme.secondary; font.weight: Font.DemiBold }
+                            spacing: Theme.spaceSm
+                            Label {
+                                text: header.oldSide ? "−" : "+"
+                                color: header.oldSide ? Theme.danger : Theme.success
+                                font.family: Theme.fontMono; font.weight: Font.Bold; font.pixelSize: Theme.fontSizeLg
+                            }
+                            Label { text: header.title; color: Theme.text; font.weight: Font.DemiBold; font.pixelSize: Theme.fontSizeSm }
                             Label {
                                 objectName: header.stateName; text: header.stateText; visible: !!text
                                 color: Theme.muted; Layout.fillWidth: true; Layout.minimumWidth: 0
@@ -421,11 +460,11 @@ Rectangle {
                         }
                     }
                     ColumnTitle {
-                        title: "旧文件"; stateName: "changeReaderOldState"
+                        title: "旧文件"; oldSide: true; stateName: "changeReaderOldState"
                         stateText: root.review.changeType === "added" ? "此前不存在" : ""
                     }
                     ColumnTitle {
-                        title: "新文件"; stateName: "changeReaderNewState"
+                        title: "新文件"; oldSide: false; stateName: "changeReaderNewState"
                         stateText: root.review.changeType === "added" && !root.lines.count ? "新增空文件"
                                    : root.review.changeType === "deleted" ? "文件已删除"
                                    : root.taskScope ? "拖选代码后可让 Agent 修改" : ""
@@ -551,7 +590,9 @@ Rectangle {
                             ScrollBar.horizontal: Controls.AppScrollBar {}
                             delegate: Text {
                                 required property string modelData
-                                height: 23; text: modelData; color: Theme.text; textFormat: Text.PlainText
+                                height: 23; text: modelData; textFormat: Text.PlainText
+                                color: text.startsWith("+++") || text.startsWith("---") || text.startsWith("@@") ? Theme.info
+                                     : text.startsWith("+") ? Theme.success : text.startsWith("-") ? Theme.danger : Theme.text
                                 font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeMd
                                 onImplicitWidthChanged: patch.widest = Math.max(patch.widest, implicitWidth + 12)
                             }

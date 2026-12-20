@@ -37,29 +37,56 @@ Controls.Panel {
     onReviewChanged: Qt.callLater(noticeReview)
     Label { visible: !!root.changeNotice; text: root.changeNotice; color: Theme.warning; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText }
     StateNotice { mission: root.mission; hasData: !!root.review.review_hash; emptyText: "当前没有待审阅的审批包。"; Layout.fillWidth: true }
-    Label {
+    ColumnLayout {
         id: approvalDetails
         objectName: "missionApprovalDetails"
         visible: !!root.review.review_hash
-        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: Theme.text
-        maximumLineCount: 12; elide: Text.ElideRight
-        text: "TaskSpec：" + (root.spec.title || "待加载") + "\n目标：" + (root.spec.objective || "待加载")
-            + "\nPlan：" + (root.plan.summary || "待加载")
-            + "\n允许范围：" + W.lines((root.spec.allowed_scope || {}).path_patterns) + "；最多修改 " + ((root.spec.allowed_scope || {}).max_changed_files || "—") + " 个文件"
-            + "\n禁止范围：" + W.lines(root.spec.forbidden_scope)
-            + "\n测试策略：既有测试只读 " + ((root.spec.test_policy || {}).existing_tests_read_only ? "是" : "否")
-            + "；允许新增测试 " + ((root.spec.test_policy || {}).allow_new_tests ? "是" : "否")
-            + "；可改既有测试 " + W.lines((root.spec.test_policy || {}).modifiable_existing_test_patterns)
-            + "\n云端数据范围：云端模型 " + ((root.spec.data_policy || {}).cloud_model_allowed ? "允许" : "禁止")
-            + "；外部 MCP " + ((root.spec.data_policy || {}).external_mcp_allowed ? "允许" : "禁止")
-            + "\n预计命令：CMake 配置 / 构建、CTest 测试；方案验证方式 " + (root.plan.steps || []).map(function(s) { return s.step_id + ":" + W.lines(s.verification) }).join("；")
-            + "。实际命令以验证页记录为准。"
-            + "\n风险：" + (root.spec.risk_level || "待加载") + "；" + W.lines(root.spec.risks)
-            + "；步骤风险 " + (root.plan.steps || []).map(function(s) { return s.step_id + ":" + s.risk }).join("；")
+        Layout.fillWidth: true; spacing: Theme.spaceSm
+        readonly property var scope: root.spec.allowed_scope || ({})
+        readonly property var policy: root.spec.test_policy || ({})
+        readonly property var dataPolicy: root.spec.data_policy || ({})
+        readonly property var steps: root.plan.steps || []
+        // Build the on-screen summary and the copyable audit record from the same revision.
+        readonly property var fields: [
+            { label: "任务", value: root.spec.title || "待加载" },
+            { label: "目标", value: root.spec.objective || "待加载" },
+            { label: "计划", value: root.plan.summary || "待加载" },
+            { label: "允许范围", tone: Theme.success,
+              value: W.lines(scope.path_patterns) + "，最多修改 " + (scope.max_changed_files ?? "—") + " 个文件" },
+            { label: "禁止范围", tone: Theme.danger, value: W.lines(root.spec.forbidden_scope) },
+            { label: "测试策略", value: "既有测试只读 " + (policy.existing_tests_read_only ? "是" : "否")
+                + " · 允许新增测试 " + (policy.allow_new_tests ? "是" : "否")
+                + " · 可改既有测试 " + W.lines(policy.modifiable_existing_test_patterns) },
+            { label: "数据范围", value: "云端模型 " + (dataPolicy.cloud_model_allowed ? "允许" : "禁止")
+                + " · 外部 MCP " + (dataPolicy.external_mcp_allowed ? "允许" : "禁止") },
+            { label: "预计命令", value: "CMake 配置 / 构建、CTest 测试。实际命令以验证页记录为准。\n"
+                + steps.map(s => s.step_id + " · " + W.lines(s.verification)).join("\n") },
+            { label: "风险", tone: Theme.warning, value: (root.spec.risk_level || "待加载") + " · " + W.lines(root.spec.risks)
+                + "\n" + steps.map(s => s.step_id + " · " + s.risk).join("\n") }
+        ]
+        readonly property string text: fields.map(field => field.label + "：" + field.value).join("\n")
             + "\n当前修订：" + (root.review.revision || "—")
             + "\nTaskSpec Hash：" + (root.review.task_spec_hash || "—")
             + "\nPlan Hash：" + (root.review.plan_hash || "—")
             + "\n范围 Hash：" + (root.review.scope_hash || "—")
+        Repeater {
+            model: approvalDetails.fields
+            delegate: RowLayout {
+                id: line
+                required property var modelData
+                Layout.fillWidth: true; spacing: Theme.spaceMd
+                Label {
+                    text: line.modelData.label; Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: 64; font.weight: Font.DemiBold
+                    color: line.modelData.tone || Theme.muted
+                }
+                Label {
+                    text: line.modelData.value; textFormat: Text.PlainText
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    wrapMode: Text.WrapAnywhere; color: Theme.text
+                }
+            }
+        }
     }
     Controls.LongText {
         objectName: "missionApprovalFullDetails"
@@ -98,7 +125,7 @@ Controls.Panel {
     }
     RowLayout {
         visible: !!root.review.review_hash; Layout.fillWidth: true
-        DecisionButton { objectName: "missionApproveButton"; approve: true; text: "批准当前修订"; highlighted: true }
+        DecisionButton { objectName: "missionApproveButton"; approve: true; text: "批准当前修订"; highlighted: true; icon.source: Theme.icon("check") }
         DecisionButton { objectName: "missionRejectButton"; approve: false; text: "拒绝"; danger: true }
     }
     Controls.AppDialog {
