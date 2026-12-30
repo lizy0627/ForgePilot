@@ -1,7 +1,7 @@
 {
   "files": {
     "agent-analyze-task-bootstrap-output.v1.schema.json": "2ba471d00e2a7870a42d248a2fa8cbb988c910f5665daed5286c2789b1b55d5b",
-    "agent-analyze-task-input.v1.schema.json": "852abfe42771e30c75796684b85ec8543c7ed692b6b069cd11ccf41e2f9ac999",
+    "agent-analyze-task-input.v1.schema.json": "c16c219209b08bce1bf149d14f3396bf5a2ab82de344a17d635729958530990e",
     "agent-analyze-task-output.v1.schema.json": "f37d514426ee37de347219062e93dbb46a07e953d5e6052d22c001c7400dd982",
     "agent-definition.v1.schema.json": "0c2e98b28860341a93a62d809b71a3b598faeb034068c17616c2caf221177ead",
     "agent-definition.v2.schema.json": "22cab5021640b9d56be48a338634250e8449d582934d8313a4dc89f9bfff64a6",
@@ -12,8 +12,8 @@
     "agent-impact-test-analysis-bootstrap-output.v1.schema.json": "4c4ad952928ad23233f4f95908fb5404bde2345a18ef87298f5c2f0c7d604833",
     "agent-impact-test-analysis-input.v1.schema.json": "6424fdb582994a18a3efe13068c8315d5fd9dcad90078d6c3743f63247fb7a7a",
     "agent-impact-test-analysis-output.v1.schema.json": "a58c96a962f9c6895139983d7814a517506215065c530621038d97d4ced1cbef",
-    "agent-plan-task-input.v1.schema.json": "de647809e7683216e975afd4b9f0e88b9e38c7cfdda65efb52d3198f415338c6",
-    "agent-plan-task-output.v1.schema.json": "9e9e5d1785a5b153df1bff4c9cd894ec75cea7bf926d0ec51928b47cce5260a9",
+    "agent-plan-task-input.v1.schema.json": "712a0eff4d95da647552f8283a0c20bf5f0fd3a8d9d113ea0809050cdc4bd104",
+    "agent-plan-task-output.v1.schema.json": "7b38ea8c5a6f9b08c05923b8802c0007a24ce51f1fd9622981c1d0427c9bad73",
     "agent-root-cause-analysis-bootstrap-output.v1.schema.json": "7fbb1adc0e55c29ea8ed46c1de87b8454c014390570b6000f6024f2c0f38d98e",
     "agent-root-cause-analysis-input.v1.schema.json": "a5eded4a70ad51c218241dad19fc7218c2e657540e01ebfa32d605d511219118",
     "agent-root-cause-analysis-output.v1.schema.json": "a78abfb6a500a8d672d0c8def0c3bc180a7519869f9573b9d9149b90ef93e0d9",

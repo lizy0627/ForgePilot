@@ -15,6 +15,7 @@ from ..errors import ForgePilotError
 from ..models.accounting import ModelBudget
 from ..validation_evidence import validation_passed
 from ..workspace_safety import validate_relative
+from .contracts import approved_task_context, evidence_context
 from .prompts import get_prompt
 from .registry import AgentRegistry
 
@@ -32,9 +33,11 @@ def review_schema(task_spec: TaskSpec) -> dict:
     schema["allOf"] = [{
         "if": {"properties": {"verdict": {"const": "approve"}}, "required": ["verdict"]},
         "then": {"properties": {
+            "recommend_delivery": {"const": True},
             "blocking_issues": {"maxItems": 0},
             "acceptance_criteria": {"items": {"properties": {"status": {"const": "met"}}}},
         }},
+        "else": {"properties": {"recommend_delivery": {"const": False}}},
     }]
     return schema
 
@@ -50,6 +53,19 @@ def validate_review(task_spec: TaskSpec, review: ReviewReport) -> ReviewReport:
     for issue in review.blocking_issues:
         if issue.path is not None:
             validate_relative(issue.path)
+    # This reviewer receives code and machine results only. A model's account
+    # of a human action cannot serve as the missing human verification record.
+    manual = {c.id for c in task_spec.acceptance_criteria if c.verification == "manual"}
+    if any(c.criterion_id in manual and c.status != "not_verified" for c in review.acceptance_criteria):
+        reason = "缺少人工验收记录，自动化测试和代码差异无法证明人工操作已完成。"
+        criteria = tuple(c.model_copy(update={"status": "not_verified", "evidence": reason})
+                         if c.criterion_id in manual else c
+                         for c in review.acceptance_criteria)
+        return review.model_copy(update={
+            "verdict": "reject" if review.verdict == "approve" else review.verdict,
+            "recommend_delivery": False, "acceptance_criteria": criteria,
+            "summary": reason if review.verdict == "approve" else review.summary,
+        })
     return review
 
 
@@ -122,18 +138,28 @@ class ReviewerService:
         if len(evidence) > 8 or any(not isinstance(item.content, EvidenceBundle)
                                   or item.task_id != spec.task_id for item in evidence):
             raise ForgePilotError("review_input", "Only bounded same-task evidence may enter review")
-        # Strip Implementer's summaries/plan references and artifact metadata.
-        # No tool exists to follow a log ID, source path or Oracle location.
+        # Keep CTest's named results. Successful build logs, test discovery
+        # JSON, command lines and storage IDs add no further proof of coverage.
+        report = validation.content
+        checks = report.model_dump(mode="json", include={
+            "toolchain_profile", "status", "tests_passed", "tests_failed", "hidden_oracle",
+            "test_integrity", "workspace_integrity", "diff_scope",
+        })
+        checks["commands"] = [
+            command.model_dump(mode="json", include={"kind", "exit_code", "output_summary"}
+                               if command.kind == "test" else {"kind", "exit_code"})
+            for command in report.commands if command.kind in {"configure", "build", "test"}
+        ]
         payload = {
-            "task_spec": spec.content.model_dump(mode="json"),
-            "final_diff": [item.model_dump(mode="json", exclude={"plan_step_ids"})
+            "task_spec": approved_task_context(spec.content),
+            "final_diff": [item.model_dump(mode="json", exclude={"plan_step_ids"}, exclude_none=True)
                            for item in changes.content.files],
-            "validation": validation.content.model_dump(mode="json", exclude={"log_artifact_ids"}),
-            "evidence": [item.content.model_dump(mode="json") for item in evidence],
+            "validation": checks,
+            "evidence": evidence_context(evidence),
         }
         prompt_stage = "generalist_reviewer" if self.single_agent else "reviewer"
         messages = [{"role": "system", "content": get_prompt(self.definition.agent_id, prompt_stage)},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]
         budget = budget or ModelBudget.from_limits(self.definition.limits)
         client = self.gateway.for_agent(self.definition, budget=budget)
         operation = asyncio.create_task(client.chat(messages, [], output_schema=review_schema(spec.content),

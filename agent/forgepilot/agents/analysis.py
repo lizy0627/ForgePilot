@@ -9,6 +9,7 @@ import asyncio
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
 import json
+import re
 
 from pydantic import Field
 
@@ -71,7 +72,7 @@ def _bootstrap_guidance(stage):
     guidance = (
         "The host has frozen project_context.mode=bootstrap against the initial file inventory. "
         "Preserve files listed in initial_file_hashes byte for byte. There are no existing business sources or tests. "
-        "Use the requirement, trusted repository/toolchain and task context to propose initialization. "
+        "Use the requirement and task context to propose initialization. "
         "Do not invent file citations or request read/search tools. Planned paths are proposals, not evidence. "
         "Keep unknown dependencies or host capabilities explicit as assumptions and risks. "
         "Use minimal unconditional CMake targets and test registration: enable_testing() and add_test(). "
@@ -438,6 +439,17 @@ class AnalysisService:
     def _task_proposal(self, context, request, message):
         proposal = json.loads(message.content)
         fields = proposal["task_spec"]
+        # Require the whole quoted instruction, so a planner can't extract
+        # "manually verify" from "do not manually verify". Keep it out of storage.
+        for criterion in fields["acceptance_criteria"]:
+            if criterion["verification"] == "manual":
+                quote = criterion.pop("manual_request", "").strip().rstrip("，,。.;；!?！？")
+                boundary = r"[，,。;；!?！？\n]|\.(?=\s|$)"
+                if not quote or not re.search(rf"(?:^|{boundary})\s*{re.escape(quote)}\s*(?:{boundary}|$)",
+                                              request.request):
+                    raise ArtifactRelationshipError(
+                        "For manual_request quote the complete user clause explicitly requiring human verification. "
+                        "Do not invent manual steps for behavior covered by tests or diff inspection.")
         if request.requested_task_type is not None:
             fields["task_type"] = request.requested_task_type
         spec = validate_task_spec({**fields, "repository": request.repository,
@@ -445,6 +457,13 @@ class AnalysisService:
         self._validate_test_policy(spec)
         artifact = create_artifact(task_id=context.task_id, producer=context.node.agent_id,
             producer_node=context.node.node_id, parent_artifact_ids=context.input_artifact_ids, content=spec)
+        methods = {item.id: item.verification for item in spec.acceptance_criteria}
+        for step in proposal["execution_plan"]["steps"]:
+            if "verification" not in step:
+                ids = step["acceptance_criteria_ids"]
+                if set(ids) - methods.keys():
+                    raise ArtifactRelationshipError("Step references an unknown acceptance criterion")
+                step["verification"] = list(dict.fromkeys(methods[key] for key in ids))
         plan = ExecutionPlan.model_validate({**proposal["execution_plan"],
                                              "task_spec_artifact_id": artifact.artifact_id})
         return artifact, plan
@@ -460,7 +479,8 @@ class AnalysisService:
                                requested_task_type=request.requested_task_type if stage == "plan_task" else None)
         spec_artifact = None
         if stage in {"analyze_task", "plan_task", "draft_task_spec"}:
-            payload = request.model_dump(mode="json")
+            excluded = {"repository", "data_policy"} if stage != "draft_task_spec" else set()
+            payload = request.model_dump(mode="json", exclude=excluded)
             data_policy = request.data_policy
             if stage == "draft_task_spec":
                 schema["properties"]["data_policy"] = {"const": data_policy.model_dump(mode="json")}
@@ -482,8 +502,9 @@ class AnalysisService:
             if len(evidence) != 1:
                 raise ValueError("Expected exactly one EvidenceBundle")
             self.verify_evidence(context.task_id, evidence[0].content)
-            payload["evidence"] = evidence[0].model_dump(mode="json")
-        if bootstrap:
+            bundle = evidence[0].content if stage == "plan_task" else evidence[0]
+            payload["evidence"] = bundle.model_dump(mode="json")
+        if bootstrap and spec_artifact is not None:
             payload["project_context"] = project_context.model_dump(mode="json")
         self._check_data_route(definition, data_policy)
         stage_skills = ()
@@ -508,7 +529,7 @@ class AnalysisService:
             redactor=self.gateway.redactor)
         messages = [{"role": "system", "content": get_prompt(definition.agent_id, stage,
                                                             prompt_version=definition.prompt_version)},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]
         if bootstrap:
             messages.insert(1, {"role": "system", "content": _bootstrap_guidance(stage)})
         if stage in {"generate_plan", "generalist_plan"}:
@@ -538,6 +559,7 @@ class AnalysisService:
                         if stage == "generalist_plan" else definition.capabilities)
         with registry.as_capabilities(capabilities):
             tools = registry.get_specs()
+            read_refs = {}
             dispatch = {}
             if stage_skills:
                 dispatch["on_dispatch"] = lambda: self.events.skills.record_injection(
@@ -550,31 +572,29 @@ class AnalysisService:
                 dispatch.clear()
                 if not response.message.tool_calls:
                     break
+                messages.append(response.message.model_dump(exclude={"content"}))
                 # Validate the whole batch before dispatch. Even if a provider
                 # returns a forbidden call, it never reaches an adapter.
                 try:
-                    for call in response.message.tool_calls:
-                        validate_tool(self.events, context, registry, call.function.name,
-                                      call.function.arguments, capabilities=capabilities)
+                    checked = [validate_tool(self.events, context, registry, call.function.name,
+                                             call.function.arguments, capabilities=capabilities)
+                               for call in response.message.tool_calls]
                 except ForgePilotError as exc:
                     if exc.code not in {"repository_path", "repository_boundary"}:
                         raise
                     # No tool in this batch has run. Return a bounded, generic
                     # correction to the model without relaxing path validation.
-                    messages.append(response.message.model_dump(exclude_none=True))
                     for call in response.message.tool_calls:
                         messages.append({"role": "tool", "tool_call_id": call.id,
                                          "content": "Invalid path. Use an existing repository-relative path from the task tree."})
                     continue
                 budget.consume_tools(len(response.message.tool_calls))
-                messages.append(response.message.model_dump(exclude_none=True))
-                for call in response.message.tool_calls:
+                for call, arguments in zip(response.message.tool_calls, checked):
                     if context.is_cancelled():
                         return NodeResult(NodeStatus.CANCELLED)
                     try:
                         async with asyncio.timeout(budget.remaining_seconds()):
-                            result = await tool_call(self.events, context, registry,
-                                                     call.function.name, call.function.arguments)
+                            result = await tool_call(self.events, context, registry, call, arguments, read_refs)
                     except TimeoutError:
                         raise ForgePilotError("llm_budget", "Agent time budget exhausted during tools") from None
                     if not result.success:
@@ -610,13 +630,10 @@ class AnalysisService:
                     return NodeResult(NodeStatus.CANCELLED)
                 reason = (str(exc) if isinstance(exc, ArtifactRelationshipError)
                           else "Check the dependencies, file scope and test policy.")
-                regenerate = ("Regenerate both task_spec and execution_plan from the request and evidence."
-                              if stage == "plan_task" else
-                              "Regenerate the complete ExecutionPlan from the supplied TaskSpec and evidence.")
+                regenerate = ("Return the corrected task_spec and execution_plan."
+                              if stage == "plan_task" else "Return the corrected ExecutionPlan.")
                 messages.append({"role": "user", "content": (
-                    f"The ExecutionPlan failed validation. {reason} {regenerate} Keep steps acyclic, use exact concrete "
-                    "file paths within the approved scope and file budget, and honor the "
-                    "existing/new test policy. Do not change task policy or request tools.")})
+                    f"Plan validation failed. {reason} {regenerate} Use the supplied evidence and preserve task policy.")})
                 response = await model_call(self.events, context, definition, client,
                                             messages, [], output_schema=schema)
                 if response.message.tool_calls:

@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import CancelledError as FutureCancelledError
 from dataclasses import replace
-import json
 from time import monotonic
 from uuid import uuid4
 
@@ -49,6 +48,20 @@ def revision_node_id(head_commit, node_id, attempt=1):
     # Keep published first-attempt IDs readable after upgrading.
     suffix = f"_retry_{attempt}" if attempt > 1 else ""
     return f"candidate_{head_commit}{suffix}_{node_id}"
+
+
+def _review_requires_repair(spec: TaskSpec, report: ReviewReport) -> bool:
+    if report.verdict != "request_changes":
+        return False
+    gaps = [item for item in report.acceptance_criteria if item.status != "met"]
+    if not gaps:
+        return bool(report.blocking_issues)
+    # A file path on a missing manual record is not proof of a code defect.
+    manual = {item.id for item in spec.acceptance_criteria if item.verification == "manual"}
+    if all(item.criterion_id in manual for item in gaps):
+        return False
+    return (any(item.status == "not_met" and item.criterion_id not in manual for item in gaps)
+            or any(issue.path for issue in report.blocking_issues))
 
 
 class DeliveryWorkflow(ImplementationService):
@@ -551,26 +564,29 @@ class DeliveryWorkflow(ImplementationService):
         spec, plan, _ = self._package(context.task_id, context.input_artifact_ids)
         if validation_passed(report, require_oracle=self._requires_oracle(context.task_id, spec, plan)):
             review = self._node_artifact(context.task_id, f"reviewer_{round_number - 1}", ReviewReport)
-            if review.content.recommend_delivery:
-                raise ForgePilotError("repair_policy", "An approved review cannot trigger Repair")
-            failures = json.dumps({"summary": review.content.summary,
-                "blocking_issues": [item.model_dump(mode="json") for item in review.content.blocking_issues],
-                "unmet_criteria": [item.model_dump(mode="json") for item in review.content.acceptance_criteria if item.status != "met"]}, ensure_ascii=False)[:8192]
+            if not _review_requires_repair(spec.content, review.content):
+                raise ForgePilotError("repair_policy", "Review did not identify a repairable defect")
+            failures = {
+                "blocking_issues": [item.model_dump(mode="json", exclude_none=True)
+                                    for item in review.content.blocking_issues],
+                "unmet_criteria": [item.model_dump(mode="json") for item in review.content.acceptance_criteria
+                                   if item.status == "not_met"],
+            }
             source = "reviewer"
         elif report.failure_classification == "code_failure":
-            # Public configure output carries the CMake file, line and diagnosis.
-            # The report summary only describes the stage that stopped.
-            failures = next((command.output_summary for command in report.commands
-                             if command.kind == "configure" and command.exit_code and command.output_summary),
-                            report.summary)
+            # The validator also copies compiler output into compile_errors and
+            # appends an integrity record repeating the failed stage's summary.
+            failures = {
+                "summary": report.summary,
+                "commands": [command.model_dump(mode="json", include={"kind", "exit_code", "output_summary"})
+                             for command in report.commands if command.kind != "integrity"
+                             and (command.exit_code or (command.kind == "test" and report.tests_failed))],
+            }
         else:
             raise ForgePilotError("repair_policy", "Only deterministic code failures can trigger Repair")
-        return {"previous_change_set": changes.content.model_dump(mode="json"),
-                "validation_report": report.model_dump(mode="json"),
-                "failure_classification": "code_failure", "failure_source": source,
-                "failure_summary": failures, "allowed_scope": spec.content.allowed_scope.model_dump(mode="json"),
-                "remaining_repair_rounds": MAX_REPAIR_ROUNDS - round_number + 1,
-                "repair_round": round_number}
+        return {"previous_change_set": changes.content.model_dump(mode="json", include={"files"}, exclude_none=True),
+                "failure_source": source, "failure_summary": failures,
+                "remaining_repair_rounds": MAX_REPAIR_ROUNDS - round_number + 1}
 
     def check_replay_budget(self, task_id, node, previous_attempt):
         if node.handler == "reviewer.v1" and previous_attempt:
@@ -604,6 +620,14 @@ class DeliveryWorkflow(ImplementationService):
                 return NodeResult(NodeStatus.CANCELLED, output_artifact_ids=(artifact.artifact_id,))
             approved = report.verdict == "approve" and report.recommend_delivery and not report.blocking_issues and all(
                 item.status == "met" for item in report.acceptance_criteria)
+            if not approved and not _review_requires_repair(spec.content, report):
+                unverified = {item.criterion_id for item in report.acceptance_criteria if item.status == "not_verified"}
+                manual = [item.id for item in spec.content.acceptance_criteria
+                          if item.verification == "manual" and item.id in unverified]
+                reason = (f"缺少 {'、'.join(manual)} 的人工验收记录。请按验收条件完成操作并记录结果。"
+                          if manual else "审查未通过，未确认可自动修复的代码缺陷。请人工核对审查报告。")
+                return NodeResult(NodeStatus.AWAITING_HUMAN, output_artifact_ids=(artifact.artifact_id,),
+                                  decision_summary=reason, metrics=self._metrics(context))
             if approved or round_number < MAX_REPAIR_ROUNDS:
                 return NodeResult(NodeStatus.SUCCEEDED, output_artifact_ids=(artifact.artifact_id,),
                     next_route="deliver" if approved else "repair", metrics=self._metrics(context),

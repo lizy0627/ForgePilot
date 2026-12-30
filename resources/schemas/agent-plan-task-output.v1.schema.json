@@ -30,6 +30,20 @@
     },
     "AnalysisCriterion": {
       "additionalProperties": false,
+      "else": {
+        "not": {
+          "required": [
+            "manual_request"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "verification": {
+            "const": "manual"
+          }
+        }
+      },
       "properties": {
         "description": {
           "maxLength": 2048,
@@ -41,6 +55,10 @@
           "maxLength": 32,
           "pattern": "^AC-[1-9][0-9]*$",
           "title": "Id",
+          "type": "string"
+        },
+        "manual_request": {
+          "pattern": "\\S",
           "type": "string"
         },
         "verification": {
@@ -62,6 +80,11 @@
         "description",
         "verification"
       ],
+      "then": {
+        "required": [
+          "manual_request"
+        ]
+      },
       "title": "AnalysisCriterion",
       "type": "object"
     },
@@ -367,14 +390,14 @@
           "maxItems": 16,
           "minItems": 1,
           "title": "Verification",
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
         "step_id",
         "owner",
         "action",
-        "verification",
         "risk",
         "adds_tests",
         "acceptance_criteria_ids"

@@ -57,7 +57,21 @@ def _output_validator(schema):
         raise ForgePilotError("llm_config", "Invalid output JSON Schema") from None
 
 
-def _validate_reply(reply, tools, validator):
+def _agent_schema(schema):
+    """Omit publication metadata and generated Pydantic labels from the prompt only."""
+    result = deepcopy(schema)
+    result.pop("$id", None)
+    result.pop("$schema", None)
+    for model in (result, *result.get("$defs", {}).values()):
+        if isinstance(model, dict):
+            model.pop("title", None)
+            for field in model.get("properties", {}).values():
+                if isinstance(field, dict):
+                    field.pop("title", None)
+    return result
+
+
+def _validate_reply(reply, tools, validator, *, allow_fence=False):
     try:
         reply = ChatReply.model_validate(reply)
         usage = OpenAICompatibleClient._validate_usage(reply.usage) if reply.usage is not None else None
@@ -74,13 +88,24 @@ def _validate_reply(reply, tools, validator):
     elif not (reply.message.content or "").strip():
         raise ModelError("llm_schema", "Empty model response", category="schema")
     elif validator is not None:
+        content = reply.message.content
+        if allow_fence:
+            fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", content.strip(), re.I | re.S)
+            if fence:
+                content = fence[1]
+                reply = reply.model_copy(update={"message": reply.message.model_copy(update={"content": content})})
         try:
-            value = json.loads(reply.message.content, object_pairs_hook=_json_pairs,
+            value = json.loads(content, object_pairs_hook=_json_pairs,
                                parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             validator.validate(value)
-        except (ValueError, TypeError, RecursionError, ValidationError, Unresolvable):
-            raise ModelError("llm_schema", "Response does not match output JSON Schema",
-                             category="schema") from None
+        except ValidationError as exc:
+            # Give the model a location and rule, never a dump of rejected data.
+            reason = f"{exc.json_path} failed {exc.validator}"
+            if exc.validator == "required":
+                reason += " (missing " + ", ".join(k for k in exc.validator_value if k not in exc.instance) + ")"
+            raise ModelError("llm_schema", reason, category="schema") from None
+        except (ValueError, TypeError, RecursionError, Unresolvable):
+            raise ModelError("llm_schema", "Expected valid JSON with unique keys", category="schema") from None
     return reply
 
 
@@ -304,10 +329,20 @@ class GatewayClient:
         messages, tools = deepcopy(messages), deepcopy(tools)
         self._check_tools(tools)
         validator = _output_validator(output_schema)
+        agent_output = self.role is not None and isinstance(output_schema, dict) and output_schema.get("type") == "object"
+        validation_tools = tools
+        if agent_output and tools:
+            tools = [t if t.name.startswith("mcp_") else
+                     t.model_copy(update={"input_schema": _agent_schema(t.input_schema)}) for t in tools]
         if validator is not None:
-            messages = [*messages, {"role": "system", "content":
-                "Return the final response as JSON matching this output schema: "
-                + json.dumps(output_schema, ensure_ascii=False)}]
+            if agent_output:
+                instruction = ("Use native tool calls when needed. " if tools else "") + (
+                    "Return one JSON object without Markdown or extra text matching this output schema: "
+                    + json.dumps(_agent_schema(output_schema), ensure_ascii=False, separators=(",", ":")))
+            else:
+                instruction = ("Return the final response as JSON matching this output schema: "
+                               + json.dumps(output_schema, ensure_ascii=False))
+            messages = [*messages, {"role": "system", "content": instruction}]
         profile, attempt = self.route.primary, "primary"
         retry_count = fallback_count = 0
         repaired = False
@@ -330,6 +365,7 @@ class GatewayClient:
             emitted = False
             status = "success"
             error = None
+            correction = ""
             pending_events = []
             request_hash = response_hash({"messages": messages, "tools": [t.model_dump() for t in tools or []]})
             timeout = profile.timeout_seconds
@@ -361,7 +397,11 @@ class GatewayClient:
                         reply = assembled.reply()
                     else:
                         reply = await provider.chat(deepcopy(messages), tools=deepcopy(tools))
-                    reply = _validate_reply(reply, tools, validator)
+                    # Account for the provider's original response even when a JSON fence is removed.
+                    validated = _validate_reply(reply, validation_tools, validator,
+                                                allow_fence=agent_output and not stream)
+                    if not isinstance(reply, ChatReply):
+                        reply = validated
             except asyncio.CancelledError:
                 status = "cancelled"
                 raise
@@ -373,6 +413,8 @@ class GatewayClient:
             except ForgePilotError as exc:
                 category = category_of(exc)
                 code = exc.code if re.fullmatch(r"[a-z_]{1,64}", exc.code) else "llm_protocol"
+                if agent_output and isinstance(reply, ChatReply) and code == "llm_schema":
+                    correction = exc.message
                 status_code = getattr(exc, "status_code", None)
                 if code == "llm_http" and type(status_code) is int and 100 <= status_code <= 599:
                     error = http_error(status_code)
@@ -417,9 +459,9 @@ class GatewayClient:
                 if stream:
                     for event in pending_events:
                         yield event
-                    yield StreamFinished("tool_calls" if reply.message.tool_calls else "stop", reply.usage)
+                    yield StreamFinished("tool_calls" if validated.message.tool_calls else "stop", validated.usage)
                 else:
-                    yield reply
+                    yield validated
                 return
             category = category_of(error)
             if emitted or repaired or not allow_recovery:
@@ -427,13 +469,20 @@ class GatewayClient:
             if category == "schema" or error.code == "llm_tool_schema":
                 repaired = True
                 attempt = "schema_repair"
-                instruction = "Return one corrected response matching the supplied tool and output schemas. Use only the provided tools."
-                if isinstance(reply, ChatReply):
+                if correction:
+                    instruction = f"{correction}. Correct the final JSON using the schema above. Do not repeat tool calls."
+                    if reply.message.content:
+                        messages.append({"role": "assistant", "content": reply.message.content})
+                elif agent_output and error.code == "llm_tool_schema":
+                    instruction = "Correct the tool arguments using the advertised schemas. The batch did not run."
+                else:
+                    instruction = "Return one corrected response matching the supplied tool and output schemas. Use only the provided tools."
+                if not correction and isinstance(reply, ChatReply):
                     # Invalid calls are quoted as data, never appended as an
                     # assistant tool batch without corresponding observations.
                     instruction += " Previous response to correct: " + json.dumps(
                         reply.message.model_dump(exclude_none=True), ensure_ascii=False)
-                if output_schema is not None:
+                if output_schema is not None and not agent_output:
                     instruction += " Output JSON Schema: " + json.dumps(output_schema, ensure_ascii=False)
                 messages = [*messages, {"role": "user", "content": instruction}]
                 continue

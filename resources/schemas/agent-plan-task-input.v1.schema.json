@@ -1,22 +1,5 @@
 {
   "$defs": {
-    "DataPolicy": {
-      "additionalProperties": false,
-      "properties": {
-        "cloud_model_allowed": {
-          "default": false,
-          "title": "Cloud Model Allowed",
-          "type": "boolean"
-        },
-        "external_mcp_allowed": {
-          "default": false,
-          "title": "External Mcp Allowed",
-          "type": "boolean"
-        }
-      },
-      "title": "DataPolicy",
-      "type": "object"
-    },
     "EvidenceBundle": {
       "additionalProperties": false,
       "properties": {
@@ -40,79 +23,6 @@
         "summary"
       ],
       "title": "EvidenceBundle",
-      "type": "object"
-    },
-    "EvidenceBundleArtifact": {
-      "additionalProperties": false,
-      "properties": {
-        "artifact_id": {
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "title": "Artifact Id",
-          "type": "string"
-        },
-        "artifact_type": {
-          "const": "EvidenceBundle",
-          "default": "EvidenceBundle",
-          "title": "Artifact Type",
-          "type": "string"
-        },
-        "content": {
-          "$ref": "#/$defs/EvidenceBundle"
-        },
-        "content_sha256": {
-          "pattern": "^[0-9a-f]{64}$",
-          "title": "Content Sha256",
-          "type": "string"
-        },
-        "created_at": {
-          "maxLength": 64,
-          "title": "Created At",
-          "type": "string"
-        },
-        "parent_artifact_ids": {
-          "default": [],
-          "items": {
-            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-            "type": "string"
-          },
-          "maxItems": 256,
-          "title": "Parent Artifact Ids",
-          "type": "array"
-        },
-        "producer": {
-          "maxLength": 128,
-          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
-          "title": "Producer",
-          "type": "string"
-        },
-        "producer_node": {
-          "maxLength": 128,
-          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
-          "title": "Producer Node",
-          "type": "string"
-        },
-        "schema_version": {
-          "const": "1.0",
-          "default": "1.0",
-          "title": "Schema Version",
-          "type": "string"
-        },
-        "task_id": {
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "title": "Task Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "artifact_id",
-        "task_id",
-        "producer",
-        "producer_node",
-        "created_at",
-        "content_sha256",
-        "content"
-      ],
-      "title": "EvidenceBundleArtifact",
       "type": "object"
     },
     "EvidenceItem": {
@@ -266,40 +176,14 @@
       ],
       "title": "ProjectContext",
       "type": "object"
-    },
-    "RepositorySpec": {
-      "additionalProperties": false,
-      "properties": {
-        "base_ref": {
-          "maxLength": 512,
-          "minLength": 1,
-          "title": "Base Ref",
-          "type": "string"
-        },
-        "toolchain_profile": {
-          "maxLength": 128,
-          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
-          "title": "Toolchain Profile",
-          "type": "string"
-        }
-      },
-      "required": [
-        "base_ref",
-        "toolchain_profile"
-      ],
-      "title": "RepositorySpec",
-      "type": "object"
     }
   },
   "$id": "https://forgepilot.local/schemas/agent-plan-task-input.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "data_policy": {
-      "$ref": "#/$defs/DataPolicy"
-    },
     "evidence": {
-      "$ref": "#/$defs/EvidenceBundleArtifact"
+      "$ref": "#/$defs/EvidenceBundle"
     },
     "language": {
       "default": "en",
@@ -318,9 +202,6 @@
         }
       ],
       "default": null
-    },
-    "repository": {
-      "$ref": "#/$defs/RepositorySpec"
     },
     "request": {
       "maxLength": 8192,
@@ -348,8 +229,6 @@
   },
   "required": [
     "request",
-    "repository",
-    "data_policy",
     "evidence"
   ],
   "title": "PlanTaskInput",

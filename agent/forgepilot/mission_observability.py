@@ -5,7 +5,9 @@ from uuid import uuid4
 
 from .artifacts.canonical import content_sha256
 from .errors import ForgePilotError
+from .policy import LEGACY_ALIASES, READ_TOOLS
 from .tools.change_tools import WRITE_TOOLS
+from .tools.registry import ToolResult
 
 
 _FILE_READ_TOOLS = frozenset({"read_file", "repository_read_range", "repository_read_cmake_target"})
@@ -59,8 +61,21 @@ def validate_tool(events, context, registry, name, arguments, **kwargs):
         raise
 
 
-async def tool_call(events, context, registry, name, arguments):
+async def tool_call(events, context, registry, call, checked, read_refs):
+    """Reference earlier observations in this node's messages, never replay writes or MCP."""
+    name, arguments = call.function.name, call.function.arguments
+    canonical = LEGACY_ALIASES.get(name, name)
+    # Preflight supplies validated arguments including defaults. Only successful
+    # reads enter the history and every mutation invalidates searches as well.
+    key = (canonical, content_sha256(checked)) if canonical in READ_TOOLS else None
+    if key in read_refs:
+        return ToolResult(success=True, error=None, duration_ms=0,
+                          output=json.dumps({"reuse_tool_call_id": read_refs[key]}))
+    if name in WRITE_TOOLS:
+        read_refs.clear()
     result = await registry.execute(name, arguments)
+    if result.success and key is not None:
+        read_refs[key] = call.id
     if _enabled(events, context.task_id):
         # Never publish raw arguments, file contents, tool output or environments.
         error_code = result.error.split(":", 1)[0] if result.error else None

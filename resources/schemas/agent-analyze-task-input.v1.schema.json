@@ -1,22 +1,5 @@
 {
   "$defs": {
-    "DataPolicy": {
-      "additionalProperties": false,
-      "properties": {
-        "cloud_model_allowed": {
-          "default": false,
-          "title": "Cloud Model Allowed",
-          "type": "boolean"
-        },
-        "external_mcp_allowed": {
-          "default": false,
-          "title": "External Mcp Allowed",
-          "type": "boolean"
-        }
-      },
-      "title": "DataPolicy",
-      "type": "object"
-    },
     "ProjectContext": {
       "additionalProperties": false,
       "properties": {
@@ -51,38 +34,12 @@
       ],
       "title": "ProjectContext",
       "type": "object"
-    },
-    "RepositorySpec": {
-      "additionalProperties": false,
-      "properties": {
-        "base_ref": {
-          "maxLength": 512,
-          "minLength": 1,
-          "title": "Base Ref",
-          "type": "string"
-        },
-        "toolchain_profile": {
-          "maxLength": 128,
-          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
-          "title": "Toolchain Profile",
-          "type": "string"
-        }
-      },
-      "required": [
-        "base_ref",
-        "toolchain_profile"
-      ],
-      "title": "RepositorySpec",
-      "type": "object"
     }
   },
   "$id": "https://forgepilot.local/schemas/agent-analyze-task-input.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
-    "data_policy": {
-      "$ref": "#/$defs/DataPolicy"
-    },
     "language": {
       "default": "en",
       "maxLength": 128,
@@ -100,9 +57,6 @@
         }
       ],
       "default": null
-    },
-    "repository": {
-      "$ref": "#/$defs/RepositorySpec"
     },
     "request": {
       "maxLength": 8192,
@@ -129,10 +83,8 @@
     }
   },
   "required": [
-    "request",
-    "repository",
-    "data_policy"
+    "request"
   ],
-  "title": "DraftTaskSpecInput",
+  "title": "AnalyzeTaskInput",
   "type": "object"
 }

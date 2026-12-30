@@ -41,6 +41,7 @@ from ..orchestration.workspace import WorkspaceSnapshot
 from ..repository import Repository
 from ..workspace_manager import WorkspaceManager
 from .analysis_tools import validate_evidence
+from .contracts import approved_task_context, evidence_context
 from .implementation_tools import ImplementationTools
 from .legacy_definitions import read_legacy_limits
 from .prompts import get_prompt
@@ -579,25 +580,33 @@ class ImplementationService:
                                  context.node.node_id, context.attempt),
             is_cancelled=lambda: self._cancelled(context), approval_check=check_approval)
         registry = controlled.registry
-        payload = {"task_spec": spec.content.model_dump(mode="json"),
-                   "execution_plan": plan.content.model_dump(mode="json"),
-                   "evidence": [item.content.model_dump(mode="json") for item in evidence]
-                               if context.node.node_id == "implementer" else [],
-                   "allowed_paths": sorted({path for step in plan.content.steps
-                                            if step.owner in IMPLEMENTER_STEP_OWNERS for path in step.expected_files}),
+        repair = context.node.node_id.startswith("repair_")
+        # Preserve step dependencies when implementing. A repair only needs
+        # the authorized file/criterion mappings and the current failure.
+        steps = plan.content.steps
+        omitted = {"verification", "risk"}
+        if repair:
+            steps = [step for step in steps if step.owner in IMPLEMENTER_STEP_OWNERS]
+            omitted.update({"action", "depends_on"})
+        payload = {"task_spec": approved_task_context(spec.content, repair=repair),
+                   "execution_plan": {"steps": [step.model_dump(mode="json", exclude=omitted, exclude_defaults=True)
+                                                for step in steps]},
                    "approved_existing_tests": list(approved_tests)}
+        if context.node.node_id == "implementer":
+            payload["evidence"] = evidence_context(evidence)
         payload.update(self._extra_agent_payload(context))
         project_context = (self._analysis_for(context.task_id).project_context(context.task_id)
             if analysis_request_node(self.runner.store.snapshot(context.task_id)) is not None else None)
         bootstrap = is_bootstrap(project_context)
         if bootstrap:
             payload["project_context"] = project_context.model_dump(mode="json")
-            payload["existing_planned_paths"] = [path for path in payload["allowed_paths"]
+            paths = sorted({path for step in steps if step.owner in IMPLEMENTER_STEP_OWNERS for path in step.expected_files})
+            payload["existing_planned_paths"] = [path for path in paths
                 if repository.is_file(path, allow_missing=True)]
-        prompt_stage = ("generalist_repair" if context.node.node_id.startswith("repair_")
+        prompt_stage = ("generalist_repair" if repair
                         else "generalist_implementer") if definition.role == "generalist" else definition.role
         messages = [{"role": "system", "content": get_prompt(definition.agent_id, prompt_stage)},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]
         if "selection_feedback" in payload:
             messages[0]["content"] += (
                 "\nContinue from the current candidate. selection_feedback.requirement is the user's new "
@@ -608,31 +617,17 @@ class ImplementationService:
                 "file scope. Request scope_expansion before editing files outside the approved paths.")
         if bootstrap:
             messages.insert(1, {"role": "system", "content": (
-                "The host-frozen project_context.mode=bootstrap means this task creates a new project "
-                "from the frozen initial file inventory. Preserve existing starter files byte for byte. "
-                "The host supplies existing_planned_paths for files present at the start of this execution. "
-                "For each approved path absent from existing_planned_paths and not yet created in this execution, "
-                "use repository_create_file "
-                "directly; do not read a nonexistent file or directory first. This supersedes the generic "
-                "start-by-reading instruction for those new files only. Files created earlier in this "
-                "task or during previous implementation/repair turns may already exist; read their current "
-                "bytes and use the returned hashes before patching them. The current tree need not remain "
-                "empty. Preserve all scope, plan-step, test-policy and approval checks. "
-                "For EVERY write choose an Implementer-owned plan_step_id whose expected_files contains "
-                "that exact path. acceptance_criteria_ids must be a nonempty subset of that step's "
-                "file_criteria entry for this path, if present, otherwise of that step's "
-                "acceptance_criteria_ids. Never append other TaskSpec criteria by semantic relevance, "
-                "and never use a validation-only step with no expected_files to authorize a write. "
-                "Use minimal unconditional CMake target declarations, enable_testing() and add_test(); "
-                "do not add if/elseif/else, loops, functions, macros or optional testing switches, including "
-                "if(MSVC) and if(BUILD_TESTING), because the existing test-integrity guard rejects new "
-                "CMake control flow. Compiler defaults suffice for this initial project. "
-                "Tests must use explicit failing exit codes, not only assert() which NDEBUG may disable. "
-                "Create the approved build configuration and real tests; the host will run build and CTest."
+                "Bootstrap a new project. Preserve initial_file_hashes files byte for byte. "
+                "Read existing_planned_paths before patching. For approved targets absent from that "
+                "list and not yet created, use repository_create_file directly without reading first. "
+                "Use unconditional CMake targets, enable_testing() and add_test(). No new CMake control "
+                "flow, loops, functions, macros or test switches, including if(MSVC) or if(BUILD_TESTING). "
+                "Tests must exit nonzero on failure even with NDEBUG. The host runs build and CTest."
             )})
         client = self.gateway.for_agent(definition, budget=budget)
         with registry.as_capabilities(definition.capabilities):
             tools = registry.get_specs()
+            read_refs = {}
             while True:
                 check_approval()
                 response = await model_call(self.events, context, definition, client,
@@ -642,17 +637,16 @@ class ImplementationService:
                     break
                 # Reject malformed or forbidden calls anywhere in a batch before
                 # dispatching its first write. Writes themselves stay serial.
-                for call in response.message.tool_calls:
-                    validate_tool(self.events, context, registry, call.function.name,
-                                  call.function.arguments, capabilities=definition.capabilities)
+                checked = [validate_tool(self.events, context, registry, call.function.name,
+                                         call.function.arguments, capabilities=definition.capabilities)
+                           for call in response.message.tool_calls]
                 budget.consume_tools(len(response.message.tool_calls))
-                messages.append(response.message.model_dump(exclude_none=True))
-                for call in response.message.tool_calls:
+                messages.append(response.message.model_dump(exclude={"content"}))
+                for call, arguments in zip(response.message.tool_calls, checked):
                     check_approval()
                     try:
                         async with asyncio.timeout(budget.remaining_seconds()):
-                            result = await tool_call(self.events, context, registry,
-                                                     call.function.name, call.function.arguments)
+                            result = await tool_call(self.events, context, registry, call, arguments, read_refs)
                     except TimeoutError:
                         raise ForgePilotError("llm_budget", "Implementation tool time budget exhausted") from None
                     if not result.success:
@@ -663,8 +657,7 @@ class ImplementationService:
                             if code in {"validation_integrity", "mapping_invalid"}
                             else "Controlled implementation tool was blocked")
                         raise ForgePilotError(code, detail)
-                    messages.append({"role": "tool", "tool_call_id": call.id,
-                        "content": json.dumps({"content_is_untrusted": True, "output": result.output}, ensure_ascii=False)})
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": result.output})
         outcome = ImplementationOutcome.model_validate_json(response.message.content)
         controlled.audit()
         check_approval()

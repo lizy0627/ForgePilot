@@ -76,14 +76,17 @@ class BootstrapEvidenceBundle(AnalysisEvidenceBundle):
     items: tuple[AnalysisEvidenceItem, ...] = Field(max_length=128)
 
 
-class DraftTaskSpecInput(ArtifactModel):
+class AnalyzeTaskInput(ArtifactModel):
     request: Annotated[Text, StringConstraints(strip_whitespace=False, pattern=r"\S")]
     requested_task_type: Literal["bug_fix", "feature"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
-    repository: RepositorySpec
-    data_policy: DataPolicy
     language: Annotated[str, Field(min_length=1, max_length=128)] = "en"
     project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class DraftTaskSpecInput(AnalyzeTaskInput):
+    repository: RepositorySpec
+    data_policy: DataPolicy
 
 
 class AnalystInput(ArtifactModel):
@@ -97,8 +100,8 @@ class GeneratePlanInput(ArtifactModel):
     project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class PlanTaskInput(DraftTaskSpecInput):
-    evidence: EvidenceBundleArtifact
+class PlanTaskInput(AnalyzeTaskInput):
+    evidence: EvidenceBundle
 
 
 class TaskProposal(ArtifactModel):
@@ -107,8 +110,22 @@ class TaskProposal(ArtifactModel):
     execution_plan: ExecutionPlan
 
 
+def approved_task_context(spec: TaskSpec, *, repair=False) -> dict:
+    """Keep the approved behavior, reproduction inputs and constraints."""
+    fields = {"objective", "acceptance_criteria", "allowed_scope", "forbidden_scope", "test_policy"}
+    if not repair:
+        fields.update({"problem", "assumptions", "risks"})
+    return spec.model_dump(mode="json", include=fields, exclude_defaults=True)
+
+
+def evidence_context(artifacts) -> list[dict]:
+    """Keep distinct findings and their complete source locations across bundles."""
+    findings = dict.fromkeys(item for artifact in artifacts for item in artifact.content.items)
+    return [item.model_dump(mode="json", exclude_none=True) for item in findings]
+
+
 _INPUTS = {
-    "analyze_task": DraftTaskSpecInput,
+    "analyze_task": AnalyzeTaskInput,
     "plan_task": PlanTaskInput,
     "draft_task_spec": DraftTaskSpecInput,
     "root_cause_analysis": AnalystInput,
@@ -168,6 +185,16 @@ def output_schema(stage: str, *, task_spec: TaskSpec | None = None, requested_ta
                 spec["required"].remove("task_type")
             del plan["properties"]["task_spec_artifact_id"]
             plan["required"].remove("task_spec_artifact_id")
+            # Steps already reference criteria. The host can derive their methods
+            # while still checking any explicit verification supplied by a model.
+            step = definitions["PlanStep"]
+            step["required"].remove("verification")
+            step["properties"]["verification"]["uniqueItems"] = True
+            criterion = definitions["AnalysisCriterion"]
+            criterion["properties"]["manual_request"] = {"type": "string", "pattern": r"\S"}
+            criterion["if"] = {"properties": {"verification": {"const": "manual"}}}
+            criterion["then"] = {"required": ["manual_request"]}
+            criterion["else"] = {"not": {"required": ["manual_request"]}}
         # Express required verification modes in JSON Schema so format repair
         # happens inside the same bounded gateway budget.
         spec["properties"]["acceptance_criteria"]["allOf"] = [
@@ -253,7 +280,7 @@ def contract_schemas(*, include_generalist=False, include_bootstrap=False) -> di
 
 
 __all__ = [
-    "AnalysisTaskSpec", "AnalysisEvidenceBundle", "BootstrapEvidenceBundle", "AnalysisEvidenceItem", "DraftTaskSpecInput",
+    "AnalysisTaskSpec", "AnalysisEvidenceBundle", "BootstrapEvidenceBundle", "AnalysisEvidenceItem", "AnalyzeTaskInput", "DraftTaskSpecInput",
     "AnalystInput", "GeneratePlanInput", "PlanTaskInput", "TaskProposal", "contract_schemas", "input_schema", "output_schema",
-    "validate_task_spec", "validate_evidence_bundle", "validate_execution_plan",
+    "approved_task_context", "evidence_context", "validate_task_spec", "validate_evidence_bundle", "validate_execution_plan",
 ]

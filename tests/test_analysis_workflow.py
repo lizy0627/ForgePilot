@@ -1,5 +1,6 @@
 """Exercise the model gateway, artifact checks and durable approval without a network provider."""
 import asyncio
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,8 +11,9 @@ from uuid import uuid4
 
 from forgepilot.agents.analysis import AnalysisRequest, AnalysisService, validate_skill_routes
 from forgepilot.agents.delivery import DeliveryWorkflow
+from forgepilot.agents.review import validate_review
 from forgepilot.agents.workflow_graphs import analysis_with_approval
-from forgepilot.artifacts.models import DataPolicy, TestPolicy
+from forgepilot.artifacts.models import DataPolicy, ReviewReport, TestPolicy
 from forgepilot.errors import ForgePilotError
 from forgepilot.mission_tools import MissionToolDependencies, MissionToolSelection
 from forgepilot.models.contracts import ChatReply
@@ -25,7 +27,7 @@ from forgepilot.sqlite_store import SqliteEventStore
 from forgepilot.tools.registry import FunctionTool
 from forgepilot.tools.repository_tools import Arguments
 from forgepilot.workspace_manager import WorkspaceManager
-from test_delivery_workflow import ScriptedProvider, evidence, gateway, proposal, tool_call
+from test_delivery_workflow import ScriptedProvider, approved_review, evidence, gateway, proposal, tool_call
 
 
 class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
@@ -57,7 +59,8 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.role for c in self.gateway.accounting.snapshot()],
                          ["task_analyst", "task_analyst", "orchestrator"])
         first, _, last = self.provider.calls
-        self.assertEqual(json.loads(first[0][1]["content"]), self.request.model_dump(mode="json"))
+        task_input = {"request": self.request.request, "language": "zh-CN", "requested_task_type": "bug_fix"}
+        self.assertEqual(json.loads(first[0][1]["content"]), task_input)
         names = {tool.name for tool in first[1]}
         self.assertIn("repository_read_range", names)
         self.assertFalse({"repository_apply_patch", "repository_create_file", "cmake_build"} & names)
@@ -65,7 +68,7 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
         artifacts = {a.artifact_type: a for a in self.events.artifacts.list_for_task(self.task)}
         bundle, spec, plan = artifacts["EvidenceBundle"], artifacts["TaskSpec"], artifacts["ExecutionPlan"]
         self.assertEqual(json.loads(last[0][1]["content"]),
-                         {**self.request.model_dump(mode="json"), "evidence": bundle.model_dump(mode="json")})
+                         {**task_input, "evidence": bundle.content.model_dump(mode="json")})
         self.assertEqual(spec.parent_artifact_ids, (bundle.artifact_id,))
         self.assertEqual(plan.parent_artifact_ids, (spec.artifact_id, bundle.artifact_id))
         self.assertEqual(plan.content.task_spec_artifact_id, spec.artifact_id)
@@ -111,6 +114,84 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(names[2] or names[4])
         self.assertNotIn(tool.name, names[3])
         read.assert_awaited_once()
+
+    async def test_existing_click_test_and_diff_inspection_fit_one_step(self):
+        request = self.request.model_copy(update={"request":
+            "Fix counter.h. Keep the layout unchanged and pass counter_increments in counter_test.cpp."})
+        files = {"counter.h": "count = count - 1;", "counter_test.cpp": "button.click(); CHECK(count == 1);"}
+        citations = []
+        for path, code in files.items():
+            (self.source.parent / path).write_bytes(code.encode())
+            citations.append(dict(evidence()["items"][0], evidence_id=f"EV-{len(citations)+1}", path=path,
+                symbol="count", claim=code, reason="Counter click", file_hash=sha256(code.encode()).hexdigest()))
+        batch = [tool_call("repository_read_range", path=path) for path in files]
+        analysis = {"items": citations, "summary": "counter_increments already covers the button click."}
+        plan = proposal(["counter.h"])
+        fields = plan["task_spec"]
+        fields.update(title="Fix counter", objective="Increment on click", risks=["Counter behavior changes."],
+            problem={"observed_behavior": "Decrement", "expected_behavior": "Increment",
+                     "reproduction_steps": ["Run counter_increments."]})
+        fields["acceptance_criteria"][1]["description"] = "counter_increments verifies one increment per click."
+        fields["acceptance_criteria"].append({"id": "AC-3", "description": "Layout is unchanged in the diff.",
+                                              "verification": "inspection"})
+        step = plan["execution_plan"]["steps"][0]
+        step.update(action="Increment the count.", acceptance_criteria_ids=["AC-1", "AC-2", "AC-3"])
+        del step["verification"]
+        service = self.service(ChatReply(message={"role": "assistant", "tool_calls": batch}), analysis, plan)
+        result = await service.run(self.task, request)
+        self.assertEqual(result.status, NodeStatus.AWAITING_HUMAN, result)
+        self.assertEqual(len(self.provider.calls), 3)
+        self.assertFalse(self.provider.calls[-1][1])
+        self.assertEqual(self.provider.payload(-1)["evidence"], analysis)
+        review = service.review(self.task)
+        steps = self.events.artifacts.get(review.plan_artifact_id).content.steps
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0].verification, ("build", "ctest", "inspection"))
+        spec = self.events.artifacts.get(review.task_spec_artifact_id).content
+        self.assertEqual([c.model_dump() for c in spec.acceptance_criteria], fields["acceptance_criteria"])
+
+    async def test_unrequested_manual_check_is_corrected_before_approval(self):
+        invalid = proposal()
+        invalid["task_spec"]["acceptance_criteria"].append({
+            "id": "AC-3", "verification": "manual", "description": "Manually launch the application.",
+            "manual_request": "manually launch the application."})
+        step = invalid["execution_plan"]["steps"][0]
+        step["verification"].append("manual")
+        step["acceptance_criteria_ids"].append("AC-3")
+        for request in (self.request.request, "Fix the exit code. Do not manually launch the application."):
+            with self.subTest(request=request):
+                task = str(uuid4())
+                service = self.service(evidence(), invalid, proposal())
+                result = await service.run(task, self.request.model_copy(update={"request": request}))
+                self.assertEqual(result.status, NodeStatus.AWAITING_HUMAN, result)
+                self.assertIn("manual_request", self.provider.calls[-1][0][-2]["content"])
+                review = service.review(task)
+                spec = self.events.artifacts.get(review.task_spec_artifact_id).content
+                self.assertEqual([c.verification for c in spec.acceptance_criteria], ["build", "ctest"])
+                self.assertEqual(len(self.events.artifacts.list_for_task(task)), 3)
+
+    async def test_explicit_manual_check_requires_human_evidence(self):
+        request = self.request.model_copy(update={"request": "修复程序退出码，必须手动启动，验证退出码为零。"})
+        plan = proposal()
+        plan["task_spec"]["acceptance_criteria"].append({
+            "id": "AC-3", "verification": "manual", "description": "手动启动并确认退出码为零。",
+            "manual_request": "必须手动启动，验证退出码为零"})
+        step = plan["execution_plan"]["steps"][0]
+        del step["verification"]
+        step["acceptance_criteria_ids"].append("AC-3")
+        service = self.service(evidence(), plan)
+        result = await service.run(self.task, request)
+        self.assertEqual(result.status, NodeStatus.AWAITING_HUMAN, result)
+        review = service.review(self.task)
+        spec = self.events.artifacts.get(review.task_spec_artifact_id).content
+        self.assertEqual(spec.acceptance_criteria[-1].verification, "manual")
+        self.assertEqual(self.events.artifacts.get(review.plan_artifact_id).content.steps[0].verification,
+                         ("build", "ctest", "manual"))
+        claimed = approved_review()
+        claimed["acceptance_criteria"].append({"criterion_id": "AC-3", "status": "met", "evidence": "CTest passed."})
+        checked = validate_review(spec, ReviewReport.model_validate(claimed))
+        self.assertEqual(checked.acceptance_criteria[-1].status, "not_verified")
+        self.assertFalse(checked.recommend_delivery)
 
     async def test_auto_classification_and_bounded_plan_correction(self):
         request = self.request.model_copy(update={"requested_task_type": None})
