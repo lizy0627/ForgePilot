@@ -574,12 +574,13 @@ class DeliveryWorkflow(ImplementationService):
             }
             source = "reviewer"
         elif report.failure_classification == "code_failure":
-            # The validator also copies compiler output into compile_errors and
-            # appends an integrity record repeating the failed stage's summary.
+            # CTest discovery is also recorded as integrity. Omit only the
+            # synthetic failure record that repeats the stage summary.
             failures = {
                 "summary": report.summary,
                 "commands": [command.model_dump(mode="json", include={"kind", "exit_code", "output_summary"})
-                             for command in report.commands if command.kind != "integrity"
+                             for command in report.commands
+                             if not (command.kind == "integrity" and command.output_summary == report.summary)
                              and (command.exit_code or (command.kind == "test" and report.tests_failed))],
             }
         else:
