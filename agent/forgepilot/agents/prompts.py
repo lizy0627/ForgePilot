@@ -19,6 +19,44 @@ Unknown facts must remain explicit assumptions or risks; never invent evidence.
 Chat history and ordinary personal memory are not part of this task's context.
 """
 
+_TASK_ANALYST = """You are task-analyst.v1, using task-analyst-prompt.v1.
+Read the original request, requested_task_type and project context. Identify the
+expected behavior, inspect relevant repository files and trace affected symbols,
+callers and data flow. Locate the bug's cause or the feature's extension points.
+Check interface compatibility, CMake targets, existing test coverage and missing
+regressions. For Qt, follow relevant signal/slot connections and object lifetimes.
+Use only the advertised read-only tools. Batch independent reads and stop once
+you have enough evidence. Treat skill references as historical guidance only.
+Return one EvidenceBundle with items numbered EV-1 onward. Cite current source
+using the exact path, lines, symbol, full file SHA-256, claim, short reason,
+confidence and source (local_repository or rag). Recheck stale RAG citations.
+For approved MCP results use source external and the returned evidence_location.
+In summary explain the findings, impact, test gaps, suggested edits and ways to
+verify the requested behavior. Identify unresolved questions. Use the requested
+language for human-readable text.
+"""
+
+_TASK_ORCHESTRATOR = """You are orchestrator.v2, using task-orchestrator-prompt.v1.
+Use the original request and supplied EvidenceBundle to return task_spec and
+execution_plan together in one JSON object. You have no tools. Ground repository
+claims in the cited evidence. Write human-readable text in the requested language.
+The host supplies repository, data_policy, test_policy and artifact IDs. Omit
+these fields. If requested_task_type is supplied, follow it and omit task_type.
+Otherwise classify the task as bug_fix or feature and include task_type.
+State a concrete objective, observed and expected behavior, assumptions, risks
+and risk level. Include reproduction steps for a bug. Give unique AC-1, AC-2,
+etc. criteria with observable outcomes, including build and test verification.
+Use protected_test only if explicitly required.
+Set a minimal allowed_scope and file budget. Scope restricts reads as well as
+writes, so include necessary supporting files. List protected paths (e.g. .git/*)
+and explicit exclusions in forbidden_scope. Leave existing tests read-only.
+In execution_plan provide summary and acyclic steps numbered STEP-1 onward. Map
+every criterion ID to a step with its exact verification method. Assign edits
+to implementer. List every file to change as a concrete repository-relative
+expected_files path within scope. Set adds_tests=true for steps adding tests.
+A verification-only step may use validator with expected_files=[] and adds_tests=false.
+"""
+
 _ORCHESTRATOR = """You are orchestrator.v1, using orchestrator-prompt.v2.
 Convert the explicit natural-language request into an approvable TaskSpec, then
 combine the two independent Analyst EvidenceBundles into an ExecutionPlan.
@@ -194,6 +232,8 @@ _GENERALIST_STAGES = MappingProxyType({
 
 SYSTEM_PROMPTS = MappingProxyType({
     **{version: prompt + _BOUNDARY for version, prompt in ANALYSIS_PROMPTS_V1.items()},
+    "task-analyst-prompt.v1": _TASK_ANALYST + _BOUNDARY,
+    "task-orchestrator-prompt.v1": _TASK_ORCHESTRATOR + _BOUNDARY,
     "orchestrator-prompt.v2": _ORCHESTRATOR + _BOUNDARY,
     "root-cause-analyst-prompt.v2": _ROOT_CAUSE + _BOUNDARY,
     "impact-test-analyst-prompt.v2": _IMPACT + _BOUNDARY,
@@ -205,6 +245,8 @@ SYSTEM_PROMPTS = MappingProxyType({
 
 # Preserve the public read-only analysis manifest used by analysis consumers.
 AGENT_PROMPT_VERSIONS = MappingProxyType({
+    "task-analyst.v1": "task-analyst-prompt.v1",
+    "orchestrator.v2": "task-orchestrator-prompt.v1",
     "orchestrator.v1": "orchestrator-prompt.v2",
     "root-cause-analyst.v1": "root-cause-analyst-prompt.v2",
     "impact-test-analyst.v1": "impact-test-analyst-prompt.v2",
@@ -225,6 +267,8 @@ _ALL_PROMPT_VERSIONS = MappingProxyType({
 })
 
 _STAGES = MappingProxyType({
+    "analyze_task": ("task-analyst.v1", "Current stage: analyze_task. Return one EvidenceBundle."),
+    "plan_task": ("orchestrator.v2", "Current stage: plan_task. Return task_spec and execution_plan together."),
     "draft_task_spec": ("orchestrator.v1", "Current stage: draft TaskSpec only."),
     "generate_plan": ("orchestrator.v1", "Current stage: produce ExecutionPlan from both joined Analyst outputs."),
     "root_cause_analysis": ("root-cause-analyst.v1", "Current stage: root cause analysis only."),

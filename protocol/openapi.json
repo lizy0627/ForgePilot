@@ -6144,7 +6144,8 @@
           "node_id": {
             "enum": [
               "root_cause_analysis",
-              "impact_test_analysis"
+              "impact_test_analysis",
+              "analyze_task"
             ],
             "title": "Node Id",
             "type": "string"

@@ -247,7 +247,8 @@ class MissionCreation:
                     or locked_task_spec.data_policy != getattr(workflow, "mission_data_policy", DataPolicy())):
                 raise ForgePilotError("policy_denied", "Locked TaskSpec changed trusted toolchain or data policy")
             if selected_skills:
-                validate_skill_routes(workflow, selected_skills, getattr(workflow, "mission_data_policy", DataPolicy()))
+                validate_skill_routes(workflow, selected_skills, getattr(workflow, "mission_data_policy", DataPolicy()),
+                                      combined=locked_task_spec is None)
                 workflow.mission_skills = selected_skills
             from ..presets import preview_mission_build
             from ..build_process import build_environment

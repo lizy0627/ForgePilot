@@ -62,7 +62,7 @@ class ModelRoute(BaseModel):
     route_id: Identifier
     primary: Identifier
     fallback: Identifier | None = None
-    role: Literal["orchestrator", "root_cause_analyst", "impact_test_analyst",
+    role: Literal["orchestrator", "task_analyst", "root_cause_analyst", "impact_test_analyst",
                   "implementer", "reviewer", "repair", "generalist"] | None = None
 
     @model_validator(mode="after")

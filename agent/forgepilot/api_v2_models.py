@@ -276,7 +276,7 @@ class SkillPage(BaseModel):
 
 
 class SkillInjection(SelectedSkill):
-    node_id: SkillStage
+    node_id: Literal[SkillStage, "analyze_task"]
     attempt: int = Field(ge=1)
 
 

@@ -30,7 +30,8 @@ from ..models.accounting import ModelBudget
 from ..orchestration.analysis_review import AnalysisReviewStore, scope_content
 from ..orchestration.frozen_graph import read_frozen_graph
 from ..orchestration.graph import validate_graph
-from ..orchestration.models import GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus, NodeType, FailureKind
+from ..orchestration.models import (GraphDefinition, NodeDefinition, NodeMetrics, NodeResult, NodeStatus,
+                                    NodeType, FailureKind, _plain_json)
 from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
 from ..orchestration.runner import GraphRunner
 from ..orchestration.storage import GraphStorage
@@ -45,7 +46,8 @@ from .legacy_definitions import read_legacy_limits
 from .prompts import get_prompt
 from .project_context import is_bootstrap
 from .registry import AgentRegistry, legacy_definition
-from .workflow_graphs import analysis_with_approval, execution_approval, verify_workflow_graph
+from .workflow_graphs import (analysis_evidence_node, analysis_request_node, analysis_with_approval,
+                              execution_approval, verify_workflow_graph)
 
 
 class ScopeExpansion(ArtifactModel):
@@ -166,14 +168,13 @@ class ImplementationService:
         graph = read_frozen_graph(run)
         if graph.graph_id == "controlled-implementation.v1":
             expected = self.graph(task_id)
-        elif graph.graph_id in {"task-analysis-implementation.v1", "task-analysis-implementation-locked.v1"}:
-            from .analysis import AnalysisRequest
-            draft = graph.node("draft_task_spec")
-            from ..orchestration.models import _plain_json
-            locked = _plain_json(draft.settings["task_spec"]) if graph.graph_id.endswith("-locked.v1") else None
-            expected = self.build_analysis_graph(task_id,
-                AnalysisRequest.model_validate(_plain_json(draft.settings["request"])),
-                locked_task_spec=locked)
+        elif graph.graph_id in {"task-analysis-implementation.v1", "task-analysis-implementation.v2",
+                               "task-analysis-implementation-locked.v1"}:
+            source = analysis_request_node(graph)
+            if source is None:
+                raise ForgePilotError("graph_definition", "Frozen task has no analysis request")
+            locked = _plain_json(source.settings["task_spec"]) if graph.graph_id.endswith("-locked.v1") else None
+            expected = self.build_analysis_graph(task_id, _plain_json(source.settings["request"]), locked_task_spec=locked)
         else:
             raise ForgePilotError("graph_definition", "Task was not created as an implementation graph")
         return verify_workflow_graph(graph, expected, "Persisted implementation definition or limits changed")
@@ -201,19 +202,18 @@ class ImplementationService:
                 initial_file_count=len(snapshot.file_hashes), initial_file_hashes=dict(snapshot.file_hashes))
                 if all(is_starter_path(path) for path in snapshot.file_hashes) else None)
             return request.model_copy(update={"project_context": project_context})
-        from ..orchestration.models import _plain_json
-        graph = read_frozen_graph(run)
-        draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
-        frozen = AnalysisRequest.model_validate(_plain_json(draft.settings["request"])) if draft else None
+        source = analysis_request_node(read_frozen_graph(run))
+        frozen = AnalysisRequest.model_validate(_plain_json(source.settings["request"])) if source else None
         return request.model_copy(update={"project_context": frozen.project_context if frozen else None})
 
     def build_analysis_graph(self, task_id, request, *, locked_task_spec=None):
         request = self.freeze_analysis_request(task_id, request)
         analysis = self._analysis_for(task_id).graph(request, locked_task_spec=locked_task_spec)
-        graph_id = "task-analysis-implementation-locked.v1" if locked_task_spec is not None else "task-analysis-implementation.v1"
-        return GraphDefinition(graph_id, 1, (
+        graph_id = ("task-analysis-implementation-locked.v1" if locked_task_spec is not None
+                    else f"task-analysis-implementation.v{analysis.version}")
+        return GraphDefinition(graph_id, analysis.version, (
             *analysis_with_approval(analysis, execution_approval()),
-            self._implementer_node("join_evidence"),
+            self._implementer_node(analysis_evidence_node(analysis).node_id),
         ), analysis.edges)
 
     async def prepare_analysis(self, task_id, request, *, locked_task_spec=None):
@@ -344,7 +344,7 @@ class ImplementationService:
                 or gate.status is not NodeStatus.AWAITING_HUMAN
                 or self.runner.store.recovery_required(review.task_id)):
             raise ForgePilotError("invalid_state", "Execution approval gate is not awaiting review")
-        if any(node.node_id == "join_evidence" for node in snapshot.nodes):
+        if analysis_evidence_node(snapshot) is not None:
             self._analysis_for(review.task_id).validate_review_evidence(review.task_id)
         else:
             for artifact_id in gate.result.output_artifact_ids:
@@ -426,7 +426,7 @@ class ImplementationService:
             self._active.discard(task_id)
 
     def _verify_evidence(self, task_id, bundle):
-        if any(node.node_id == "draft_task_spec" for node in self.runner.store.snapshot(task_id).nodes):
+        if analysis_request_node(self.runner.store.snapshot(task_id)) is not None:
             self._analysis_for(task_id).verify_evidence(task_id, bundle)
         else:
             validate_evidence(bundle, self.repository_for(task_id))
@@ -504,7 +504,6 @@ class ImplementationService:
                 await monitor
 
     def _writer_budget(self, task_id, node, previous_attempt):
-        from ..orchestration.models import _plain_json
         limits = self.limits
         if "limits" in node.settings:
             limits = _plain_json(node.settings["limits"])
@@ -589,8 +588,7 @@ class ImplementationService:
                    "approved_existing_tests": list(approved_tests)}
         payload.update(self._extra_agent_payload(context))
         project_context = (self._analysis_for(context.task_id).project_context(context.task_id)
-            if any(node.node_id == "draft_task_spec"
-                   for node in self.runner.store.snapshot(context.task_id).nodes) else None)
+            if analysis_request_node(self.runner.store.snapshot(context.task_id)) is not None else None)
         bootstrap = is_bootstrap(project_context)
         if bootstrap:
             payload["project_context"] = project_context.model_dump(mode="json")

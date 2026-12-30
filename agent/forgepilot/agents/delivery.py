@@ -33,14 +33,15 @@ from ..validation_evidence import validation_passed
 from .implementation import ImplementationService
 from .workflow_graphs import (
     LEGACY_DELIVERY_GRAPH_IDS, LOCKED_ANALYSIS_DELIVERY_IDS, MULTI_AGENT_DELIVERY_IDS,
-    ORDINARY_ANALYSIS_DELIVERY_IDS, SINGLE_AGENT_DELIVERY_IDS, analysis_with_approval, execution_approval,
-    verify_workflow_graph,
+    ORDINARY_ANALYSIS_DELIVERY_IDS, SINGLE_AGENT_DELIVERY_IDS, analysis_request_node, analysis_with_approval,
+    execution_approval, verify_workflow_graph,
 )
 
 
 # Each graph version must opt in to validation without a protected Oracle.
 _PUBLIC_VALIDATION_GRAPH_IDS = frozenset({
     "task-analysis-delivery.v2", "task-analysis-delivery.v3", "task-analysis-delivery.v4",
+    "task-analysis-delivery.v5",
 })
 
 
@@ -135,10 +136,11 @@ class DeliveryWorkflow(ImplementationService):
             allow_locked_test_scope=allow_locked_test_scope, skills=skills)
         execution = self.graph(task_id)
         gate = execution.node("execution_approval")
-        graph_id = f"task-analysis-delivery.v{execution.version}"
+        version = 5 if analysis.graph_id == "task-analysis.v2" else execution.version
+        graph_id = f"task-analysis-delivery.v{version}"
         if locked_task_spec is not None:
             graph_id = "task-analysis-delivery-single-locked.v2" if self.single_agent else "task-analysis-delivery-locked.v2"
-        return GraphDefinition(graph_id, execution.version, (
+        return GraphDefinition(graph_id, version, (
             *analysis_with_approval(analysis, gate),
             *(node for node in execution.nodes if node.node_id != gate.node_id),
         ), (*analysis.edges, *execution.edges))
@@ -155,13 +157,15 @@ class DeliveryWorkflow(ImplementationService):
             expected = self.graph(task_id)
         elif graph.graph_id in ORDINARY_ANALYSIS_DELIVERY_IDS | LOCKED_ANALYSIS_DELIVERY_IDS:
             from .analysis import AnalysisRequest, stored_graph_skills, validate_skill_routes
-            draft = graph.node("draft_task_spec")
-            locked = _plain_json(draft.settings["task_spec"]) if graph.graph_id in LOCKED_ANALYSIS_DELIVERY_IDS else None
-            request = AnalysisRequest.model_validate(_plain_json(draft.settings["request"]))
+            source = analysis_request_node(graph)
+            if source is None:
+                raise ForgePilotError("graph_definition", "Frozen task has no analysis request")
+            locked = _plain_json(source.settings["task_spec"]) if graph.graph_id in LOCKED_ANALYSIS_DELIVERY_IDS else None
+            request = AnalysisRequest.model_validate(_plain_json(source.settings["request"]))
             skills = stored_graph_skills(self.events, task_id, graph)
-            validate_skill_routes(self, skills, request.data_policy)
+            validate_skill_routes(self, skills, request.data_policy, combined=graph.graph_id == "task-analysis-delivery.v5")
             expected = self.build_analysis_graph(task_id, request, locked_task_spec=locked, skills=skills,
-                allow_locked_test_scope=bool(draft.settings.get("allow_locked_test_scope", False)))
+                allow_locked_test_scope=bool(source.settings.get("allow_locked_test_scope", False)))
         else:
             raise ForgePilotError("graph_definition", "Task is not a validated delivery graph")
         return verify_workflow_graph(graph, expected, "Frozen delivery graph changed")
@@ -224,9 +228,9 @@ class DeliveryWorkflow(ImplementationService):
             # Initialization is host-owned admission state in the frozen graph,
             # never inferred from a missing CMakeLists.txt or the current tree.
             graph = self.load_frozen_graph(context.task_id)
-            draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
-            project_context = (_plain_json(draft.settings["request"]).get("project_context")
-                               if draft is not None else None)
+            source = analysis_request_node(graph)
+            project_context = (_plain_json(source.settings["request"]).get("project_context")
+                               if source is not None else None)
             approved_tests = (spec.content.test_policy.modifiable_existing_test_patterns
                 if self._granted(context.task_id, spec, plan, "existing_tests") else ())
             self._await(self.validator.capture(context.task_id, spec.content,

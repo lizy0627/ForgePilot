@@ -282,7 +282,7 @@ class GatewayClient:
     def _check_tools(self, tools):
         if self.role is None:
             return
-        from ..policy import Capability, LEGACY_ALIASES, PolicyEngine, Principal, TOOL_CAPABILITIES
+        from ..policy import ANALYST_AGENT_ROLES, Capability, LEGACY_ALIASES, PolicyEngine, Principal, TOOL_CAPABILITIES
         for tool in tools or []:
             name = LEGACY_ALIASES.get(tool.name, tool.name)
             capability = TOOL_CAPABILITIES.get(name)
@@ -296,7 +296,7 @@ class GatewayClient:
                 raise ForgePilotError("policy_denied", "Tool outside Agent declared capabilities")
             if capability != Capability.MCP_READ:
                 PolicyEngine().require(Principal(self.role), capability)
-            elif self.role not in ("root_cause_analyst", "impact_test_analyst"):
+            elif self.role not in ANALYST_AGENT_ROLES:
                 raise ForgePilotError("policy_denied", "MCP is unavailable to this Agent")
 
     async def _request(self, messages, tools, *, stream, output_schema, diagnostics=None, model_started=None,

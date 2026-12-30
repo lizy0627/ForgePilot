@@ -132,7 +132,8 @@
         "implementer",
         "reviewer",
         "repair",
-        "generalist"
+        "generalist",
+        "task_analyst"
       ],
       "title": "Role",
       "type": "string"

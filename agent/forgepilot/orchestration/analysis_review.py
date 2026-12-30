@@ -51,6 +51,13 @@ class AnalysisReviewStore:
         self.graphs = events.graphs
 
     @_storage_boundary
+    def publish(self, spec, plan):
+        """The joint planning node must never publish half a review package."""
+        with self.events.artifacts.write_transaction() as register:
+            register(spec)
+            register(plan)
+
+    @_storage_boundary
     def bind(self, task_id, spec, plan):
         """Called only inside the running gate, before its visible publication."""
         with self.events._transaction():
@@ -120,7 +127,7 @@ class AnalysisReviewStore:
         return self.events.missions.get_approval(approval_id)
 
     @_storage_boundary
-    def replace(self, review, spec, plan, gate_definition, policy_hash):
+    def replace(self, review, spec, plan, gate_definition, policy_hash, *, evidence_ids):
         """Publish both artifacts and a new gate attempt if the reviewed package is current."""
         with self.events.artifacts.write_transaction() as register:
             db = self.events._db
@@ -135,7 +142,8 @@ class AnalysisReviewStore:
             row = db.execute("SELECT * FROM graph_node_states WHERE task_id=? AND node_id=?",
                              (review.task_id, self.gate_id)).fetchone()
             attempt = row["attempt"] + 1
-            pairs = ((spec.artifact_id, spec.content_sha256), (plan.artifact_id, plan.content_sha256))
+            pairs = ((spec.artifact_id, spec.content_sha256), (plan.artifact_id, plan.content_sha256),
+                     *((item, self.events.artifacts.get(item).content_sha256) for item in evidence_ids))
             key = idempotency_key(task_id=review.task_id, node_id=self.gate_id, attempt=attempt,
                 input_artifact_hashes=tuple(p[1] for p in pairs),
                 agent_definition_hash=gate_definition.effective_agent_definition_hash, policy_hash=policy_hash)

@@ -6,7 +6,9 @@ from typing import Literal
 
 from pydantic import Field
 
-from .definitions import AGENT_SCHEMA_VERSION, AgentDefinition as CurrentDefinition, AgentLimits as CurrentLimits
+from .definitions import (
+    AGENT_SCHEMA_VERSION, AgentDefinition as CurrentDefinition, AgentLimits as CurrentLimits, LegacyAgentRole,
+)
 
 
 # Keep the published v1 schema names and field semantics, including the optional
@@ -23,6 +25,7 @@ class AgentDefinition(CurrentDefinition):
     """Data-only Agent contract; it cannot name Python modules, callables, or entry points."""
 
     schema_version: Literal["1.0"] = "1.0"
+    role: LegacyAgentRole
     limits: AgentLimits
 
     def current(self) -> CurrentDefinition:

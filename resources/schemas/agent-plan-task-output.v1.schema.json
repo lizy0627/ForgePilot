@@ -1,0 +1,438 @@
+{
+  "$defs": {
+    "AllowedScope": {
+      "additionalProperties": false,
+      "properties": {
+        "max_changed_files": {
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Changed Files",
+          "type": "integer"
+        },
+        "path_patterns": {
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Path Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path_patterns",
+        "max_changed_files"
+      ],
+      "title": "AllowedScope",
+      "type": "object"
+    },
+    "AnalysisCriterion": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "maxLength": 2048,
+          "minLength": 8,
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 32,
+          "pattern": "^AC-[1-9][0-9]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "verification": {
+          "enum": [
+            "build",
+            "test",
+            "ctest",
+            "protected_test",
+            "static_analysis",
+            "inspection",
+            "manual"
+          ],
+          "title": "Verification",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "verification"
+      ],
+      "title": "AnalysisCriterion",
+      "type": "object"
+    },
+    "AnalysisTaskSpec": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "task_type": {
+                "const": "bug_fix"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "problem": {
+                "properties": {
+                  "reproduction_steps": {
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "reproduction_steps"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "acceptance_criteria": {
+          "allOf": [
+            {
+              "contains": {
+                "properties": {
+                  "verification": {
+                    "const": "build"
+                  }
+                },
+                "required": [
+                  "verification"
+                ]
+              }
+            },
+            {
+              "contains": {
+                "properties": {
+                  "verification": {
+                    "enum": [
+                      "test",
+                      "ctest",
+                      "protected_test"
+                    ]
+                  }
+                },
+                "required": [
+                  "verification"
+                ]
+              }
+            }
+          ],
+          "items": {
+            "$ref": "#/$defs/AnalysisCriterion"
+          },
+          "maxItems": 64,
+          "minItems": 2,
+          "title": "Acceptance Criteria",
+          "type": "array"
+        },
+        "allowed_scope": {
+          "$ref": "#/$defs/AllowedScope"
+        },
+        "assumptions": {
+          "items": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "forbidden_scope": {
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Forbidden Scope",
+          "type": "array"
+        },
+        "objective": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Objective",
+          "type": "string"
+        },
+        "problem": {
+          "$ref": "#/$defs/TaskProblem"
+        },
+        "risk_level": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "title": "Risk Level",
+          "type": "string"
+        },
+        "risks": {
+          "items": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Risks",
+          "type": "array"
+        },
+        "task_type": {
+          "enum": [
+            "bug_fix",
+            "feature"
+          ],
+          "title": "Task Type",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_type",
+        "title",
+        "objective",
+        "problem",
+        "acceptance_criteria",
+        "allowed_scope",
+        "forbidden_scope",
+        "assumptions",
+        "risks",
+        "risk_level"
+      ],
+      "title": "AnalysisTaskSpec",
+      "type": "object"
+    },
+    "ExecutionPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "summary": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "steps",
+        "summary"
+      ],
+      "title": "ExecutionPlan",
+      "type": "object"
+    },
+    "PlanFileCriteria": {
+      "additionalProperties": false,
+      "description": "A reviewed file-specific subset of the step's acceptance criteria.",
+      "properties": {
+        "acceptance_criteria_ids": {
+          "items": {
+            "maxLength": 32,
+            "pattern": "^[A-Z][A-Z0-9]*-[1-9][0-9]*$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Acceptance Criteria Ids",
+          "type": "array"
+        },
+        "path": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "reason",
+        "acceptance_criteria_ids"
+      ],
+      "title": "PlanFileCriteria",
+      "type": "object"
+    },
+    "PlanStep": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance_criteria_ids": {
+          "items": {
+            "maxLength": 32,
+            "pattern": "^[A-Z][A-Z0-9]*-[1-9][0-9]*$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Acceptance Criteria Ids",
+          "type": "array"
+        },
+        "action": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "adds_tests": {
+          "title": "Adds Tests",
+          "type": "boolean"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "maxLength": 32,
+            "pattern": "^[A-Z][A-Z0-9]*-[1-9][0-9]*$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Depends On",
+          "type": "array"
+        },
+        "expected_files": {
+          "default": [],
+          "items": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Expected Files",
+          "type": "array"
+        },
+        "file_criteria": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanFileCriteria"
+          },
+          "maxItems": 128,
+          "title": "File Criteria",
+          "type": "array"
+        },
+        "owner": {
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
+          "title": "Owner",
+          "type": "string"
+        },
+        "risk": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Risk",
+          "type": "string"
+        },
+        "step_id": {
+          "maxLength": 32,
+          "pattern": "^[A-Z][A-Z0-9]*-[1-9][0-9]*$",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "verification": {
+          "items": {
+            "enum": [
+              "build",
+              "test",
+              "ctest",
+              "protected_test",
+              "static_analysis",
+              "inspection",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Verification",
+          "type": "array"
+        }
+      },
+      "required": [
+        "step_id",
+        "owner",
+        "action",
+        "verification",
+        "risk",
+        "adds_tests",
+        "acceptance_criteria_ids"
+      ],
+      "title": "PlanStep",
+      "type": "object"
+    },
+    "TaskProblem": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_behavior": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Expected Behavior",
+          "type": "string"
+        },
+        "observed_behavior": {
+          "maxLength": 8192,
+          "minLength": 1,
+          "title": "Observed Behavior",
+          "type": "string"
+        },
+        "reproduction_steps": {
+          "default": [],
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Reproduction Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "observed_behavior",
+        "expected_behavior"
+      ],
+      "title": "TaskProblem",
+      "type": "object"
+    }
+  },
+  "$id": "https://forgepilot.local/schemas/agent-plan-task-output.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The complete package. Its model-facing schema omits host-owned fields.",
+  "properties": {
+    "execution_plan": {
+      "$ref": "#/$defs/ExecutionPlan"
+    },
+    "task_spec": {
+      "$ref": "#/$defs/AnalysisTaskSpec"
+    }
+  },
+  "required": [
+    "task_spec",
+    "execution_plan"
+  ],
+  "title": "TaskProposal",
+  "type": "object"
+}

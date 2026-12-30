@@ -24,11 +24,13 @@ class ModelRouter:
         self.configuration = ModelConfiguration.model_validate(configuration)
 
     def resolve(self, use_case: str, role: str | None = None) -> ResolvedRoute:
-        candidates = [route for route in self.configuration.routes
-                      if route.route_id == use_case and route.role in (None, role)]
-        if not candidates:
+        routes = {route.role: route for route in self.configuration.routes if route.route_id == use_case}
+        selected = routes.get(role) or routes.get(None)
+        if selected is None and use_case == "analysis" and role == "task_analyst":
+            # Older role-specific configurations may have no shared analysis route.
+            selected = routes.get("root_cause_analyst") or routes.get("impact_test_analyst")
+        if selected is None:
             raise ForgePilotError("llm_config", "No model route for this use case and role")
-        selected = next((route for route in candidates if role is not None and route.role == role), candidates[0])
         return ResolvedRoute(
             self.configuration.profile(selected.primary),
             self.configuration.profile(selected.fallback) if selected.fallback else None,

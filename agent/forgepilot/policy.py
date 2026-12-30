@@ -84,13 +84,14 @@ FORBIDDEN_TOOLS = frozenset({
     "arbitrary_shell", "shell", "raw_powershell", "powershell", "raw_cmd", "cmd",
     "unrestricted_python", "python", "git_commit", "git_push", "commit", "push",
 })
+ANALYST_AGENT_ROLES = frozenset({"task_analyst", "root_cause_analyst", "impact_test_analyst"})
 
 
 def normalize_role(role: str | Role) -> Role | None:
-    aliases = {"root_cause_analyst": Role.ANALYST, "impact_test_analyst": Role.ANALYST,
-               "repair": Role.IMPLEMENTER}
     try:
-        return aliases.get(role) or Role(role)
+        if role in ANALYST_AGENT_ROLES:
+            return Role.ANALYST
+        return Role.IMPLEMENTER if role == "repair" else Role(role)
     except (ValueError, TypeError):
         return None
 

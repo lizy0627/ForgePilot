@@ -10,13 +10,28 @@ LEGACY_DELIVERY_GRAPH_IDS = frozenset({
     "validated-delivery.v1", "validated-delivery-single.v1", "task-analysis-delivery.v1",
     "task-analysis-delivery-locked.v1", "task-analysis-delivery-single-locked.v1",
 })
-ORDINARY_ANALYSIS_DELIVERY_IDS = frozenset(f"task-analysis-delivery.v{v}" for v in (2, 3, 4))
+_PREVIOUS_ANALYSIS_DELIVERY_IDS = frozenset(f"task-analysis-delivery.v{v}" for v in (2, 3, 4))
+LEGACY_ORDINARY_ANALYSIS_IDS = _PREVIOUS_ANALYSIS_DELIVERY_IDS | {
+    "task-analysis.v1", "task-analysis-implementation.v1",
+}
+ORDINARY_ANALYSIS_DELIVERY_IDS = _PREVIOUS_ANALYSIS_DELIVERY_IDS | {"task-analysis-delivery.v5"}
 MULTI_AGENT_DELIVERY_IDS = frozenset(f"validated-delivery.v{v}" for v in (2, 3, 4))
 SINGLE_AGENT_DELIVERY_IDS = frozenset(f"validated-delivery-single.v{v}" for v in (2, 3, 4))
 # Locked analysis graphs retain their v2 ID even with a v3/v4 graph version.
 LOCKED_ANALYSIS_DELIVERY_IDS = frozenset({
     "task-analysis-delivery-locked.v2", "task-analysis-delivery-single-locked.v2",
 })
+ANALYSIS_REQUEST_NODES = frozenset({"analyze_task", "draft_task_spec"})
+
+
+def analysis_request_node(graph):
+    """Find the host-frozen request in an ordinary, historical or locked analysis."""
+    return next((node for node in graph.nodes if node.node_id in ANALYSIS_REQUEST_NODES), None)
+
+
+def analysis_evidence_node(graph):
+    """Find the evidence the approval gate consumes, including on a stored snapshot."""
+    return next((node for node in graph.nodes if node.node_id in {"analyze_task", "join_evidence"}), None)
 
 
 def execution_approval(**settings) -> NodeDefinition:

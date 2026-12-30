@@ -1,4 +1,4 @@
-"""Read-only TaskSpec -> two Analysts -> joined evidence -> reviewed plan.
+"""Read-only project analysis followed by one reviewed specification and plan.
 
 The synchronous durable graph runs on worker threads; all model and tool I/O
 stays on the caller's one asyncio loop. No chat history or memory is accepted.
@@ -12,7 +12,7 @@ import json
 
 from pydantic import Field
 
-from ..artifacts.models import DataPolicy, EvidenceBundle, ExecutionPlan, TaskSpec
+from ..artifacts.models import DataPolicy, EvidenceBundle, ExecutionPlan, TaskSpec, TestPolicy
 from ..artifacts.store import ArtifactStorageError
 from ..artifacts.validation import ArtifactRelationshipError, create_artifact
 from ..errors import ForgePilotError, node_failure_reason
@@ -28,17 +28,19 @@ from ..orchestration.node_handlers import HandlerRegistry, NodeExecutionError
 from ..orchestration.runner import GraphRunner
 from ..orchestration.storage import GraphStorage
 from ..orchestration.execution import coordinator_for_storage
-from ..skills.models import SkillStage
-from ..skills.selection import skill_manifest_sha256, skill_reference_payload
+from ..skills.selection import check_skill_budget, skill_manifest_sha256, skill_reference_payload, skills_for_stage
 from .definitions import AgentRole
 from .registry import AgentRegistry
 from .prompts import get_prompt
 from .contracts import (
-    DraftTaskSpecInput, output_schema, validate_evidence_bundle, validate_execution_plan, validate_task_spec,
+    DraftTaskSpecInput, TaskProposal, output_schema, validate_evidence_bundle, validate_execution_plan, validate_task_spec,
 )
 from .analysis_tools import build_analysis_registry, validate_evidence
 from .project_context import is_bootstrap
-from .workflow_graphs import verify_workflow_graph
+from .workflow_graphs import (
+    ANALYSIS_REQUEST_NODES, LEGACY_ORDINARY_ANALYSIS_IDS, analysis_evidence_node, analysis_request_node,
+    verify_workflow_graph,
+)
 
 
 class AnalysisRequest(DraftTaskSpecInput):
@@ -47,6 +49,8 @@ class AnalysisRequest(DraftTaskSpecInput):
 
 
 STAGES = {
+    "analyze_task": ("task-analyst.v1", EvidenceBundle),
+    "plan_task": ("orchestrator.v2", TaskProposal),
     "draft_task_spec": ("orchestrator.v1", TaskSpec),
     "root_cause_analysis": ("root-cause-analyst.v1", EvidenceBundle),
     "impact_test_analysis": ("impact-test-analyst.v1", EvidenceBundle),
@@ -54,8 +58,10 @@ STAGES = {
     "generalist_analysis": ("generalist.v1", EvidenceBundle),
     "generalist_plan": ("generalist.v1", ExecutionPlan),
 }
+_PLAN_STAGES = {"plan_task", "generate_plan", "generalist_plan"}
 
-SKILL_STAGE_ROLES: dict[SkillStage, AgentRole] = {
+SKILL_STAGE_ROLES: dict[str, AgentRole] = {
+    "analyze_task": "task_analyst",
     "root_cause_analysis": "root_cause_analyst",
     "impact_test_analysis": "impact_test_analyst",
 }
@@ -78,18 +84,22 @@ def _bootstrap_guidance(stage):
             "Describe the requested new project behavior, minimal allowed implementation/build/test paths, "
             "and observable build and test acceptance criteria. Do not assume a Qt demo or existing code."
         )
-    if stage in {"generate_plan", "generalist_plan"}:
-        return guidance + (
+    if stage in _PLAN_STAGES:
+        instruction = (
+            "Use the request and analysis summary to specify the new project and plan its files, "
+            "dependencies, build setup, tests and observable acceptance criteria."
+            if stage == "plan_task" else
             "Use both independent analyst summaries in the joined EvidenceBundle to plan concrete new files, "
             "dependencies, build setup, tests and acceptance verification within the frozen TaskSpec scope."
+        )
+        return guidance + instruction + (
             " Every step creating test files or test build configuration must set adds_tests=true. "
             "List every file to create as an exact expected_files path. Keep preserved files outside the write plan."
         )
-    focus = (
-        "Analyze the minimal project structure, entry point, core implementation organization and dependencies."
-        if stage == "root_cause_analysis" else
-        "Analyze build configuration, the testing strategy and concrete acceptance verification methods."
-    )
+    focus = {
+        "analyze_task": "Recommend a minimal project layout, entry point, dependencies, build and test strategy.",
+        "root_cause_analysis": "Analyze the minimal project structure, entry point, core implementation organization and dependencies.",
+    }.get(stage, "Analyze build configuration, the testing strategy and concrete acceptance verification methods.")
     return guidance + focus + (
         ' Return exactly one JSON object with only these top-level keys: {"items": [], "summary": "..."}. '
         "Keep summary a nonempty string containing concise design recommendations, targeting at most 1200 "
@@ -100,9 +110,15 @@ def _bootstrap_guidance(stage):
     )
 
 
-def validate_skill_routes(workflow, skills, data_policy):
+def _skill_targets(skills, combined):
+    if combined and skills:
+        return {"analyze_task"}
+    return {stage for skill in skills for stage in skill.content.stages}
+
+
+def validate_skill_routes(workflow, skills, data_policy, *, combined=True):
     """Check the actual analyst roles and all provider candidates before admission or use."""
-    for stage in sorted({stage for skill in skills for stage in skill.content.stages}):
+    for stage in sorted(_skill_targets(skills, combined)):
         expected_role = SKILL_STAGE_ROLES.get(stage)
         if getattr(workflow, "single_agent", False) or expected_role is None:
             raise ForgePilotError("skill_stage_unavailable", f"No read-only skill target for {stage}")
@@ -116,14 +132,16 @@ def validate_skill_routes(workflow, skills, data_policy):
             route = workflow.gateway.router.validate_agent(definition)
         except (AttributeError, ForgePilotError):
             raise ForgePilotError("skill_route_denied", f"Skill requires a valid model route for {stage}") from None
-        local_only = any(skill.content.usage_scope == "local_only" for skill in skills if stage in skill.content.stages)
+        if combined:
+            check_skill_budget(skills, stage)
+        local_only = any(skill.content.usage_scope == "local_only" for skill in skills_for_stage(skills, stage))
         if (local_only or not data_policy.cloud_model_allowed) and route_uses_cloud(route):
             raise ForgePilotError("skill_route_denied", f"Skill requires local primary and fallback models for {stage}")
 
 
 def validate_skill_bindings(graph, skills, *, error_code="skill_stage_unavailable"):
     """Every selected stage must be bound to its designated analyst handler and manifest."""
-    stages = {stage for skill in skills for stage in skill.content.stages}
+    stages = _skill_targets(skills, any(node.node_id == "analyze_task" for node in graph.nodes))
     bound = [node for node in graph.nodes if "skill_manifest_sha256" in node.settings]
     digest = skill_manifest_sha256(skills)
     if ({node.node_id for node in bound} != stages
@@ -164,11 +182,8 @@ class AnalysisService:
         self.single_agent = single_agent
         self._load_review_graph = load_review_graph or self._standalone_review_graph
         graph = self._stored_graph(task_id) if task_id is not None else None
+        self._legacy_analysis = graph is not None and graph.graph_id in LEGACY_ORDINARY_ANALYSIS_IDS
         self.agents = AgentRegistry.for_analysis(graph, include_generalist=single_agent)
-        stages = ("generalist_analysis", "generalist_plan") if single_agent else (
-            "draft_task_spec", "root_cause_analysis", "impact_test_analysis", "generate_plan")
-        for agent_id in {STAGES[stage][0] for stage in stages}:
-            gateway.router.validate_agent(self.agents.get(agent_id))
         self.reviews = AnalysisReviewStore(event_store)
         handlers = {stage: self._agent_handler for stage in STAGES}
         handlers["locked_task_spec"] = self._locked_task_spec
@@ -194,9 +209,9 @@ class AnalysisService:
 
     def graph(self, request, *, locked_task_spec=None, allow_locked_test_scope=False, skills=()):
         return self._graph(self.agents, request, locked_task_spec=locked_task_spec,
-                           allow_locked_test_scope=allow_locked_test_scope, skills=skills)
+                           allow_locked_test_scope=allow_locked_test_scope, skills=skills, legacy=self._legacy_analysis)
 
-    def _graph(self, agents, request, *, locked_task_spec, allow_locked_test_scope=False, skills=()):
+    def _graph(self, agents, request, *, locked_task_spec, allow_locked_test_scope=False, skills=(), legacy=False):
         request = AnalysisRequest.model_validate(request)
         if allow_locked_test_scope and locked_task_spec is None:
             raise ForgePilotError("policy_denied", "Editable test scope requires a locked TaskSpec")
@@ -206,21 +221,33 @@ class AnalysisService:
                     or locked_task_spec.data_policy != request.data_policy):
                 raise ForgePilotError("policy_denied", "Locked TaskSpec changed trusted repository or data policy")
             self._validate_test_policy(locked_task_spec, allow_locked_test_scope=allow_locked_test_scope)
+        if self.single_agent and locked_task_spec is None:
+            raise ForgePilotError("policy_denied", "Single-Agent baseline requires a locked TaskSpec")
+
         def agent(stage, dependencies):
             definition = agents.get(STAGES[stage][0])
-            settings = {"request": request.model_dump(mode="json")} if stage == "draft_task_spec" else {}
-            if any(stage in skill.content.stages for skill in skills):
+            self.gateway.router.validate_agent(definition)
+            settings = {"request": request.model_dump(mode="json")} if stage in ANALYSIS_REQUEST_NODES else {}
+            if skills_for_stage(skills, stage):
                 settings["skill_manifest_sha256"] = skill_manifest_sha256(skills)
             return NodeDefinition(stage, NodeType.AGENT, stage, dependencies=dependencies,
                 agent_id=definition.agent_id, agent_definition_hash=definition.definition_hash, settings=settings)
+
+        if locked_task_spec is None and not legacy:
+            return GraphDefinition("task-analysis.v2", 2, (
+                agent("analyze_task", ()),
+                agent("plan_task", ("analyze_task",)),
+                NodeDefinition("execution_approval", NodeType.HUMAN_GATE, "execution_approval",
+                    dependencies=("analyze_task", "plan_task")),
+            ))
+
+        # Locked specifications and historical runs retain their original graph and prompts.
         draft = (agent("draft_task_spec", ()) if locked_task_spec is None else
                  NodeDefinition("draft_task_spec", NodeType.DETERMINISTIC, "locked_task_spec",
                      settings={"request": request.model_dump(mode="json"),
                                "task_spec": locked_task_spec.model_dump(mode="json"),
                                "allow_locked_test_scope": allow_locked_test_scope}))
         if self.single_agent:
-            if locked_task_spec is None:
-                raise ForgePilotError("policy_denied", "Single-Agent baseline requires a locked TaskSpec")
             return GraphDefinition("task-analysis-single-locked.v1", 1, (
                 draft,
                 agent("generalist_analysis", ("draft_task_spec",)),
@@ -279,7 +306,8 @@ class AnalysisService:
         frozen = self._stored_graph(task_id)
         agents = AgentRegistry.for_analysis(frozen, include_generalist=self.single_agent)
         skills = stored_graph_skills(self.events, task_id, frozen) if frozen is not None else ()
-        graph = self._graph(agents, request, locked_task_spec=locked_task_spec, skills=skills)
+        graph = self._graph(agents, request, locked_task_spec=locked_task_spec, skills=skills,
+                            legacy=frozen is not None and frozen.graph_id in LEGACY_ORDINARY_ANALYSIS_IDS)
         if frozen is not None:
             graph = verify_workflow_graph(frozen, graph, "Persisted analysis definition changed")
         self._loop = loop
@@ -397,35 +425,48 @@ class AnalysisService:
             return None
         return read_frozen_graph(run)
 
+    def _request(self, task_id):
+        graph = self._stored_graph(task_id)
+        node = analysis_request_node(graph) if graph is not None else None
+        return AnalysisRequest.model_validate(_plain_json(node.settings["request"])) if node else None
+
     def project_context(self, task_id):
         """Only the host-frozen request can select the analysis mode."""
-        graph = self._stored_graph(task_id)
-        if graph is None:
-            return None
-        draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
-        if draft is None:
-            return None
-        request = AnalysisRequest.model_validate(_plain_json(draft.settings["request"]))
-        return request.project_context
+        request = self._request(task_id)
+        return request.project_context if request else None
+
+    def _task_proposal(self, context, request, message):
+        proposal = json.loads(message.content)
+        fields = proposal["task_spec"]
+        if request.requested_task_type is not None:
+            fields["task_type"] = request.requested_task_type
+        spec = validate_task_spec({**fields, "repository": request.repository,
+                                   "data_policy": request.data_policy, "test_policy": TestPolicy()})
+        self._validate_test_policy(spec)
+        artifact = create_artifact(task_id=context.task_id, producer=context.node.agent_id,
+            producer_node=context.node.node_id, parent_artifact_ids=context.input_artifact_ids, content=spec)
+        plan = ExecutionPlan.model_validate({**proposal["execution_plan"],
+                                             "task_spec_artifact_id": artifact.artifact_id})
+        return artifact, plan
 
     async def _agent(self, context):
         stage = context.node.node_id
         agents = self._active_agents.get(context.task_id, self.agents)
         definition = agents.get(context.node.agent_id or STAGES[stage][0])
-        project_context = self.project_context(context.task_id)
+        request = self._request(context.task_id)
+        project_context = request.project_context
         bootstrap = is_bootstrap(project_context)
-        schema = output_schema(stage, project_context=project_context)
+        schema = output_schema(stage, project_context=project_context,
+                               requested_task_type=request.requested_task_type if stage == "plan_task" else None)
         spec_artifact = None
-        if stage == "draft_task_spec":
-            request = AnalysisRequest.model_validate(_plain_json(context.node.settings["request"]))
+        if stage in {"analyze_task", "plan_task", "draft_task_spec"}:
             payload = request.model_dump(mode="json")
             data_policy = request.data_policy
-            # A model may propose scope; it cannot grant itself data authority or
-            # select a different repository/toolchain than the caller supplied.
-            schema["properties"]["data_policy"] = {"const": data_policy.model_dump(mode="json")}
-            schema["properties"]["repository"] = {"const": request.repository.model_dump(mode="json")}
-            if request.requested_task_type is not None:
-                schema["properties"]["task_type"] = {"const": request.requested_task_type}
+            if stage == "draft_task_spec":
+                schema["properties"]["data_policy"] = {"const": data_policy.model_dump(mode="json")}
+                schema["properties"]["repository"] = {"const": request.repository.model_dump(mode="json")}
+                if request.requested_task_type is not None:
+                    schema["properties"]["task_type"] = {"const": request.requested_task_type}
         else:
             specs = self._inputs(context, TaskSpec)
             if len(specs) != 1:
@@ -435,29 +476,30 @@ class AnalysisService:
             payload = {"task_spec": spec_artifact.model_dump(mode="json")}
             if stage in {"generate_plan", "generalist_plan"}:
                 schema = output_schema(stage, task_spec=spec_artifact.content)
-                evidence = self._inputs(context, EvidenceBundle)
-                if len(evidence) != 1:
-                    raise ValueError("Expected joined evidence")
-                self.verify_evidence(context.task_id, evidence[0].content)
-                payload["evidence"] = evidence[0].model_dump(mode="json")
                 schema["properties"]["task_spec_artifact_id"] = {"const": spec_artifact.artifact_id}
+        if stage in _PLAN_STAGES:
+            evidence = self._inputs(context, EvidenceBundle)
+            if len(evidence) != 1:
+                raise ValueError("Expected exactly one EvidenceBundle")
+            self.verify_evidence(context.task_id, evidence[0].content)
+            payload["evidence"] = evidence[0].model_dump(mode="json")
         if bootstrap:
             payload["project_context"] = project_context.model_dump(mode="json")
         self._check_data_route(definition, data_policy)
         stage_skills = ()
         if "skill_manifest_sha256" in context.node.settings:
             skills = self.events.skills.load_frozen(context.task_id, context.node.settings["skill_manifest_sha256"])
-            stage_skills = tuple(skill for skill in skills if stage in skill.content.stages)
+            stage_skills = skills_for_stage(skills, stage)
             if not stage_skills:
                 raise ForgePilotError("skill_snapshot_invalid", f"Missing frozen skill guidance for {stage}")
-            validate_skill_routes(self, stage_skills, data_policy)
+            validate_skill_routes(self, stage_skills, data_policy, combined=stage == "analyze_task")
             payload.update(skill_reference_payload(stage_skills, stage))
         key = (context.task_id, stage)
         # Retries spend the same cumulative node budget. Restart recovery is
         # explicit and never resumes an unaccounted model stream.
         budget = self._budget_for(context, definition)
         client = self.gateway.for_agent(definition, budget=budget)
-        mcp_enabled = stage in {"root_cause_analysis", "impact_test_analysis", "generalist_analysis"} and data_policy.external_mcp_allowed
+        mcp_enabled = STAGES[stage][1] is EvidenceBundle and data_policy.external_mcp_allowed
         registry = build_analysis_registry(self.repository, role=definition.role,
             retrieval=self._retrieval_for(data_policy), intelligence=self.intelligence,
             approved_mcp=self.approved_mcp if mcp_enabled else (),
@@ -546,15 +588,18 @@ class AnalysisService:
                             continue
                         raise ForgePilotError("analysis_tool_failed", code)
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": result.output})
-        if stage in {"generate_plan", "generalist_plan"}:
+        if stage in _PLAN_STAGES:
             def checked_plan(message):
-                plan = ExecutionPlan.model_validate_json(message.content)
+                if stage == "plan_task":
+                    spec, plan = self._task_proposal(context, request, message)
+                else:
+                    spec, plan = spec_artifact, ExecutionPlan.model_validate_json(message.content)
                 # Check path permissions before including a proposed filename in correction feedback.
-                self._validate_plan_paths(spec_artifact.content, plan)
-                return validate_execution_plan(spec_artifact.content, plan)
+                self._validate_plan_paths(spec.content, plan)
+                return spec, validate_execution_plan(spec.content, plan)
 
             try:
-                content = checked_plan(response.message)
+                spec_artifact, content = checked_plan(response.message)
             except ValueError as exc:
                 # JSON Schema cannot express every dependency, Artifact, file
                 # scope, or test-policy invariant. One correction is permitted;
@@ -565,16 +610,18 @@ class AnalysisService:
                     return NodeResult(NodeStatus.CANCELLED)
                 reason = (str(exc) if isinstance(exc, ArtifactRelationshipError)
                           else "Check the dependencies, file scope and test policy.")
+                regenerate = ("Regenerate both task_spec and execution_plan from the request and evidence."
+                              if stage == "plan_task" else
+                              "Regenerate the complete ExecutionPlan from the supplied TaskSpec and evidence.")
                 messages.append({"role": "user", "content": (
-                    f"The ExecutionPlan failed validation. {reason} Regenerate the complete ExecutionPlan from the "
-                    "supplied TaskSpec and evidence. Keep steps acyclic, use exact concrete "
+                    f"The ExecutionPlan failed validation. {reason} {regenerate} Keep steps acyclic, use exact concrete "
                     "file paths within the approved scope and file budget, and honor the "
                     "existing/new test policy. Do not change task policy or request tools.")})
                 response = await model_call(self.events, context, definition, client,
                                             messages, [], output_schema=schema)
                 if response.message.tool_calls:
                     raise ForgePilotError("policy_denied", "Plan correction cannot request tools")
-                content = checked_plan(response.message)
+                spec_artifact, content = checked_plan(response.message)
         else:
             content = STAGES[stage][1].model_validate_json(response.message.content)
         if isinstance(content, TaskSpec):
@@ -610,14 +657,22 @@ class AnalysisService:
                 validate_evidence_bundle(content, project_context=project_context)
                 registry.validate_evidence(content, project_context=project_context)
             self._receipts[key] = registry.external_receipts
+        parents = context.input_artifact_ids
+        if stage == "plan_task":
+            parents = (spec_artifact.artifact_id, *parents)
         artifact = create_artifact(task_id=context.task_id, producer=definition.agent_id,
-            producer_node=stage, parent_artifact_ids=context.input_artifact_ids, content=content)
+            producer_node=stage, parent_artifact_ids=parents, content=content)
         with self.events.missions.consistent_view():
             if context.is_cancelled():
                 return NodeResult(NodeStatus.CANCELLED)
-            self.events.artifacts.put(artifact)
-        return NodeResult(NodeStatus.SUCCEEDED, output_artifact_ids=(artifact.artifact_id,),
-            decision_summary=f"{artifact.artifact_type} validated",
+            if stage == "plan_task":
+                self.reviews.publish(spec_artifact, artifact)
+                outputs = (spec_artifact, artifact)
+            else:
+                self.events.artifacts.put(artifact)
+                outputs = (artifact,)
+        return NodeResult(NodeStatus.SUCCEEDED, output_artifact_ids=tuple(a.artifact_id for a in outputs),
+            decision_summary=" and ".join(a.artifact_type for a in outputs) + " validated",
             metrics=NodeMetrics(model_calls=budget.model_calls-before[0], tool_calls=budget.tool_calls-before[1],
                 total_tokens=budget.input_tokens+budget.output_tokens-before[2]))
 
@@ -701,12 +756,13 @@ class AnalysisService:
 
     def _standalone_review_graph(self, task_id):
         graph = read_frozen_graph(self.events.missions.get_graph_run(task_id))
-        draft = next((node for node in graph.nodes if node.node_id == "draft_task_spec"), None)
-        if draft is None or "request" not in draft.settings:
+        source = analysis_request_node(graph)
+        if source is None or "request" not in source.settings:
             raise ForgePilotError("graph_definition", "Frozen task has no analysis request")
         agents = AgentRegistry.for_analysis(graph, include_generalist=self.single_agent)
-        expected = self._graph(agents, _plain_json(draft.settings["request"]),
-                               locked_task_spec=_plain_json(draft.settings.get("task_spec")),
+        expected = self._graph(agents, _plain_json(source.settings["request"]),
+                               legacy=graph.graph_id in LEGACY_ORDINARY_ANALYSIS_IDS,
+                               locked_task_spec=_plain_json(source.settings.get("task_spec")),
                                skills=stored_graph_skills(self.events, task_id, graph))
         verify_workflow_graph(graph, expected, "Persisted analysis definition changed")
         self.runner.assert_definition(self.runner.store.snapshot(task_id), validate_graph(graph))
@@ -719,13 +775,14 @@ class AnalysisService:
             return self.reviews.approve(review, approved_by=approved_by)
 
     def validate_review_evidence(self, task_id):
-        snapshot = self.runner.store.snapshot(task_id)
-        joined = next(n for n in snapshot.nodes if n.node_id == "join_evidence")
-        if joined.status is not NodeStatus.SUCCEEDED:
-            raise ForgePilotError("invalid_state", "Analyst join is incomplete")
-        for artifact_id in joined.result.output_artifact_ids:
-            self.verify_evidence(task_id, self.events.artifacts.get(artifact_id).content)
-        return joined.result.output_artifact_ids
+        source = analysis_evidence_node(self.runner.store.snapshot(task_id))
+        if source is None or source.status is not NodeStatus.SUCCEEDED or len(source.result.output_artifact_ids) != 1:
+            raise ForgePilotError("invalid_state", "Analysis evidence is incomplete")
+        evidence = self.events.artifacts.get(source.result.output_artifact_ids[0])
+        if evidence.task_id != task_id or evidence.producer_node != source.node_id:
+            raise ForgePilotError("artifact_scope", "Evidence differs from the reviewed analysis")
+        self.verify_evidence(task_id, evidence.content)
+        return source.result.output_artifact_ids
 
     def revise(self, review, *, task_spec, plan):
         """Explicit user revision of the complete package, including scope.
@@ -739,22 +796,24 @@ class AnalysisService:
         # A revision cannot silently introduce new data permissions.
         if spec.data_policy != original.content.data_policy or spec.repository != original.content.repository:
             raise ForgePilotError("policy_denied", "Data policy and repository require a new explicit analysis request")
-        revised = create_artifact(task_id=review.task_id, producer="orchestrator.v1", producer_node="review_revision",
+        revised = create_artifact(task_id=review.task_id, producer=original.producer, producer_node="review_revision",
             parent_artifact_ids=(original.artifact_id,), content=spec)
         plan_data = plan.model_dump(mode="json") if isinstance(plan, ExecutionPlan) else dict(plan)
         plan_data["task_spec_artifact_id"] = revised.artifact_id
         revised_plan = validate_execution_plan(spec, ExecutionPlan.model_validate(plan_data))
         self._validate_plan_paths(spec, revised_plan)
         self._validate_test_policy(spec)
-        proposed = create_artifact(task_id=review.task_id, producer="orchestrator.v1", producer_node="review_revision",
+        proposed = create_artifact(task_id=review.task_id, producer=original.producer, producer_node="review_revision",
             parent_artifact_ids=(revised.artifact_id, *evidence_ids, review.plan_artifact_id), content=revised_plan)
         with self.events.missions.consistent_view():
             graph = self._load_review_graph(review.task_id)
             skills = stored_graph_skills(self.events, review.task_id, graph)
             if skills:
-                validate_skill_routes(self, skills, spec.data_policy)
+                validate_skill_routes(self, skills, spec.data_policy,
+                                      combined=analysis_evidence_node(graph).node_id == "analyze_task")
             gate = graph.node("execution_approval")
-            return self.reviews.replace(review, revised, proposed, gate, self.runner.policy.definition_hash)
+            return self.reviews.replace(review, revised, proposed, gate, self.runner.policy.definition_hash,
+                                        evidence_ids=evidence_ids)
 
     def _validate_plan_paths(self, spec, plan):
         from fnmatch import fnmatchcase

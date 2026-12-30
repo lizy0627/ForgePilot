@@ -47,7 +47,7 @@ def build_mission_workflow(dependencies: MissionDependencies, *, oracle_source=N
     implementations; HTTP input can never provide executables or commands.
     """
     from .agents.delivery import DeliveryWorkflow
-    from .agents.registry import AgentRegistry
+    from .agents.registry import AgentRegistry, ORDINARY_MISSION_DEFINITIONS
     from .artifacts.models import DataPolicy
     from .mcp_tools.manager import MCPManager
     from .process import executable
@@ -59,9 +59,8 @@ def build_mission_workflow(dependencies: MissionDependencies, *, oracle_source=N
     if gateway is None:
         raise ForgePilotError("mission_unavailable", "Missions require the configured shared ModelGateway")
     try:
-        # Validate every built-in role before allocating workspace directories.
-        # Incomplete legacy configurations still serve API v1 unchanged.
-        AgentRegistry(router=gateway.router, include_generalist=single_agent)
+        # Historical and locked graphs validate their own analysts at graph construction.
+        AgentRegistry(ORDINARY_MISSION_DEFINITIONS, router=gateway.router, include_generalist=single_agent)
     except ForgePilotError:
         raise ForgePilotError("llm_config",
             "Missions require configured orchestration, analysis, implementation, review and repair "

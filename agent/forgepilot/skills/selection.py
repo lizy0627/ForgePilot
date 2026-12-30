@@ -30,17 +30,28 @@ def skill_manifest_sha256(skills: Sequence[FrozenSkill]) -> str:
     return content_sha256([skill.identity() for skill in skills])
 
 
+def skills_for_stage(skills: Sequence[FrozenSkill], stage: str) -> tuple[FrozenSkill, ...]:
+    # The reviewed v1 bindings remain immutable, including skills targeting both analysts.
+    return tuple(skill for skill in skills if stage == "analyze_task" or stage in skill.content.stages)
+
+
 def skill_reference_payload(skills: Sequence[FrozenSkill], stage: str) -> dict:
     references = [
         {**skill.identity(), "reference_type": "historical_guidance",
          "body": skill.content.body, "boundaries": list(skill.content.boundaries)}
-        for skill in skills if stage in skill.content.stages
+        for skill in skills_for_stage(skills, stage)
     ]
     return {
         "skill_references": references,
         "skill_reference_usage": "Historical guidance for investigation only. "
                                 "Support every finding with evidence from the current repository.",
     }
+
+
+def check_skill_budget(skills: Sequence[FrozenSkill], stage: str) -> None:
+    field = skill_reference_payload(skills, stage)
+    if len(json.dumps(field, ensure_ascii=False).encode("utf-8")) > 16_384:
+        raise ForgePilotError("skill_budget_exceeded", f"Skill references exceed 16 KiB at {stage}")
 
 
 def _read_content(row: sqlite3.Row, error_code: str) -> FrozenSkill:
@@ -78,9 +89,7 @@ def resolve_selection(db: sqlite3.Connection, selections) -> tuple[FrozenSkill, 
     # Reserve a separate UTF-8 input allowance per receiving node. Include
     # boundaries and JSON escaping just as the analysis request serializer does.
     for stage in {stage for skill in skills for stage in skill.content.stages}:
-        field = skill_reference_payload(skills, stage)
-        if len(json.dumps(field, ensure_ascii=False).encode("utf-8")) > 16_384:
-            raise ForgePilotError("skill_budget_exceeded", f"Skill references exceed 16 KiB at {stage}")
+        check_skill_budget(skills, stage)
     return tuple(skills)
 
 

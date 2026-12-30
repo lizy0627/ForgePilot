@@ -13,7 +13,7 @@ from uuid import UUID
 
 from ..artifacts.models import EvidenceBundle
 from ..errors import ForgePilotError
-from ..policy import LEGACY_ALIASES, READ_TOOLS, Principal
+from ..policy import ANALYST_AGENT_ROLES, LEGACY_ALIASES, READ_TOOLS, Principal
 from ..tools.registry import ToolRegistry
 from ..tools.repository_tools import register_repository_tools
 from ..tools.retrieval_tools import register_retrieval_tool
@@ -21,7 +21,7 @@ from ..tools.symbol_tools import register_symbol_tools
 from .project_context import is_bootstrap
 
 
-ANALYST_ROLES = frozenset({"root_cause_analyst", "impact_test_analyst", "generalist"})
+ANALYST_ROLES = ANALYST_AGENT_ROLES | {"generalist"}
 
 
 @dataclass(frozen=True, slots=True)

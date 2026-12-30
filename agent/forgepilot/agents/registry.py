@@ -18,7 +18,11 @@ def _limits(model=8, tools=40, timeout=900):
     return AgentLimits(max_model_calls=model, max_tool_calls=tools, timeout_seconds=timeout)
 
 
-_V1_DEFINITIONS = (
+_ANALYST_CAPABILITIES = (
+    "repository.read", "repository.search", "repository.symbols", "repository.references", "repository.rag", "mcp.read",
+)
+
+V1_ANALYSIS_DEFINITIONS = (
     AgentDefinition(
         agent_id="orchestrator.v1", display_name="Orchestrator", role="orchestrator",
         role_description="Produces task specifications, merges evidence, and creates verifiable plans.",
@@ -32,7 +36,7 @@ _V1_DEFINITIONS = (
         role_description="Finds root causes and records concise repository evidence.",
         prompt_version="root-cause-analyst-prompt.v1", model_route="analysis",
         input_artifacts=("TaskSpec",), output_artifacts=("EvidenceBundle",),
-        capabilities=("repository.read", "repository.search", "repository.symbols", "repository.references", "repository.rag", "mcp.read"),
+        capabilities=_ANALYST_CAPABILITIES,
         limits=_limits(model=6, tools=50),
     ),
     AgentDefinition(
@@ -40,9 +44,12 @@ _V1_DEFINITIONS = (
         role_description="Assesses impact, compatibility, and regression-test requirements.",
         prompt_version="impact-test-analyst-prompt.v1", model_route="analysis",
         input_artifacts=("TaskSpec",), output_artifacts=("EvidenceBundle",),
-        capabilities=("repository.read", "repository.search", "repository.symbols", "repository.references", "repository.rag", "mcp.read"),
+        capabilities=_ANALYST_CAPABILITIES,
         limits=_limits(model=6, tools=50),
     ),
+)
+
+_EXECUTION_DEFINITIONS = (
     AgentDefinition(
         agent_id="implementer.v1", display_name="Implementer", role="implementer",
         role_description="Applies only approved plan changes and adds required regression tests.",
@@ -71,10 +78,27 @@ _V1_DEFINITIONS = (
     ),
 )
 
-V1_ANALYSIS_DEFINITIONS = tuple(d for d in _V1_DEFINITIONS if d.agent_id in AGENT_PROMPT_VERSIONS)
-BUILTIN_AGENT_DEFINITIONS = tuple(
-    d.model_copy(update={"prompt_version": AGENT_PROMPT_VERSIONS[d.agent_id]})
-    if d.agent_id in AGENT_PROMPT_VERSIONS else d for d in _V1_DEFINITIONS)
+_V1_DEFINITIONS = (*V1_ANALYSIS_DEFINITIONS, *_EXECUTION_DEFINITIONS)
+_LOCKED_ANALYSIS_DEFINITIONS = tuple(
+    d.model_copy(update={"prompt_version": AGENT_PROMPT_VERSIONS[d.agent_id]}) for d in V1_ANALYSIS_DEFINITIONS)
+ORDINARY_MISSION_DEFINITIONS = (
+    AgentDefinition(
+        agent_id="task-analyst.v1", display_name="Task Analyst", role="task_analyst",
+        role_description="Finds the cause or extension point, affected code, test coverage and suggested changes.",
+        prompt_version=AGENT_PROMPT_VERSIONS["task-analyst.v1"], model_route="analysis",
+        output_artifacts=("EvidenceBundle",), capabilities=_ANALYST_CAPABILITIES,
+        limits=_limits(model=6, tools=50),
+    ),
+    AgentDefinition(
+        agent_id="orchestrator.v2", display_name="Orchestrator", role="orchestrator",
+        role_description="Produces a task specification and execution plan together from the request and evidence.",
+        prompt_version=AGENT_PROMPT_VERSIONS["orchestrator.v2"], model_route="orchestration",
+        input_artifacts=("EvidenceBundle",), output_artifacts=("TaskSpec", "ExecutionPlan"),
+        limits=_limits(model=3, tools=0),
+    ),
+    *_EXECUTION_DEFINITIONS,
+)
+BUILTIN_AGENT_DEFINITIONS = (*_LOCKED_ANALYSIS_DEFINITIONS, *ORDINARY_MISSION_DEFINITIONS)
 
 # Opt-in baseline role. Ordinary multi-Agent missions keep their existing
 # registry and routes; a trusted single-Agent mission explicitly installs it.
@@ -93,13 +117,13 @@ GENERALIST_DEFINITION = AgentDefinition(
 
 _LEGACY_DEFINITIONS = {
     (agent.agent_id, legacy_builtin_hash(agent)): agent
-    for agent in (*BUILTIN_AGENT_DEFINITIONS, *V1_ANALYSIS_DEFINITIONS, GENERALIST_DEFINITION)
+    for agent in (*_V1_DEFINITIONS, *_LOCKED_ANALYSIS_DEFINITIONS, GENERALIST_DEFINITION)
 }
-_ANALYST_ROLES = {"root_cause_analyst", "impact_test_analyst"}
+_PARALLEL_ANALYST_ROLES = {"root_cause_analyst", "impact_test_analyst"}
 PARALLEL_ANALYST_IDENTITIES = frozenset(
-    key for key, agent in _LEGACY_DEFINITIONS.items() if agent.role in _ANALYST_ROLES
+    key for key, agent in _LEGACY_DEFINITIONS.items() if agent.role in _PARALLEL_ANALYST_ROLES
 ) | frozenset(
-    (agent.agent_id, agent.definition_hash) for agent in BUILTIN_AGENT_DEFINITIONS if agent.role in _ANALYST_ROLES
+    (agent.agent_id, agent.definition_hash) for agent in _LOCKED_ANALYSIS_DEFINITIONS if agent.role in _PARALLEL_ANALYST_ROLES
 )
 
 

@@ -97,7 +97,19 @@ class GeneratePlanInput(ArtifactModel):
     project_context: ProjectContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class PlanTaskInput(DraftTaskSpecInput):
+    evidence: EvidenceBundleArtifact
+
+
+class TaskProposal(ArtifactModel):
+    """The complete package. Its model-facing schema omits host-owned fields."""
+    task_spec: AnalysisTaskSpec
+    execution_plan: ExecutionPlan
+
+
 _INPUTS = {
+    "analyze_task": DraftTaskSpecInput,
+    "plan_task": PlanTaskInput,
     "draft_task_spec": DraftTaskSpecInput,
     "root_cause_analysis": AnalystInput,
     "impact_test_analysis": AnalystInput,
@@ -106,6 +118,8 @@ _INPUTS = {
     "generalist_plan": GeneratePlanInput,
 }
 _OUTPUTS = {
+    "analyze_task": AnalysisEvidenceBundle,
+    "plan_task": TaskProposal,
     "draft_task_spec": AnalysisTaskSpec,
     "root_cause_analysis": AnalysisEvidenceBundle,
     "impact_test_analysis": AnalysisEvidenceBundle,
@@ -130,7 +144,7 @@ def input_schema(stage: str) -> dict:
         raise ValueError("Unknown analysis stage") from None
 
 
-def output_schema(stage: str, *, task_spec: TaskSpec | None = None,
+def output_schema(stage: str, *, task_spec: TaskSpec | None = None, requested_task_type: str | None = None,
                   project_context: ProjectContext | dict | None = None) -> dict:
     try:
         model = _OUTPUTS[stage]
@@ -139,22 +153,40 @@ def output_schema(stage: str, *, task_spec: TaskSpec | None = None,
     bootstrap = is_bootstrap(project_context) and model is AnalysisEvidenceBundle
     schema = _schema(BootstrapEvidenceBundle if bootstrap else model,
                      f"{stage}_bootstrap" if bootstrap else stage, "output")
-    if stage == "draft_task_spec":
+    if stage in {"draft_task_spec", "plan_task"}:
+        spec = schema
+        if stage == "plan_task":
+            definitions = schema["$defs"]
+            spec = definitions["AnalysisTaskSpec"]
+            plan = definitions["ExecutionPlan"]
+            for field in ("repository", "data_policy", "test_policy"):
+                reference = spec["properties"].pop(field)["$ref"]
+                del definitions[reference.rsplit("/", 1)[1]]
+                spec["required"].remove(field)
+            if requested_task_type is not None:
+                del spec["properties"]["task_type"]
+                spec["required"].remove("task_type")
+            del plan["properties"]["task_spec_artifact_id"]
+            plan["required"].remove("task_spec_artifact_id")
         # Express required verification modes in JSON Schema so format repair
         # happens inside the same bounded gateway budget.
-        schema["properties"]["acceptance_criteria"]["allOf"] = [
+        spec["properties"]["acceptance_criteria"]["allOf"] = [
             {"contains": {"properties": {"verification": {"const": "build"}},
                           "required": ["verification"]}},
             {"contains": {"properties": {"verification": {"enum": ["test", "ctest", "protected_test"]}},
                           "required": ["verification"]}},
         ]
-        schema["allOf"] = [{
-            "if": {"properties": {"task_type": {"const": "bug_fix"}}},
-            "then": {"properties": {
-                "problem": {"properties": {"reproduction_steps": {"minItems": 1}},
-                            "required": ["reproduction_steps"]},
-            }},
-        }]
+        reproduction = {"properties": {
+            "problem": {"properties": {"reproduction_steps": {"minItems": 1}},
+                        "required": ["reproduction_steps"]},
+        }}
+        if requested_task_type == "bug_fix":
+            spec["allOf"] = [reproduction]
+        elif requested_task_type is None:
+            spec["allOf"] = [{
+                "if": {"properties": {"task_type": {"const": "bug_fix"}}},
+                "then": reproduction,
+            }]
     elif stage in {"generate_plan", "generalist_plan"} and task_spec is not None:
         schema["$defs"]["PlanStep"]["properties"]["acceptance_criteria_ids"]["items"]["enum"] = [
             item.id for item in task_spec.acceptance_criteria]
@@ -222,6 +254,6 @@ def contract_schemas(*, include_generalist=False, include_bootstrap=False) -> di
 
 __all__ = [
     "AnalysisTaskSpec", "AnalysisEvidenceBundle", "BootstrapEvidenceBundle", "AnalysisEvidenceItem", "DraftTaskSpecInput",
-    "AnalystInput", "GeneratePlanInput", "contract_schemas", "input_schema", "output_schema",
+    "AnalystInput", "GeneratePlanInput", "PlanTaskInput", "TaskProposal", "contract_schemas", "input_schema", "output_schema",
     "validate_task_spec", "validate_evidence_bundle", "validate_execution_plan",
 ]
