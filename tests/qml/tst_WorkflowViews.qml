@@ -36,7 +36,7 @@ Item {
         function mission(artifacts) {
             return {
                 taskId: "task", revision: 2, synchronized: true, busy: false, status: "succeeded",
-                snapshot: {}, recovery: {}, approval: {available: false, error: ""}, delivery: delivery,
+                snapshot: {request: "修复退出码"}, recovery: {}, approval: {available: false, error: ""}, delivery: delivery,
                 changeReview: {candidateStatus: "original", undoPending: false},
                 artifacts: {count: artifacts.length, get: index => artifacts[index]}
             }
@@ -149,6 +149,19 @@ Item {
             const review = {artifactType: "ReviewReport", content: {verdict: "request_changes",
                             acceptance_criteria: [{criterion_id: "AC-3", status: "not_verified", evidence: "缺少记录"}]}}
             verify(details.sections(review)[1].value.includes("未验证"))
+        }
+
+        function test_retryDetails() {
+            const metrics = {duration_ms: 1234, model_calls: 4, tool_calls: 3, total_tokens: 175}
+            const previous = {status: "retryable", error_summary: "old-error", decision_summary: "old-summary", metrics: metrics}
+            const details = view("WorkflowDetails", {width: 440, height: 700, mission: mission([])})
+            for (const status of ["ready", "running", "interrupted"]) {
+                details.node = {nodeId: "analyze_task", attempt: 2, status: status, result: previous, metrics: metrics}
+                const more = findChild(details, "workflowNodeMore").text
+                verify(!more.includes("old-summary") && !more.includes("old-error"))
+                verify(!more.includes("1234 ms") && !more.includes("模型调用：4"))
+                verify(!findChild(details, "workflowNodeError").visible)
+            }
         }
 
         function test_deliveryReferences() {

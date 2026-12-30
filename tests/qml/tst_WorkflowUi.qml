@@ -46,6 +46,23 @@ TestCase {
         }
     }
 
+    function test_historyCompletedWithRepair() {
+        const validation = node("validation_0", "completed", "repair")
+        compare(Flow.visualStatus(validation, []).status, "needs_repair")
+        const report = {producer_node: "validation_0", artifact_type: "ValidationReport", content: {status: "failed"}}
+        validation.result = null
+        compare(Flow.visualStatus(validation, [report]).status, "needs_repair")
+    }
+
+    function test_historyParallelFailure() {
+        const records = [node("root_cause_analysis", "retryable"), node("impact_test_analysis", "failed")]
+        const stage = Flow.buildStages(records, [])[0]
+        compare(stage.currentNodeId, "impact_test_analysis")
+        compare(stage.status, "failed")
+        records[0].status = "interrupted"
+        compare(Flow.buildStages(records, [])[0].status, "interrupted")
+    }
+
     function test_success() {
         const records = graph()
         for (const i of [0, 1, 2, 3, 4, 5, 6, 16]) records[i] = node(records[i].nodeId, "succeeded")
@@ -56,7 +73,7 @@ TestCase {
             const stages = Flow.buildStages(records, [])
             compare(steps(stages[3]), ["validation_0", "reviewer_0"])
             compare(stages.filter(stage => stage.status === "succeeded").length, 5)
-            compare(Flow.activeNodeId(records), "delivery_bundle")
+            compare(Flow.currentRecord(Flow.visibleNodes(records)).nodeId, "delivery_bundle")
         }
     }
 
@@ -91,6 +108,7 @@ TestCase {
         records[2].pendingAction = "execution"
         compare(Flow.buildStages(records, [])[1].label, "等待审批")
         records[2].pendingAction = ""
+        compare(Flow.buildStages(records, [])[1].label, "等待处理")
         records[2].actions = ["resume"]
         compare(Flow.buildStages(records, [])[1].label, "等待恢复")
         records[2] = node("execution_approval", "succeeded")
@@ -100,7 +118,7 @@ TestCase {
         compare(stage.label, "等待人工验证")
         compare(stage.status, "awaiting_human")
         compare(stage.nodes.length, 2)
-        compare(Flow.activeNodeId(records), "reviewer_0")
+        compare(Flow.currentRecord(Flow.visibleNodes(records)).nodeId, "reviewer_0")
         verify(!Flow.visualStatus(records[6], []).needsRepair)
     }
 
@@ -114,6 +132,31 @@ TestCase {
         compare(Flow.artifactsForNode(reports, validation), [])
         reports.push({artifactId: "new", producerNode: "validation_0", artifactType: "ValidationReport"})
         compare(Flow.artifactsForNode(reports, validation).map(Flow.artifactId), ["new"])
+    }
+
+    function test_scopeProposalFollowsRevisionAndAttempt() {
+        const repair = node("repair_1", "awaiting_human")
+        repair.pendingAction = "scope_expansion"
+        const proposal = {node_id: "repair_1", task_id: "task", revision: 3, attempt: 1, status: "pending"}
+        const mission = {taskId: "task", status: "awaiting_human", revision: 3, approval: {scopeExpansion: proposal}}
+        compare(Flow.scopeProposal(mission, repair), proposal)
+        compare(Flow.buildStages([repair], [])[3].label, "扩围待审批")
+        mission.revision = 4
+        compare(Flow.scopeProposal(mission, repair), {})
+        proposal.revision = 4
+        repair.attempt = 2
+        compare(Flow.scopeProposal(mission, repair), {})
+    }
+
+    function test_retryWithoutNewReport() {
+        const validation = node("validation_0", "failed")
+        validation.attempt = 2
+        validation.result = {status: "failed", output_artifact_ids: []}
+        const reports = [{artifactId: "old", producerNode: "validation_0", artifactType: "ValidationReport"}]
+        compare(Flow.artifactsForNode(reports, validation), [])
+        validation.status = "interrupted"
+        validation.result = {status: "retryable", output_artifact_ids: ["old"]}
+        compare(Flow.artifactsForNode(reports, validation), [])
     }
 
     function test_baselineRetryAndCancel() {
@@ -132,7 +175,7 @@ TestCase {
         const stages = Flow.buildStages(records, [])
         compare(stages.filter(stage => stage.status === "succeeded").length, 2)
         compare(stages[2].status, "cancelled")
-        compare(Flow.activeNodeId(records), "implementer")
+        compare(Flow.currentRecord(Flow.visibleNodes(records)).nodeId, "implementer")
         verify(steps(stages[3]).every(id => id.endsWith("_0")))
     }
 }

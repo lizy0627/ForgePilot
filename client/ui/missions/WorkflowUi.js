@@ -17,6 +17,7 @@ var statusLabels = {
 
 function list(model) {
     if (!model) return [];
+    if (Array.isArray(model)) return model;
     var result = [];
     var count = typeof model.count === "number" ? model.count : model.length;
     for (var i = 0; i < (count || 0); ++i)
@@ -24,7 +25,6 @@ function list(model) {
     return result;
 }
 
-function nodes(graph) { return list(graph); }
 function idOf(record) { return record ? (record.nodeId || record.node_id || "") : ""; }
 function reviewPause(node) {
     return node.status === "awaiting_human" && /^reviewer_\d+$/.test(idOf(node));
@@ -35,7 +35,7 @@ function statusLabel(status, node) {
         if (node.pendingAction === "scope_expansion") return "扩围待审批";
         if ((node.actions || []).includes("resume")) return "等待恢复";
         if (reviewPause(node)) return "等待人工验证";
-        if (idOf(node) === "execution_approval") return "等待审批";
+        if (node.pendingAction === "execution") return "等待审批";
     }
     return statusLabels[status] || "状态未知";
 }
@@ -173,16 +173,21 @@ function nodeDescription(record) {
     return "保留原始节点状态和执行结果，可在详情中核对。";
 }
 
+function awaitingResult(record) {
+    // A retry keeps its previous result until it finishes, even across an interruption.
+    return record.status === "ready" || record.status === "running"
+        || (record.status === "interrupted" && record.result?.status === "retryable");
+}
+
 function artifactsForNode(artifacts, record) {
-    if (!record) return [];
-    // A retried node keeps the previous result until its new attempt finishes.
-    if (record.status === "ready" || record.status === "running") return [];
+    if (!record || awaitingResult(record)) return [];
+    // Even an empty output list is authoritative. Only legacy records
+    // without output references need the producer lookup below.
+    var ids = record.result?.output_artifact_ids;
+    if (ids?.length === 0) return [];
     var all = list(artifacts);
-    var ids = record.result ? (record.result.output_artifact_ids || []) : [];
     var found = [];
-    if (ids.length) {
-        // A missing referenced output stays missing until synchronization catches up.
-        // Falling back here could display a report from a previous attempt.
+    if (ids) {
         for (var i = 0; i < ids.length; ++i)
             for (var j = 0; j < all.length; ++j)
                 if (artifactId(all[j]) === ids[i]) { found.push(all[j]); break; }
@@ -196,13 +201,13 @@ function artifactsForNode(artifacts, record) {
 }
 
 function visualStatus(record, artifacts) {
-    var systemStatus = (record && record.status) || "pending";
+    var status = record?.status || "pending";
+    if (status === "completed") status = "succeeded";
     var needsRepair = false;
-    var description = record && record.result ? (record.result.decision_summary || record.result.error_summary || "") : "";
-    var route = record && record.result && record.result.next_route;
-    if (systemStatus === "succeeded" && route) {
+    var route = record?.result?.next_route;
+    if (status === "succeeded" && route) {
         needsRepair = route === "repair";
-    } else if (systemStatus === "succeeded" && stageId(record) === "verification") {
+    } else if (status === "succeeded" && stageId(record) === "verification") {
         // Historical results can lack an explicit route.
         var outputs = artifactsForNode(artifacts, record);
         for (var i = 0; i < outputs.length; ++i) {
@@ -229,10 +234,8 @@ function visualStatus(record, artifacts) {
             }
         }
     }
-    var status = needsRepair ? "needs_repair" : systemStatus === "completed" ? "succeeded" : systemStatus;
-    if (needsRepair) description = "本轮发现需要修复的问题，详见下方报告。";
-    return {status: status, label: statusLabel(status, record),
-            description: description, needsRepair: needsRepair, systemStatus: systemStatus};
+    if (needsRepair) status = "needs_repair";
+    return {status: status, label: statusLabel(status, record), needsRepair: needsRepair};
 }
 
 function executed(record) {
@@ -242,7 +245,7 @@ function executed(record) {
 }
 
 function visibleNodes(graph) {
-    var records = nodes(graph);
+    var records = list(graph);
     // A ready repair has been scheduled. Cancellation also marks every unused
     // round cancelled, but without an attempt.
     var rounds = new Set();
@@ -258,7 +261,7 @@ function visibleNodes(graph) {
 }
 
 function currentRecord(records) {
-    var priority = ["running", "awaiting_human", "retryable", "interrupted", "failed", "ready", "cancelled"];
+    var priority = ["running", "awaiting_human", "interrupted", "failed", "retryable", "ready", "cancelled"];
     for (var p = 0; p < priority.length; ++p)
         for (var i = 0; i < records.length; ++i)
             if (records[i].status === priority[p]) return records[i];
@@ -268,8 +271,6 @@ function currentRecord(records) {
         if (records[first].status === "pending") return records[first];
     return records.length ? records[0] : null;
 }
-
-function activeNodeId(graph) { return idOf(currentRecord(visibleNodes(graph))); }
 
 function buildStages(graph, artifacts) {
     var records = visibleNodes(graph);

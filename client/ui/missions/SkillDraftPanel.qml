@@ -166,7 +166,7 @@ Controls.AppDialog {
                     && (item.content_sha256 || item.contentHash) === ref.content_sha256
             })
         } else if (draft.source_mission_id === mission.taskId && ref.kind === "node") {
-            record = Flow.nodes(mission.graph).find(function(item) { return Flow.idOf(item) === ref.record_id })
+            record = Flow.list(mission.graph).find(function(item) { return Flow.idOf(item) === ref.record_id })
         }
         var value = ref.kind === "artifact" ? record?.content : record
         if (value && ref.locator) {

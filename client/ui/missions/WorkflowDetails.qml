@@ -21,7 +21,8 @@ Item {
         return recoveryAvailable && plan.task_id === mission.taskId && plan.revision === mission.revision ? plan : ({})
     }
     readonly property string nodeId: Flow.idOf(node)
-    readonly property var result: node.result || ({})
+    readonly property bool awaitingResult: Flow.awaitingResult(node)
+    readonly property var result: awaitingResult ? ({}) : node.result || ({})
     readonly property var visual: Flow.visualStatus(node, artifacts)
     readonly property string status: visual.status
     readonly property bool approvalNode: node.pendingAction === "execution"
@@ -37,7 +38,7 @@ Item {
         if (!deliveryNode || !mission.delivery.hasRevisedCandidate) return []
         // Failed checks may not have a bundle. Keep them available as records
         // without treating the most recent report as an approved result.
-        const nodes = new Set(Flow.nodes(mission.graph).map(Flow.idOf))
+        const nodes = new Set(Flow.list(mission.graph).map(Flow.idOf))
         const current = new Set(candidateReports.map(Flow.artifactId))
         return Flow.list(mission.artifacts).filter(item =>
             ["ValidationReport", "ReviewReport"].includes(item.artifactType)
@@ -215,7 +216,7 @@ Item {
                     heading: root.pausedNode ? "暂停原因" : root.nodeId === "analyze_task" ? "任务目标"
                         : root.nodeId === "baseline_capture" ? "环境准备" : "步骤说明"
                     value: root.pausedNode ? Flow.pauseReason(root.node)
-                        : root.visual.needsRepair ? root.visual.description
+                        : root.visual.needsRepair ? "本轮发现需要修复的问题，详见下方报告。"
                         : root.nodeId === "analyze_task" ? root.mission.snapshot.request
                         : root.nodeId === "baseline_capture" && root.status === "succeeded" ? "已采集执行基线。"
                         : Flow.nodeDescription(root.node)
@@ -569,13 +570,17 @@ Item {
                 Controls.LongText {
                     objectName: "workflowNodeMore"; visible: !!root.nodeId; Layout.fillWidth: true
                     title: "更多节点信息"; maximumHeight: 220
-                    text: "节点 ID：" + root.nodeId + "\n执行者：" + (root.node.agentId || "系统")
-                        + "\n原始摘要：" + root.text(root.result.decision_summary)
-                        + (root.result.error_summary ? "\n错误信息：" + root.result.error_summary : "")
-                        + "\n依赖：" + root.list(root.node.dependencies) + "\n尝试次数：" + (root.node.attempt || 0)
-                        + "\n耗时：" + ((root.node.metrics || {}).duration_ms || 0) + " ms"
-                        + "\n模型调用：" + ((root.node.metrics || {}).model_calls || 0) + "\n工具调用：" + ((root.node.metrics || {}).tool_calls || 0)
-                        + "\nToken：" + ((root.node.metrics || {}).total_tokens || 0)
+                    text: {
+                        const info = "节点 ID：" + root.nodeId + "\n执行者：" + (root.node.agentId || "系统")
+                            + "\n依赖：" + root.list(root.node.dependencies) + "\n尝试次数：" + (root.node.attempt || 0)
+                        if (root.awaitingResult) return info
+                        const metrics = root.node.metrics || {}
+                        return info + "\n原始摘要：" + root.text(root.result.decision_summary)
+                            + (root.result.error_summary ? "\n错误信息：" + root.result.error_summary : "")
+                            + "\n耗时：" + (metrics.duration_ms || 0) + " ms"
+                            + "\n模型调用：" + (metrics.model_calls || 0) + "\n工具调用：" + (metrics.tool_calls || 0)
+                            + "\nToken：" + (metrics.total_tokens || 0)
+                    }
                 }
                 Item { Layout.preferredHeight: Theme.spaceSm }
             }
