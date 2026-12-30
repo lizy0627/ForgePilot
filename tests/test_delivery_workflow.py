@@ -136,6 +136,52 @@ class DeliveryWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_directory(self):
         await self._deliver(bootstrap=True)
 
+    async def test_feature_scope_expansion_replays_only_writer_with_new_package(self):
+        temp = Path(self.enterContext(TemporaryDirectory()))
+        root = temp / "source"
+        root.mkdir()
+        await existing_project(root)
+        plan = proposal()
+        plan["task_spec"]["objective"] = "Add a reusable success status function."
+        plan["execution_plan"]["steps"][0]["action"] = "Return the new success status from main."
+        mapping = {"plan_step_id": "STEP-1", "acceptance_criteria_ids": ["AC-1", "AC-2"]}
+        expansion = {"status": "awaiting_human", "summary": "Share status via a header.",
+                     "scope_expansion": {"files": [dict(mapping, path="status.h", reason="Expose success status.")]}}
+        writes = [tool_call("repository_create_file", path="status.h", **mapping,
+                            content="inline int success() { return 0; }\n"),
+                  patch_main(BEFORE, '#include "status.h"\nint main() { return success(); }\n')]
+        provider = ScriptedProvider(evidence(BEFORE), plan, expansion,
+            ChatReply(message={"role": "assistant", "tool_calls": writes}),
+            {"status": "completed", "summary": "Added success status."}, approved_review())
+        missions = await self._start(await self.enterAsyncContext(AsyncExitStack()), temp, provider)
+        task = await self._create(missions, root, plan["task_spec"]["objective"], task_type="feature")
+        waiting = missions.get(task)
+        await self._approve(missions, task, waiting)
+        pending = missions.scope_expansion(task)
+        self.assertEqual((pending["status"], pending["node_id"], len(provider.calls)), ("pending", "implementer", 3))
+        self.assertEqual(missions.observability(task)["files_modified"], [])
+        approval = dict(decision="approved", approval_type="scope_expansion", expected_revision=pending["revision"])
+        keys = ("task_spec_hash", "plan_hash", "scope_hash")
+        with self.assertRaisesRegex(ForgePilotError, "mission_approval_conflict"):
+            await missions.approve(task, **approval, **{k: waiting["review"][k] for k in keys})
+        await missions.approve(task, **approval, **{k: pending[k] for k in keys})
+        await missions.runtime.submit(settle(missions, task))
+        observations = missions.observability(task)
+        self.assertEqual(observations["status"], "succeeded", observations["nodes"])
+        self.assertEqual([c["node_id"] for c in observations["model_calls"]],
+                         ["analyze_task", "plan_task", "implementer", "implementer", "implementer", "reviewer_0"])
+        artifacts = missions.store.artifacts
+        spec = artifacts.get(pending["task_spec_artifact_id"])
+        revised = artifacts.get(pending["plan_artifact_id"])
+        self.assertEqual(spec.content.task_type, "feature")
+        self.assertEqual(revised.content.task_spec_artifact_id, spec.artifact_id)
+        self.assertEqual(provider.payload(3)["execution_plan"]["steps"][0]["expected_files"], ["main.cpp", "status.h"])
+        self.assertEqual(provider.payload(3)["evidence"], evidence(BEFORE)["items"])
+        for node in observations["nodes"][5:]:
+            self.assertIn(spec.artifact_id, node["input_artifact_ids"])
+            self.assertIn(revised.artifact_id, node["input_artifact_ids"])
+        self.assertEqual((spec.producer, revised.producer), ("orchestrator.v2", "orchestrator.v2"))
+
     async def _start(self, session, temp, provider):
         models = gateway(provider)
         store = SqliteEventStore(temp / "tasks.db", artifact_root=temp / "a")
@@ -151,10 +197,10 @@ class DeliveryWorkflowTests(unittest.IsolatedAsyncioTestCase):
         session.push_async_callback(missions.close)
         return missions
 
-    async def _create(self, missions, root, request, *, bootstrap=False, selected=()):
+    async def _create(self, missions, root, request, *, bootstrap=False, selected=(), task_type="bug_fix"):
         preview = await missions.preview(repository_path=str(root))
         request = CreateMission(repository_path=str(root), request=request,
-            task_type="feature" if bootstrap else "bug_fix", preview_token=preview["preview_token"],
+            task_type="feature" if bootstrap else task_type, preview_token=preview["preview_token"],
             initialization_confirmed=bootstrap, selected_skills=list(selected))
         task_id = (await missions.create(**request.model_dump()))["task_id"]
         await missions.runtime.submit(settle(missions, task_id))

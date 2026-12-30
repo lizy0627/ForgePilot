@@ -27,8 +27,7 @@ def _storage_boundary(method):
 
 
 def scope_content(spec):
-    return {key: spec.model_dump(mode="json")[key] for key in (
-        "allowed_scope", "forbidden_scope", "test_policy", "data_policy")}
+    return spec.model_dump(mode="json", include={"allowed_scope", "forbidden_scope", "test_policy", "data_policy"})
 
 
 @dataclass(frozen=True)

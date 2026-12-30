@@ -92,8 +92,8 @@ class ScopeExpansionStore:
                         or partial.content.execution_plan_artifact_id != plan.artifact_id):
                     raise ValueError("Partial ChangeSet differs from the active writer")
             proposed_spec = self.events.artifacts.revise(spec.artifact_id, content=spec_content,
-                producer="orchestrator.v1", producer_node="scope_expansion", artifact_id_override=new_spec_id)
-            proposed_plan = create_artifact(task_id=task_id, producer="orchestrator.v1",
+                producer=spec.producer, producer_node="scope_expansion", artifact_id_override=new_spec_id)
+            proposed_plan = create_artifact(task_id=task_id, producer=plan.producer,
                 producer_node="scope_expansion", parent_artifact_ids=(proposed_spec.artifact_id, plan.artifact_id),
                 content=plan_content)
             self.events.artifacts.put(proposed_plan)
