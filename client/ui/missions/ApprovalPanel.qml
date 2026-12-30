@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import "../components" as Controls
 import "../components/Theme.js" as Theme
 import "WorkbenchUi.js" as W
+import "WorkflowUi.js" as Flow
 
 Controls.Panel {
     id: root
@@ -16,7 +17,7 @@ Controls.Panel {
     readonly property bool bundleMatches: !!review.review_hash && taskArtifact.contentHash === review.task_spec_hash && planArtifact.contentHash === review.plan_hash
     property var seenReviews: ({})
     property string changeNotice: ""
-    title: "执行审批"
+    title: "方案审批"
     subtitle: root.review.revision ? "修订 " + root.review.revision : ""
     objectName: "approvalPanel"
     function noticeReview() {
@@ -28,9 +29,9 @@ Controls.Panel {
         if (old && mission.status === "awaiting_human"
                 && (old.task !== now.task || old.plan !== now.plan || old.scope !== now.scope)) {
             changeNotice = "审批包已变化：修订 " + old.revision + " → " + now.revision
-                + (old.task !== now.task ? "；TaskSpec Hash 已变化" : "")
-                + (old.plan !== now.plan ? "；Plan Hash 已变化" : "")
-                + (old.scope !== now.scope ? "；范围 Hash 已变化" : "") + "。请重新审阅。";
+                + (old.task !== now.task ? "，任务说明已变化" : "")
+                + (old.plan !== now.plan ? "，实施计划已变化" : "")
+                + (old.scope !== now.scope ? "，修改范围已变化" : "") + "。请重新审阅。";
         }
         seenReviews[id] = now;
     }
@@ -50,19 +51,22 @@ Controls.Panel {
         readonly property var fields: [
             { label: "任务", value: root.spec.title || "待加载" },
             { label: "目标", value: root.spec.objective || "待加载" },
-            { label: "计划", value: root.plan.summary || "待加载" },
             { label: "允许范围", tone: Theme.success,
               value: W.lines(scope.path_patterns) + "，最多修改 " + (scope.max_changed_files ?? "—") + " 个文件" },
             { label: "禁止范围", tone: Theme.danger, value: W.lines(root.spec.forbidden_scope) },
+            { label: "实施计划", value: [root.plan.summary || "待加载"].concat(steps.map((step, i) =>
+                (i + 1) + ". " + step.action
+                + (step.expected_files.length ? "\n预计修改 " + W.lines(step.expected_files) : "")
+                + "\n验证方式 " + W.lines(step.verification.map(Flow.verificationLabel)))).join("\n") },
+            { label: "验收条件", value: (root.spec.acceptance_criteria || []).map((item, i) =>
+                (i + 1) + ". " + item.description + "（" + Flow.verificationLabel(item.verification) + "）").join("\n") || "待加载" },
             { label: "测试策略", value: "既有测试只读 " + (policy.existing_tests_read_only ? "是" : "否")
                 + " · 允许新增测试 " + (policy.allow_new_tests ? "是" : "否")
                 + " · 可改既有测试 " + W.lines(policy.modifiable_existing_test_patterns) },
             { label: "数据范围", value: "云端模型 " + (dataPolicy.cloud_model_allowed ? "允许" : "禁止")
                 + " · 外部 MCP " + (dataPolicy.external_mcp_allowed ? "允许" : "禁止") },
-            { label: "预计命令", value: "CMake 配置 / 构建、CTest 测试。实际命令以验证页记录为准。\n"
-                + steps.map(s => s.step_id + " · " + W.lines(s.verification)).join("\n") },
-            { label: "风险", tone: Theme.warning, value: (root.spec.risk_level || "待加载") + " · " + W.lines(root.spec.risks)
-                + "\n" + steps.map(s => s.step_id + " · " + s.risk).join("\n") }
+            { label: "风险", tone: Theme.warning, value: Flow.riskLabel(root.spec.risk_level) + " · " + W.lines(root.spec.risks)
+                + "\n" + steps.map((s, i) => "步骤 " + (i + 1) + " · " + s.risk).join("\n") }
         ]
         readonly property string text: fields.map(field => field.label + "：" + field.value).join("\n")
             + "\n当前修订：" + (root.review.revision || "—")
@@ -83,7 +87,7 @@ Controls.Panel {
                 Label {
                     text: line.modelData.value; textFormat: Text.PlainText
                     Layout.fillWidth: true; Layout.minimumWidth: 0
-                    wrapMode: Text.WrapAnywhere; color: Theme.text
+                    wrapMode: Text.Wrap; color: Theme.text
                 }
             }
         }
@@ -129,7 +133,7 @@ Controls.Panel {
         DecisionButton { objectName: "missionRejectButton"; approve: false; text: "拒绝"; danger: true }
     }
     Controls.AppDialog {
-        id: rejectDialog; title: "拒绝执行审批"; modal: true; anchors.centerIn: Overlay.overlay; width: 420; implicitWidth: 420
+        id: rejectDialog; title: "拒绝执行方案"; modal: true; anchors.centerIn: Overlay.overlay; width: 420; implicitWidth: 420
         property var reviewed: ({})
         readonly property bool current: reviewed.task_id === root.mission.taskId
             && reviewed.revision === root.review.revision && reviewed.review_hash === root.review.review_hash

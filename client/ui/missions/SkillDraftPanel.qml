@@ -292,7 +292,7 @@ Controls.AppDialog {
                     Caption { text: Flow.skillMatchDetails(panel.versionRecord.content || {}); visible: !!text }
                     Caption { text: panel.versionRecord.content?.body || "" }
                     Caption { text: "适用边界 · " + (panel.versionRecord.content?.boundaries || []).join("、") }
-                    Caption { text: "适用阶段 · " + (panel.versionRecord.content?.stages || []).map(function(id) { return Flow.nodeTitle({node_id:id}) }).join("、") }
+                    Caption { text: "综合项目分析 · " + (panel.versionRecord.content?.stages || []).map(Flow.skillFocus).join("、") }
                     Caption { text: panel.versionRecord.content?.usage_scope === "allowed_by_policy" ? "复用范围 · 遵循任务数据策略" : "复用范围 · 仅本机" }
                     RowLayout {
                         enabled: !panel.busy

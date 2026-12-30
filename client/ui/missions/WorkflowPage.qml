@@ -22,7 +22,7 @@ Item {
     property double viewRevision: 0
     readonly property bool currentView: currentTaskId === mission.taskId && viewRevision === mission.revision
     property var stages: []
-    property var nodeRecords: []
+    readonly property var nodeRecords: stages.reduce((records, stage) => records.concat(stage.nodes), [])
     property var activityEvents: []
     readonly property var activeRecord: Flow.currentRecord(nodeRecords) || ({})
     readonly property int completedStages: stages.filter(function(stage) { return stage.status === "succeeded" }).length
@@ -97,17 +97,17 @@ Item {
             if (hasTask) taskCenterExpanded = false
             graph.expandedStages = ({})
         }
-        nodeRecords = Flow.nodes(mission.graph)
         var nextStages = Flow.buildStages(mission.graph, mission.artifacts)
         if (JSON.stringify(stages) !== JSON.stringify(nextStages)) stages = nextStages
-        if ((!selectionPinned && !readingChanges) || !nodeRecords.some(function(n) { return n.nodeId === selectedNodeId }))
-            selectedNodeId = Flow.activeNodeId(mission.graph)
+        const selectionLost = !nodeRecords.some(n => n.nodeId === selectedNodeId)
+        if (selectionLost) selectionPinned = false
+        if (selectionLost || (!selectionPinned && !readingChanges)) selectedNodeId = Flow.idOf(activeRecord)
         updateDetails()
         viewRevision = mission.graph.revision
         if (!selectionPinned) Qt.callLater(function() { graph.revealNode(root.selectedNodeId) })
     }
     function updateDetails() {
-        selectedNode = nodeRecords.filter(function(n) { return n.nodeId === root.selectedNodeId })[0] || ({})
+        selectedNode = nodeRecords.find(n => n.nodeId === root.selectedNodeId) || ({})
         var nextArtifacts = Flow.artifactsForNode(mission.artifacts, selectedNode)
         // Keep the reader's command/file selection and scroll position during
         // unrelated node updates instead of rebuilding its detail delegates.
@@ -239,9 +239,9 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true; spacing: Theme.spaceSm
                     Label {
-                        text: root.repositoryPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "仓库"
+                        text: W.repositoryName(root.repositoryPath) || "仓库"
                         textFormat: Text.PlainText; elide: Text.ElideMiddle
-                        Layout.maximumWidth: Math.max(100, workspace.width * 0.32)
+                        Layout.maximumWidth: Math.max(100, workspace.width * 0.22)
                         color: Theme.muted; font.pixelSize: Theme.fontSizeSm
                         ToolTip.visible: repoHover.hovered; ToolTip.text: root.repositoryPath
                         HoverHandler { id: repoHover }
@@ -249,16 +249,15 @@ Item {
                     Label { text: "·"; color: Theme.muted }
                     Label {
                         text: root.revisedCandidate ? "原执行记录 · " + W.label(root.mission.status)
-                            : (root.mission.status === "awaiting_human" ? "等待你处理" : Flow.statusLabels[root.mission.status] || W.label(root.mission.status))
-                            + (root.activeRecord.nodeId && ["running", "awaiting_human"].indexOf(root.mission.status) >= 0 ? " · " + Flow.nodeTitle(root.activeRecord) : "")
-                        Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
+                            : Flow.taskStatusLabel(root.mission.status, root.activeRecord)
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; wrapMode: Text.WrapAnywhere
                         color: W.color(root.mission.status); font.pixelSize: Theme.fontSizeSm
                     }
                 }
                 Label {
                     text: root.mission.snapshot.request || "正在读取任务…"
                     Layout.fillWidth: true; Layout.minimumWidth: 0
-                    textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText; wrapMode: Text.Wrap
                     maximumLineCount: 2; elide: Text.ElideRight
                     color: Theme.text; font.pixelSize: Theme.fontSizeXl; font.weight: Font.DemiBold
                     ToolTip.visible: truncated && titleHover.hovered; ToolTip.text: text
@@ -371,12 +370,14 @@ Item {
                         : root.plainPause ? "暂停原因：" + Flow.pauseReason(root.attentionNode)
                         : root.previewRecovery ? "请检查恢复预览，查看可复用的检查点和阻塞原因。"
                         : root.attentionNode.pendingAction === "execution" ? "方案已准备好，请查看并确认后继续。"
+                        : root.attentionNodeId === "baseline_capture" ? "执行环境准备失败，请检查构建配置和错误信息。"
                         : "任务需要处理，请查看对应步骤。"
                 }
                 Controls.ActionButton {
                     objectName: "workflowAttentionButton"; highlighted: true; enabled: root.currentView && !!root.attentionNodeId
                     text: root.attentionProposal.status === "pending" ? "查看扩围申请"
                         : root.previewRecovery ? "查看恢复详情"
+                        : Flow.reviewPause(root.attentionNode) ? "查看审查报告"
                         : root.plainPause || root.attentionProposal.status === "rejected" ? "查看暂停详情"
                         : root.attentionNode.pendingAction === "execution" ? "查看执行方案" : "查看待处理步骤"
                     onClicked: root.selectNode(root.attentionNodeId)

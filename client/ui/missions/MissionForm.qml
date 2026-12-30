@@ -469,7 +469,7 @@ Rectangle {
                         objectName: "missionMcpAvailability"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                         text: !root.mcp ? "MCP 控制器不可用，仍可使用文件检索。"
                             : root.mcp.missionLoading ? "正在读取已保存的工具配置…"
-                            : root.mcp.missionError || (!root.mcp.missionChoices.length ? "没有已配置的兼容任务只读工具。" : "仅本次勾选的服务可被 Analyst 使用，最多 4 个。")
+                            : root.mcp.missionError || (!root.mcp.missionChoices.length ? "没有已配置的兼容任务只读工具。" : "综合项目分析仅使用本次勾选的服务，最多 4 个。")
                         color: root.mcp && root.mcp.missionError ? Theme.warning : Theme.secondary
                         font.pixelSize: Theme.fontSizeSm
                     }

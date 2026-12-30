@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -165,7 +166,7 @@ ColumnLayout {
                 Accessible.name: "选择任务：" + (taskEntry.record.request || taskEntry.record.taskId) + "，" + W.label(taskEntry.record.status)
                 Accessible.description: taskEntry.repository
                 Accessible.selected: checked
-                ToolTip.visible: hovered && !!taskEntry.repository && taskMetadata.truncated
+                ToolTip.visible: hovered && !!taskEntry.repository && (root.navMode || taskMetadata.truncated)
                 ToolTip.text: taskEntry.repository
                 flat: root.navMode
                 horizontalPadding: Theme.spaceSm
@@ -181,7 +182,7 @@ ColumnLayout {
                             objectName: "missionTaskPreview"
                             Layout.fillWidth: true; Layout.minimumWidth: 0
                             text: taskEntry.record.request || taskEntry.record.taskId
-                            wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight
+                            wrapMode: Text.Wrap; maximumLineCount: root.navMode ? 3 : 2; elide: Text.ElideRight
                             textFormat: Text.PlainText; font.weight: Font.Medium; color: Theme.text
                         }
                         // Absorb clicks on a disabled delete button instead of opening the task.
@@ -223,7 +224,7 @@ ColumnLayout {
                             id: taskMetadata
                             objectName: "missionTaskMetadataPreview"
                             Layout.fillWidth: true; Layout.minimumWidth: 0
-                            text: taskEntry.repository
+                            text: root.navMode ? W.repositoryName(taskEntry.repository) : taskEntry.repository
                             textFormat: Text.PlainText; elide: Text.ElideMiddle
                             horizontalAlignment: Text.AlignRight
                             color: selectTask.checked ? Theme.secondary : Theme.muted
@@ -236,7 +237,9 @@ ColumnLayout {
                 objectName: "missionTaskFull"
                 visible: (!root.navMode || selectTask.checked) && (taskSummary.truncated || taskMetadata.truncated
                     || (taskEntry.record.request || "").length > 60 || (taskEntry.record.repositoryPath || "").length > 30)
-                Layout.fillWidth: true; title: "任务标题、状态和路径"
+                Layout.fillWidth: true; title: root.navMode ? "任务" : "任务标题、状态和路径"
+                Layout.leftMargin: root.navMode ? -Theme.spaceSm : 0
+                Layout.rightMargin: root.navMode ? -Theme.spaceSm : 0
                 text: "任务：" + (taskEntry.record.request || taskEntry.record.taskId)
                     + "\n状态：" + W.label(taskEntry.record.status)
                     + "\n仓库：" + (taskEntry.record.repositoryPath || "—")

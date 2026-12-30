@@ -161,7 +161,9 @@ bool missionSkills(const QJsonObject &o) {
     const auto selected = o.value("selected_skills").toArray();
     for (const auto &entry : o.value("injections").toArray()) {
         auto skill = entry.toObject();
-        if (!MissionProtocol::selectableSkillStages().contains(skill.take("node_id").toString())
+        // New missions inject both skill topics into the combined analysis.
+        const auto node = skill.take("node_id").toString();
+        if ((node != "analyze_task" && !MissionProtocol::selectableSkillStages().contains(node))
             || !integer(skill.take("attempt"), 1) || !selected.contains(skill)) return false;
     }
     return true;

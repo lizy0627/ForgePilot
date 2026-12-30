@@ -15,7 +15,7 @@ Item {
     property string selectedNodeId: ""
     property var expandedStages: ({})
     signal nodeSelected(string nodeId)
-    readonly property int columns: width >= 872 ? 4 : width >= 658 ? 3 : width >= 420 ? 2 : 1
+    readonly property int columns: width >= 1060 ? 5 : width >= 658 ? 3 : width >= 420 ? 2 : 1
     readonly property real gap: columns === 1 ? 18 : 24
     readonly property real inset: width >= 658 ? 24 : 16
     readonly property real tileWidth: Math.max(0, Math.min(280, (width - inset * 2 - gap * (columns - 1)) / columns))
@@ -54,7 +54,11 @@ Item {
         var next = Object.assign({}, expandedStages)
         next[stageId] = !next[stageId]
         expandedStages = next
-        Qt.callLater(function() { root.revealStage(stageId) })
+        Qt.callLater(function() {
+            const stage = root.stages.find(item => item.id === stageId)
+            if (stage && root.expandedStages[stageId]) root.revealNode(stage.currentNodeId)
+            else root.revealStage(stageId)
+        })
     }
     function ensureVisible(top, bottom) {
         var next = viewport.contentY
@@ -150,7 +154,7 @@ Item {
                     required property int index
                     readonly property bool expanded: !!root.expandedStages[modelData.id]
                     readonly property bool selected: modelData.nodes.some(function(n) { return n.nodeId === root.selectedNodeId })
-                    readonly property string statusLabel: Flow.statusLabels[modelData.status] || W.label(modelData.status)
+                    readonly property bool running: modelData.status === "running"
                     readonly property color statusColor: root.stageColor(modelData.status)
                     function revealStep(nodeId) {
                         if (!expanded) return null
@@ -176,10 +180,10 @@ Item {
                     x: root.stageX(index); y: root.stageY(index)
                     width: root.tileWidth; height: root.stageHeight(index)
                     radius: Theme.radiusLg
-                    color: modelData.status === "running" && !expanded ? Theme.accentSubtle : Theme.panel
-                    border.width: selected ? 2 : 1
-                    border.color: selected ? Theme.accent : modelData.status === "awaiting_human" ? Theme.warning
-                        : modelData.status === "running" ? Theme.accentBorder : Theme.border
+                    color: running ? Theme.accentSubtle : Theme.panel
+                    border.width: selected || running ? 2 : 1
+                    border.color: running ? Theme.accent : modelData.status === "awaiting_human" ? Theme.warning
+                        : selected ? Theme.accentBorder : Theme.border
                     Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right
                         anchors.margins: Theme.spaceMd; y: root.headerHeight - 2
@@ -207,11 +211,11 @@ Item {
                             spacing: Theme.spaceSm
                             Rectangle {
                                 implicitWidth: 28; implicitHeight: 26; radius: Theme.radiusSm
-                                color: tile.selected ? Theme.accentFill : Theme.raised
+                                color: tile.running ? Theme.accentFill : Theme.raised
                                 Label {
                                     anchors.centerIn: parent
                                     text: ("0" + (tile.index + 1)).slice(-2)
-                                    color: tile.selected ? Theme.onAccent : Theme.secondary
+                                    color: tile.running ? Theme.onAccent : tile.selected ? Theme.accent : Theme.secondary
                                     font.family: Theme.fontMono; font.pixelSize: Theme.fontSizeMd
                                     font.weight: Font.DemiBold
                                 }
@@ -235,7 +239,7 @@ Item {
                         anchors.leftMargin: 4; anchors.rightMargin: 4
                         height: root.toggleHeight; flat: true; horizontalPadding: 10
                         enabled: tile.modelData.nodes.length > 0
-                        text: tile.modelData.nodes.length + " 个步骤"
+                        text: tile.modelData.nodes.length + " 步"
                         Accessible.checkable: true
                         Accessible.checked: tile.expanded
                         Accessible.name: (tile.expanded ? "收起" : "展开") + text + "，" + tile.modelData.title
@@ -254,7 +258,7 @@ Item {
                                 border.color: tile.statusColor
                             }
                             Label {
-                                text: tile.statusLabel
+                                text: tile.modelData.label
                                 color: tile.statusColor; font.pixelSize: Theme.fontSizeSm
                                 Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight
                             }

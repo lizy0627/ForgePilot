@@ -176,7 +176,7 @@ ColumnLayout {
     }
     Caption { text: "适用边界 · 每行一项" }
     Input { id: boundaries; objectName: "skillDraftBoundaries" }
-    Caption { text: "适用阶段" }
+    Caption { text: "综合项目分析 · 关注内容" }
     GridLayout {
         Layout.fillWidth: true
         columns: width > 500 ? 3 : 2
@@ -185,12 +185,8 @@ ColumnLayout {
             model: editor.selectableStages
             delegate: Controls.AppCheckBox {
                 required property string modelData
-                readonly property var presentation: ({
-                    root_cause_analysis: {label: "根因分析", name: "skillDraftRootStage"},
-                    impact_test_analysis: {label: "影响与测试分析", name: "skillDraftImpactStage"}
-                })[modelData]
-                objectName: presentation ? presentation.name : "skillDraftStage_" + modelData
-                text: presentation ? presentation.label : Flow.nodeTitle({node_id: modelData})
+                objectName: modelData === "root_cause_analysis" ? "skillDraftRootStage" : "skillDraftImpactStage"
+                text: Flow.skillFocus(modelData)
                 checked: editor.selectedStages.indexOf(modelData) >= 0
                 onToggled: editor.selectedStages = checked ? editor.selectedStages.concat(modelData).sort()
                     : editor.selectedStages.filter(stage => stage !== modelData)

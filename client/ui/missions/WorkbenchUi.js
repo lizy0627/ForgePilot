@@ -32,6 +32,7 @@ function artifactById(model, id) {
     return {};
 }
 function lines(list) { return list && list.length ? list.join("、") : "无"; }
+function repositoryName(path) { return path.replace(/\\/g, "/").split("/").filter(Boolean).pop() || path; }
 function candidateLabel(status, undoPending) {
     if (undoPending) return "撤销尚未完成"
     return ({applying: "正在恢复基线文件", validating: "正在验证和审查当前候选", ready: "当前候选已通过验证和审查",
@@ -74,6 +75,6 @@ function state(mission, hasData) {
     return hasData ? "ready" : "empty";
 }
 function stateText(state, emptyText) {
-    var text = {loading:"正在加载当前任务…", error:"读取失败，请刷新任务。", degraded:"连接中断，正在重新同步；操作暂不可用。", interrupted:"任务已中断，请检查恢复预览。", awaiting_human:"等待人工确认当前方案。", completed:"任务已结束。"};
+    var text = {loading:"正在加载当前任务…", error:"读取失败，请刷新任务。", degraded:"连接中断，正在重新同步；操作暂不可用。", interrupted:"任务已中断，请检查恢复预览。", awaiting_human:"任务正在等待人工处理。", completed:"任务已结束。"};
     return state === "empty" ? emptyText : (text[state] || "");
 }
