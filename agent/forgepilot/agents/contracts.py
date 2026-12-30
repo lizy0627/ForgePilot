@@ -5,7 +5,6 @@ artifacts cross these stricter model/schema boundaries before publication.
 """
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
@@ -224,7 +223,7 @@ def output_schema(stage: str, *, task_spec: TaskSpec | None = None, requested_ta
             }, "required": ["acceptance_criteria_ids", "verification"]}}
             for item in task_spec.acceptance_criteria
         ]
-    return deepcopy(schema)
+    return schema
 
 
 def validate_task_spec(spec: TaskSpec | dict) -> TaskSpec:

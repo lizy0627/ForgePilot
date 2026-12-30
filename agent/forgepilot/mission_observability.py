@@ -85,14 +85,8 @@ async def tool_call(events, context, registry, call, checked, read_refs):
                 "success": result.success, "duration_ms": result.duration_ms,
                 "error_code": error_code,
                 "operation": "write" if name in WRITE_TOOLS else "read" if name in _FILE_READ_TOOLS else "other"}
-        observed_arguments = arguments
-        if isinstance(arguments, str) and len(arguments) <= 65_536:
-            try:
-                observed_arguments = json.loads(arguments)
-            except (ValueError, RecursionError):
-                observed_arguments = None
-        if isinstance(observed_arguments, dict) and isinstance(observed_arguments.get("path"), str):
-            data["path"] = observed_arguments["path"][:4096]
+        if isinstance(checked.get("path"), str):
+            data["path"] = checked["path"][:4096]
         _emit(events, context, "tool.completed", data)
         if name.startswith("mcp_"):
             _emit(events, context, "task.tools_updated", {"component": "mcp", "status": {

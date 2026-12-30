@@ -153,13 +153,21 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_unrequested_manual_check_is_corrected_before_approval(self):
         invalid = proposal()
         invalid["task_spec"]["acceptance_criteria"].append({
-            "id": "AC-3", "verification": "manual", "description": "Manually launch the application.",
-            "manual_request": "manually launch the application."})
+            "id": "AC-3", "verification": "manual", "description": "Manually launch the application."})
         step = invalid["execution_plan"]["steps"][0]
         step["verification"].append("manual")
         step["acceptance_criteria_ids"].append("AC-3")
-        for request in (self.request.request, "Fix the exit code. Do not manually launch the application."):
+        for request, quote in (
+            (self.request.request, "manually launch the application."),
+            (self.request.request, self.request.request),
+            ("修复退出码，保持界面布局。", "保持界面布局。"),
+            ("Fix the exit code. Do not manually launch the application.", "manually launch the application."),
+            ("Fix the exit code. Do not manually launch the application.", "Do not manually launch the application."),
+            ("Fix the exit code, no manual acceptance required.", "no manual acceptance required."),
+            ("修复退出码，无需人工验收。", "无需人工验收。"),
+        ):
             with self.subTest(request=request):
+                invalid["task_spec"]["acceptance_criteria"][-1]["manual_request"] = quote
                 task = str(uuid4())
                 service = self.service(evidence(), invalid, proposal())
                 result = await service.run(task, self.request.model_copy(update={"request": request}))

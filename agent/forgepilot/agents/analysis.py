@@ -36,7 +36,7 @@ from .prompts import get_prompt
 from .contracts import (
     DraftTaskSpecInput, TaskProposal, output_schema, validate_evidence_bundle, validate_execution_plan, validate_task_spec,
 )
-from .analysis_tools import build_analysis_registry, validate_evidence
+from .analysis_tools import AnalysisToolRegistry, build_analysis_registry, validate_evidence
 from .project_context import is_bootstrap
 from .workflow_graphs import (
     ANALYSIS_REQUEST_NODES, LEGACY_ORDINARY_ANALYSIS_IDS, analysis_evidence_node, analysis_request_node,
@@ -60,6 +60,13 @@ STAGES = {
     "generalist_plan": ("generalist.v1", ExecutionPlan),
 }
 _PLAN_STAGES = {"plan_task", "generate_plan", "generalist_plan"}
+_MANUAL_CUE = re.compile(
+    r"人工|手动|手工|亲自|目视|肉眼|由我|我来|用户验收|测试人员"
+    r"|\b(?:manual(?:ly)?|human|by hand|personally|visually|a person|user acceptance|tester|I will|I'll)\b", re.I)
+_MANUAL_DENIAL = re.compile(
+    r"(?:无需|无须|不必|不用|不要|不需要|禁止)\s*(?:人工|手动|手工)"
+    r"|\b(?:no(?: need (?:for|to))?|not|don't|never|without)\s+(?:manual(?:ly)?|human)\b"
+    r"|\bmanual (?:acceptance|verification|testing) (?:is )?not (?:required|needed)\b", re.I)
 
 SKILL_STAGE_ROLES: dict[str, AgentRole] = {
     "analyze_task": "task_analyst",
@@ -439,14 +446,15 @@ class AnalysisService:
     def _task_proposal(self, context, request, message):
         proposal = json.loads(message.content)
         fields = proposal["task_spec"]
-        # Require the whole quoted instruction, so a planner can't extract
-        # "manually verify" from "do not manually verify". Keep it out of storage.
+        # A verbatim objective or layout constraint alone is not a request
+        # for human evidence. Keep the full clause to catch negated requests.
         for criterion in fields["acceptance_criteria"]:
             if criterion["verification"] == "manual":
                 quote = criterion.pop("manual_request", "").strip().rstrip("，,。.;；!?！？")
                 boundary = r"[，,。;；!?！？\n]|\.(?=\s|$)"
-                if not quote or not re.search(rf"(?:^|{boundary})\s*{re.escape(quote)}\s*(?:{boundary}|$)",
-                                              request.request):
+                if (not quote or _MANUAL_DENIAL.search(quote)
+                        or (request.language.split("-")[0] in {"zh", "en"} and not _MANUAL_CUE.search(quote))
+                        or not re.search(rf"(?:^|{boundary})\s*{re.escape(quote)}\s*(?:{boundary}|$)", request.request)):
                     raise ArtifactRelationshipError(
                         "For manual_request quote the complete user clause explicitly requiring human verification. "
                         "Do not invent manual steps for behavior covered by tests or diff inspection.")
@@ -520,13 +528,6 @@ class AnalysisService:
         # explicit and never resumes an unaccounted model stream.
         budget = self._budget_for(context, definition)
         client = self.gateway.for_agent(definition, budget=budget)
-        mcp_enabled = STAGES[stage][1] is EvidenceBundle and data_policy.external_mcp_allowed
-        registry = build_analysis_registry(self.repository, role=definition.role,
-            retrieval=self._retrieval_for(data_policy), intelligence=self.intelligence,
-            approved_mcp=self.approved_mcp if mcp_enabled else (),
-            approved_server_ids=self.approved_server_ids if mcp_enabled else (),
-            external_mcp_allowed=data_policy.external_mcp_allowed,
-            redactor=self.gateway.redactor)
         messages = [{"role": "system", "content": get_prompt(definition.agent_id, stage,
                                                             prompt_version=definition.prompt_version)},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]
@@ -557,6 +558,16 @@ class AnalysisService:
                         if stage == "generalist_analysis" else
                         agents.get("orchestrator.v1").capabilities
                         if stage == "generalist_plan" else definition.capabilities)
+        if capabilities:
+            mcp_enabled = STAGES[stage][1] is EvidenceBundle and data_policy.external_mcp_allowed
+            registry = build_analysis_registry(self.repository, role=definition.role,
+                retrieval=self._retrieval_for(data_policy), intelligence=self.intelligence,
+                approved_mcp=self.approved_mcp if mcp_enabled else (),
+                approved_server_ids=self.approved_server_ids if mcp_enabled else (),
+                external_mcp_allowed=data_policy.external_mcp_allowed,
+                redactor=self.gateway.redactor)
+        else:
+            registry = AnalysisToolRegistry(self.repository, role=definition.role, redactor=self.gateway.redactor)
         with registry.as_capabilities(capabilities):
             tools = registry.get_specs()
             read_refs = {}
